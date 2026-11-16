@@ -17,7 +17,7 @@ tonic = { workspace = true }
 rustls = { workspace = true }
 tar = "0.4"
 tempfile = "3"
-openshell-driver-sdk = { path = "../openshell-driver-sdk" }
+openshell-driver-sdk = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

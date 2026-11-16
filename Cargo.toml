@@ -16,7 +16,7 @@ repository = "https://github.com/NVIDIA/OpenShell"
 # OpenShell crates, pinned to a commit of the driver-SDK stack (NVIDIA/OpenShell#5456).
 # The commit is currently only on the elezar fork; repoint to NVIDIA/OpenShell once merged.
 openshell-driver-sdk = { git = "https://github.com/elezar/OpenShell", rev = "3eb2bb9d070001c4d45093d8d3f941c58c84919a" }
-openshell-container-runtime = { git = "https://github.com/elezar/OpenShell", rev = "3eb2bb9d070001c4d45093d8d3f941c58c84919a" }
+openshell-container-runtime = { path = "crates/openshell-container-runtime" }
 openshell-otel = { git = "https://github.com/elezar/OpenShell", rev = "3eb2bb9d070001c4d45093d8d3f941c58c84919a" }
 openshell-otel-test-support = { git = "https://github.com/elezar/OpenShell", rev = "3eb2bb9d070001c4d45093d8d3f941c58c84919a" }
 
@@ -42,6 +42,7 @@ futures = "0.3"
 bytes = "1"
 tokio-stream = "0.1"
 url = "2"
+rustls = { version = "0.23", default-features = false, features = ["std", "logging", "tls12"] }
 
 [workspace.lints.rust]
 unsafe_code = "warn"
