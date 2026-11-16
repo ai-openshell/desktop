@@ -15,10 +15,10 @@ name = "openshell-driver-docker"
 path = "src/main.rs"
 
 [dependencies]
-openshell-container-runtime = { path = "../openshell-container-runtime" }
-openshell-driver-sdk = { path = "../openshell-driver-sdk", features = ["jwt", "otel", "clap"] }
-openshell-driver-contract = { path = "../openshell-driver-contract", features = ["write"] }
-openshell-otel = { path = "../openshell-otel" }
+openshell-container-runtime = { workspace = true }
+openshell-driver-sdk = { workspace = true, features = ["jwt", "otel", "clap"] }
+openshell-driver-contract = { workspace = true, features = ["write"] }
+openshell-otel = { workspace = true }
 
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }
@@ -48,7 +48,7 @@ tar = "0.4"
 tempfile = "3"
 
 [dev-dependencies]
-openshell-otel-test-support = { path = "../openshell-otel-test-support" }
+openshell-otel-test-support = { workspace = true }
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 prost-types = { workspace = true }

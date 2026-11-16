@@ -14,11 +14,12 @@ repository = "https://github.com/NVIDIA/OpenShell"
 
 [workspace.dependencies]
 # OpenShell crates, pinned to a commit of the driver-SDK stack (NVIDIA/OpenShell#5456).
-# The commit is currently only on the elezar fork; repoint to NVIDIA/OpenShell once merged.
-openshell-driver-sdk = { git = "https://github.com/elezar/OpenShell", rev = "3eb2bb9d070001c4d45093d8d3f941c58c84919a" }
+# The commit is the head of NVIDIA/OpenShell#5510; repin to main once the stack merges.
+openshell-driver-sdk = { git = "https://github.com/NVIDIA/OpenShell", rev = "f14cd258b52716e5c884154a4d9bc1b8973c2c9f" }
+openshell-driver-contract = { git = "https://github.com/NVIDIA/OpenShell", rev = "f14cd258b52716e5c884154a4d9bc1b8973c2c9f" }
 openshell-container-runtime = { path = "crates/openshell-container-runtime" }
-openshell-otel = { git = "https://github.com/elezar/OpenShell", rev = "3eb2bb9d070001c4d45093d8d3f941c58c84919a" }
-openshell-otel-test-support = { git = "https://github.com/elezar/OpenShell", rev = "3eb2bb9d070001c4d45093d8d3f941c58c84919a" }
+openshell-otel = { git = "https://github.com/NVIDIA/OpenShell", rev = "f14cd258b52716e5c884154a4d9bc1b8973c2c9f" }
+openshell-otel-test-support = { git = "https://github.com/NVIDIA/OpenShell", rev = "f14cd258b52716e5c884154a4d9bc1b8973c2c9f" }
 
 tokio = { version = "1.53.3", features = ["full"] }
 tonic = "0.14"
