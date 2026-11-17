@@ -1,0 +1,173 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Mirrors the checks OpenShell runs on a branch (branch-checks.yml, branch-e2e.yml) for the
+# crates in this repository: license headers, format, lint and tests, then the OpenShell
+# conformance suite against the Docker driver built here, run as an external service on
+# OpenShell's tmachine.
+
+name: Branch Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      openshell-rev:
+        description: NVIDIA/OpenShell commit that provides tmachine, the gateway and the conformance suite
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: branch-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The OpenShell commit the conformance lane tests against. It needs the
+  # deb-external-docker-driver installer (NVIDIA/OpenShell#5603). Move it with the
+  # openshell-* git rev in Cargo.toml.
+  OPENSHELL_REV: ${{ inputs.openshell-rev || 'bdb8be39312fc77c9dd9c3b760fd90c59354391b' }}
+
+jobs:
+  license-headers:
+    name: License Headers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-license-headers.sh
+
+  rust:
+    name: Rust (format, lint, test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Add clippy
+        run: rustup component add clippy
+      - uses: Swatinem/rust-cache@bc2d2e71bd35c5549942babaa51a89c586b981d1 # v2.8.1
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+  conformance:
+    name: Conformance (ubuntu-docker-rootful, deb-external-docker-driver)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: desktop
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NVIDIA/OpenShell
+          ref: ${{ env.OPENSHELL_REV }}
+          path: openshell
+          persist-credentials: false
+
+      - name: Check KVM is available
+        run: |
+          if [[ ! -c /dev/kvm ]]; then
+            echo "::error::The runner did not expose /dev/kvm"
+            exit 1
+          fi
+          sudo chmod 0666 /dev/kvm
+
+      - uses: ./openshell/.github/actions/setup-nix
+
+      - name: Cache tmachine disks
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/tmachine
+          # tmachine keys its disk layers on a hash of the Ansible tree and the setup inputs,
+          # so the key follows the OpenShell revision.
+          key: tmachine-${{ runner.os }}-${{ runner.arch }}-ubuntu-docker-rootful-deb-external-docker-driver-${{ env.OPENSHELL_REV }}
+
+      # OpenShell's own artifact builds, at the same revision as tmachine: the packaged
+      # gateway and CLI, the runtime images and the conformance program.
+      - name: Build the OpenShell artifacts
+        working-directory: openshell
+        env:
+          RUSTC_WRAPPER: ""
+        run: |
+          for a in binaries vm-driver images test-images deb; do
+            nix build --no-link ".#build-artifacts-$a" || nix build --no-link ".#build-artifacts-$a"
+            nix run ".#build-artifacts-$a"
+          done
+
+      - name: Build openshell-conformance
+        working-directory: openshell
+        env:
+          RUSTC_WRAPPER: ""
+          TRIPLE: x86_64-unknown-linux-musl
+        run: |
+          nix develop -c cargo build --release --locked --target "$TRIPLE" \
+            --manifest-path tests/suites/conformance/Cargo.toml \
+            --bin openshell-conformance
+          install -D -m 0755 "target/$TRIPLE/release/openshell-conformance" artifacts/openshell-conformance
+
+      # The driver from this repository, built with OpenShell's toolchain and linked for
+      # the guest like the other external drivers (gnu).
+      - name: Build openshell-driver-docker
+        working-directory: openshell
+        env:
+          RUSTC_WRAPPER: ""
+          TRIPLE: x86_64-unknown-linux-gnu
+        run: |
+          nix develop -c cargo build --release --locked --target "$TRIPLE" \
+            --manifest-path "$GITHUB_WORKSPACE/desktop/Cargo.toml" \
+            -p openshell-driver-docker \
+            --target-dir "$GITHUB_WORKSPACE/driver-target"
+          install -D -m 0755 "$GITHUB_WORKSPACE/driver-target/$TRIPLE/release/openshell-driver-docker" \
+            "artifacts/external-drivers/$TRIPLE/openshell-driver-docker"
+
+      - name: Run the conformance suite
+        working-directory: openshell
+        run: |
+          nix build --no-link .#openshell-test-runner || nix build --no-link .#openshell-test-runner
+          chmod +x artifacts/openshell-conformance
+          nix run .#openshell-test-runner -- run \
+            --environment ubuntu-docker-rootful \
+            --installer deb-external-docker-driver \
+            --family conformance \
+            --gateway openshell \
+            --program artifacts/openshell-conformance \
+            --results artifacts/test-results
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: conformance-test-results
+          path: openshell/artifacts/test-results
+          if-no-files-found: ignore
+
+  required:
+    name: Required checks
+    if: always()
+    needs: [license-headers, rust, conformance]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "a required job finished with: $r" >&2; exit 1; }
+          done
