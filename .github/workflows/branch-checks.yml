@@ -107,8 +107,8 @@ jobs:
           RUSTC_WRAPPER: ""
         run: |
           for a in binaries vm-driver images test-images deb; do
-            nix build --no-link ".#build-artifacts-$a" || nix build --no-link ".#build-artifacts-$a"
-            nix run ".#build-artifacts-$a"
+            # These are flake apps, not packages; retry once like OpenShell's dependency preparation.
+            nix run ".#build-artifacts-$a" || nix run ".#build-artifacts-$a"
           done
 
       - name: Build openshell-conformance
