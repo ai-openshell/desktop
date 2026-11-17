@@ -1,0 +1,166 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Runs OpenShell's testkit suites in tmachine environments against the drivers built here, as
+# OpenShell's e2e-suites.yml does for its own. Each row of `rows` below names a tmachine
+# environment and installer, the family (conformance, features or drivers/<driver>) and the
+# gateway name the installer registers. The `family` input selects the rows of one family.
+# The caller prepares the inputs once (see prepare-inputs in branch-checks.yml) and uploads
+# them as the tmachine-inputs artifact; nothing from OpenShell is built here except the
+# tmachine runner.
+
+name: E2E Suites
+
+on:
+  workflow_call:
+    inputs:
+      family:
+        description: Run only the rows of this family and the workspaces under it (for example conformance); empty runs every row
+        required: false
+        type: string
+        default: ""
+      openshell-rev:
+        description: NVIDIA/OpenShell commit that provides tmachine; it must be the commit the inputs were built at
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# github.workflow is the caller's name here, so scope the group to this workflow to avoid
+# colliding with (and cancelling) the caller's other jobs.
+concurrency:
+  group: ${{ github.workflow }}-e2e-suites-${{ inputs.family }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The rows live here, in one place. Add a driver or a suite by adding a row; the runner needs
+  # no list of its own.
+  select:
+    name: Select E2E suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.rows.outputs.matrix }}
+    steps:
+      - name: Select the rows to run
+        id: rows
+        env:
+          FAMILY: ${{ inputs.family }}
+        run: |
+          set -euo pipefail
+          # Only amd64 for now: CI has no arm64 runner with KVM for tmachine, and the inputs
+          # are amd64. `driver` is the driver under test, run as an external service by the
+          # installer. The gateway is the name the installer registers with the CLI
+          # (`openshell` for the packaged installers).
+          rows='[
+            {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb-external-docker-driver","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"}
+          ]'
+          matrix=$(jq -c --arg family "${FAMILY}" '{include: map(
+              select($family == "" or .family == $family or (.family | startswith($family + "/")))
+              | .package //= ""
+              | .suite = (if .package == "" then .family else "\(.family)/\(.package)" end)
+              | .artifact = ([.driver, .suite, .environment, .installer] | join("-") | gsub("/"; "-"))
+            )}' <<< "$rows")
+          if [ "$(jq '.include | length' <<< "$matrix")" -eq 0 ]; then
+            echo "::error::No E2E suites match family '${FAMILY}'"
+            exit 1
+          fi
+          echo "$matrix"
+          echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
+
+  suites:
+    name: E2E suites (${{ matrix.driver }}, ${{ matrix.suite }}, ${{ matrix.environment }}, ${{ matrix.installer }})
+    needs: select
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      # tmachine, from the commit the inputs were built at.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NVIDIA/OpenShell
+          ref: ${{ inputs.openshell-rev }}
+          persist-credentials: false
+
+      - name: Check KVM is available
+        run: |
+          if [[ ! -c /dev/kvm ]]; then
+            echo "::error::The runner did not expose /dev/kvm"
+            exit 1
+          fi
+          sudo chmod 0666 /dev/kvm
+
+      - uses: ./.github/actions/setup-nix
+
+      - name: Cache tmachine disks
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: ~/.cache/tmachine
+          # tmachine keys its disk layers on a hash of the Ansible tree and the setup inputs, so
+          # each environment and installer needs its own key, as in OpenShell's e2e-suites.yml.
+          key: tmachine-${{ runner.os }}-${{ runner.arch }}-${{ matrix.environment }}-${{ matrix.installer }}-${{ hashFiles('tests/tmachine/ansible/**', 'tests/tmachine/config.nix', 'tests/tmachine/images.nix', 'tests/tmachine/src/qemu/setup.rs', 'tests/tmachine/src/qemu/install.rs', 'scripts/keycloak-realm.json') }}
+
+      - name: Download the integration inputs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: tmachine-inputs
+          path: artifacts
+
+      - name: Host diagnostics
+        run: |
+          df -h / /home/runner "$HOME/.cache" 2>/dev/null || df -h
+          free -m
+          nproc
+          ls -l /dev/kvm
+          du -sh artifacts/* 2>/dev/null || true
+
+      - name: Run the suites in this environment
+        env:
+          ENVIRONMENT: ${{ matrix.environment }}
+          INSTALLER: ${{ matrix.installer }}
+          FAMILY: ${{ matrix.family }}
+          GATEWAY: ${{ matrix.gateway }}
+        run: |
+          # Sample the host while the suite runs, so a slow or stuck step can be explained
+          # afterwards: disk, memory, load, and how QEMU was started (accelerator, memory).
+          mkdir -p diagnostics
+          (
+            while true; do
+              {
+                date -u +%FT%TZ
+                df -h / | tail -1
+                free -m | sed -n 2p
+                cat /proc/loadavg
+                ps -eo pid,pcpu,pmem,etime,args --sort=-pcpu | grep -E '[q]emu' | cut -c1-400 | head -3
+                echo
+              } >> diagnostics/host.log 2>&1
+              sleep 15
+            done
+          ) &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          # Retry dependency preparation, then run the suites once.
+          nix build --no-link .#openshell-test-runner || nix build --no-link .#openshell-test-runner
+          program=artifacts/prebuilt-conformance/openshell-conformance
+          chmod +x "$program" artifacts/external-drivers/x86_64-unknown-linux-gnu/openshell-driver-docker
+          "$program" list > /dev/null
+          nix run .#openshell-test-runner -- run \
+            --environment "${ENVIRONMENT}" \
+            --installer "${INSTALLER}" \
+            --family "${FAMILY}" \
+            --program "$program" \
+            --gateway "${GATEWAY}" \
+            --results artifacts/test-results
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: e2e-results-${{ matrix.artifact }}
+          path: |
+            artifacts/test-results
+            diagnostics
+          if-no-files-found: ignore

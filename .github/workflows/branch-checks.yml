@@ -154,98 +154,23 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
-  conformance:
-    name: Conformance (ubuntu-docker-rootful, deb-external-docker-driver)
+  # The suites, by family, as in OpenShell's branch-e2e.yml. Adding a family is a row in
+  # e2e-suites.yml and a call here. The env context is not available in `with`, so the
+  # revision default is repeated from OPENSHELL_REV above; keep them together.
+  conformance-integration:
+    name: Conformance
     needs: prepare-inputs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      # tmachine, from the commit the inputs were built at.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: NVIDIA/OpenShell
-          ref: ${{ env.OPENSHELL_REV }}
-          persist-credentials: false
-
-      - name: Check KVM is available
-        run: |
-          if [[ ! -c /dev/kvm ]]; then
-            echo "::error::The runner did not expose /dev/kvm"
-            exit 1
-          fi
-          sudo chmod 0666 /dev/kvm
-
-      - uses: ./.github/actions/setup-nix
-
-      - name: Cache tmachine disks
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: ~/.cache/tmachine
-          # tmachine keys its disk layers on a hash of the Ansible tree and the setup inputs;
-          # the key follows the OpenShell revision, as in OpenShell's e2e-suites.yml.
-          key: tmachine-${{ runner.os }}-${{ runner.arch }}-ubuntu-docker-rootful-deb-external-docker-driver-${{ hashFiles('tests/tmachine/ansible/**', 'tests/tmachine/config.nix', 'tests/tmachine/images.nix', 'tests/tmachine/src/qemu/setup.rs', 'tests/tmachine/src/qemu/install.rs', 'scripts/keycloak-realm.json') }}
-
-      - name: Download the integration inputs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: tmachine-inputs
-          path: artifacts
-
-      - name: Host diagnostics
-        run: |
-          df -h / /home/runner "$HOME/.cache" 2>/dev/null || df -h
-          free -m
-          nproc
-          ls -l /dev/kvm
-          du -sh artifacts/* 2>/dev/null || true
-
-      - name: Run the conformance suite
-        run: |
-          # Sample the host while the suite runs, so a slow or stuck step can be explained
-          # afterwards: disk, memory, load, and how QEMU was started (accelerator, memory).
-          mkdir -p diagnostics
-          (
-            while true; do
-              {
-                date -u +%FT%TZ
-                df -h / | tail -1
-                free -m | sed -n 2p
-                cat /proc/loadavg
-                ps -eo pid,pcpu,pmem,etime,args --sort=-pcpu | grep -E '[q]emu' | cut -c1-400 | head -3
-                echo
-              } >> diagnostics/host.log 2>&1
-              sleep 15
-            done
-          ) &
-          sampler=$!
-          trap 'kill "$sampler" 2>/dev/null || true' EXIT
-          # Retry dependency preparation, then run the suites once.
-          nix build --no-link .#openshell-test-runner || nix build --no-link .#openshell-test-runner
-          program=artifacts/prebuilt-conformance/openshell-conformance
-          chmod +x "$program" artifacts/external-drivers/x86_64-unknown-linux-gnu/openshell-driver-docker
-          "$program" list > /dev/null
-          nix run .#openshell-test-runner -- run \
-            --environment ubuntu-docker-rootful \
-            --installer deb-external-docker-driver \
-            --family conformance \
-            --program "$program" \
-            --gateway openshell \
-            --results artifacts/test-results
-
-      - name: Upload results
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: conformance-test-results
-          path: |
-            artifacts/test-results
-            diagnostics
-          if-no-files-found: ignore
+    permissions:
+      contents: read
+    uses: ./.github/workflows/e2e-suites.yml
+    with:
+      family: conformance
+      openshell-rev: ${{ inputs.openshell-rev || 'f14cd258b52716e5c884154a4d9bc1b8973c2c9f' }}
 
   required:
     name: Required checks
     if: always()
-    needs: [license-headers, rust, conformance]
+    needs: [license-headers, rust, conformance-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
