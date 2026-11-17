@@ -85,6 +85,18 @@ jobs:
           ref: ${{ inputs.openshell-rev }}
           persist-credentials: false
 
+      # The runner starts with about 11 GB free of 72 GB, and tmachine's guest disks, the Nix
+      # store and the inputs together fill it; QEMU then stalls on a full host disk, which
+      # shows up as a hang in the guest's first large write (`docker load`). Remove what the
+      # runner image preinstalls and this job doesn't use.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost \
+            /usr/local/julia* /opt/microsoft /usr/share/swift /usr/local/.ghcup
+          sudo docker system prune -af >/dev/null 2>&1 || true
+          df -h /
+
       - name: Check KVM is available
         run: |
           if [[ ! -c /dev/kvm ]]; then
@@ -133,6 +145,7 @@ jobs:
                 date -u +%FT%TZ
                 df -h / | tail -1
                 free -m | sed -n 2p
+                du -sh "$HOME/.cache/tmachine" /nix 2>/dev/null
                 cat /proc/loadavg
                 ps -eo pid,pcpu,pmem,etime,args --sort=-pcpu | grep -E '[q]emu' | cut -c1-400 | head -3
                 echo
