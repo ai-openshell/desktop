@@ -19,7 +19,7 @@ on:
         required: false
         type: string
       openshell-run-id:
-        description: NVIDIA/OpenShell Branch E2E run for openshell-rev whose artifacts to reuse (empty builds them here)
+        description: NVIDIA/OpenShell Branch E2E run of openshell-rev whose artifacts to reuse
         required: false
         type: string
 
@@ -37,7 +37,7 @@ env:
   # the openshell-* git rev in Cargo.toml.
   OPENSHELL_REV: ${{ inputs.openshell-rev || 'f14cd258b52716e5c884154a4d9bc1b8973c2c9f' }}
   # A Branch E2E run of that commit, whose artifacts the lane reuses. Its artifacts expire
-  # (5 days), so a stale id makes the job fall back to building them here.
+  # (5 days); pass a fresh run id through workflow_dispatch when it goes stale.
   OPENSHELL_RUN_ID: ${{ inputs.openshell-run-id || '44100792915' }}
 
 jobs:
@@ -71,75 +71,6 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked
 
-  # The OpenShell inputs, as OpenShell's own prepare-integration job stages them: the packaged
-  # gateway and CLI, the runtime images and the test workload image, plus the prebuilt
-  # openshell-conformance program. They come from a Branch E2E run of OPENSHELL_REV.
-  openshell-inputs:
-    name: OpenShell inputs
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - name: Download OpenShell's integration inputs
-        id: download
-        continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: openshell-tmachine-inputs
-          path: artifacts
-          repository: NVIDIA/OpenShell
-          run-id: ${{ env.OPENSHELL_RUN_ID }}
-          github-token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
-
-      - name: Download OpenShell's prebuilt openshell-conformance
-        if: steps.download.outcome == 'success'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: openshell-conformance-x86_64-unknown-linux-musl
-          path: artifacts/prebuilt-conformance
-          repository: NVIDIA/OpenShell
-          run-id: ${{ env.OPENSHELL_RUN_ID }}
-          github-token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
-
-      # Fallback when the run's artifacts are gone or unreadable: build them from the same
-      # commit with OpenShell's nix artifact builders. This is slow.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.download.outcome != 'success'
-        with:
-          repository: NVIDIA/OpenShell
-          ref: ${{ env.OPENSHELL_REV }}
-          path: openshell
-          persist-credentials: false
-
-      - uses: ./openshell/.github/actions/setup-nix
-        if: steps.download.outcome != 'success'
-
-      - name: Build the OpenShell inputs
-        if: steps.download.outcome != 'success'
-        working-directory: openshell
-        env:
-          RUSTC_WRAPPER: ""
-          TRIPLE: x86_64-unknown-linux-musl
-        run: |
-          echo "::warning::OpenShell run ${OPENSHELL_RUN_ID} has no usable artifacts; building them here."
-          # These are flake apps, not packages; retry once like OpenShell's dependency preparation.
-          for a in binaries vm-driver images test-images deb; do
-            nix run ".#build-artifacts-$a" || nix run ".#build-artifacts-$a"
-          done
-          nix develop -c cargo build --release --locked --target "$TRIPLE" \
-            --manifest-path tests/suites/conformance/Cargo.toml --bin openshell-conformance
-          install -D -m 0755 "target/$TRIPLE/release/openshell-conformance" \
-            artifacts/prebuilt-conformance/openshell-conformance
-          mv artifacts "$GITHUB_WORKSPACE/artifacts"
-
-      - name: Upload the inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: openshell-inputs
-          path: artifacts
-          compression-level: 0
-          retention-days: 2
-          if-no-files-found: error
-
   # The Docker driver from this repository, linked for the guest like OpenShell's other
   # external drivers (gnu).
   build-driver:
@@ -165,7 +96,7 @@ jobs:
 
   conformance:
     name: Conformance (ubuntu-docker-rootful, deb-external-docker-driver)
-    needs: [openshell-inputs, build-driver]
+    needs: build-driver
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -194,11 +125,25 @@ jobs:
           # the key follows the OpenShell revision, as in OpenShell's e2e-suites.yml.
           key: tmachine-${{ runner.os }}-${{ runner.arch }}-ubuntu-docker-rootful-deb-external-docker-driver-${{ hashFiles('tests/tmachine/ansible/**', 'tests/tmachine/config.nix', 'tests/tmachine/images.nix', 'tests/tmachine/src/qemu/setup.rs', 'tests/tmachine/src/qemu/install.rs', 'scripts/keycloak-realm.json') }}
 
-      - name: Download the OpenShell inputs
+      # The inputs as OpenShell's prepare-integration job stages them (the packaged gateway and
+      # CLI, the runtime images, the test workload image), and its prebuilt openshell-conformance.
+      - name: Download OpenShell's integration inputs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: openshell-inputs
+          name: openshell-tmachine-inputs
           path: artifacts
+          repository: NVIDIA/OpenShell
+          run-id: ${{ env.OPENSHELL_RUN_ID }}
+          github-token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
+
+      - name: Download OpenShell's prebuilt openshell-conformance
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openshell-conformance-x86_64-unknown-linux-musl
+          path: artifacts/prebuilt-conformance
+          repository: NVIDIA/OpenShell
+          run-id: ${{ env.OPENSHELL_RUN_ID }}
+          github-token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
 
       - name: Download the driver
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
