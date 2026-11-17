@@ -191,8 +191,34 @@ jobs:
           name: tmachine-inputs
           path: artifacts
 
+      - name: Host diagnostics
+        run: |
+          df -h / /home/runner "$HOME/.cache" 2>/dev/null || df -h
+          free -m
+          nproc
+          ls -l /dev/kvm
+          du -sh artifacts/* 2>/dev/null || true
+
       - name: Run the conformance suite
         run: |
+          # Sample the host while the suite runs, so a slow or stuck step can be explained
+          # afterwards: disk, memory, load, and how QEMU was started (accelerator, memory).
+          mkdir -p diagnostics
+          (
+            while true; do
+              {
+                date -u +%FT%TZ
+                df -h / | tail -1
+                free -m | sed -n 2p
+                cat /proc/loadavg
+                ps -eo pid,pcpu,pmem,etime,args --sort=-pcpu | grep -E '[q]emu' | cut -c1-400 | head -3
+                echo
+              } >> diagnostics/host.log 2>&1
+              sleep 15
+            done
+          ) &
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
           # Retry dependency preparation, then run the suites once.
           nix build --no-link .#openshell-test-runner || nix build --no-link .#openshell-test-runner
           program=artifacts/prebuilt-conformance/openshell-conformance
@@ -211,7 +237,9 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: conformance-test-results
-          path: artifacts/test-results
+          path: |
+            artifacts/test-results
+            diagnostics
           if-no-files-found: ignore
 
   required:
