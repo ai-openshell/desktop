@@ -94,9 +94,69 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  # Stages the inputs the way OpenShell's prepare-integration job does: its packaged gateway and
+  # CLI, runtime images and test workload image, its prebuilt openshell-conformance, and the
+  # external driver built here, uploaded as one artifact. Nothing from OpenShell is built here;
+  # if the run's artifacts are gone this fails, and a fresh run id must be passed.
+  prepare-inputs:
+    name: Prepare integration inputs
+    needs: build-driver
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check the OpenShell run still has its artifacts
+        env:
+          GH_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
+        run: |
+          names=$(gh api "repos/NVIDIA/OpenShell/actions/runs/${OPENSHELL_RUN_ID}/artifacts" --paginate \
+            -q '.artifacts[] | select(.expired | not) | .name' 2>&1) || {
+            echo "::error::Could not list the artifacts of NVIDIA/OpenShell run ${OPENSHELL_RUN_ID}: ${names}"
+            exit 1
+          }
+          for want in openshell-tmachine-inputs openshell-conformance-x86_64-unknown-linux-musl; do
+            grep -qx "$want" <<< "$names" || {
+              echo "::error::NVIDIA/OpenShell run ${OPENSHELL_RUN_ID} has no unexpired artifact ${want}. Pass a recent Branch E2E run of ${OPENSHELL_REV} as openshell-run-id."
+              exit 1
+            }
+          done
+
+      - name: Download OpenShell's integration inputs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openshell-tmachine-inputs
+          path: artifacts
+          repository: NVIDIA/OpenShell
+          run-id: ${{ env.OPENSHELL_RUN_ID }}
+          github-token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
+
+      - name: Download OpenShell's prebuilt openshell-conformance
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openshell-conformance-x86_64-unknown-linux-musl
+          path: artifacts/prebuilt-conformance
+          repository: NVIDIA/OpenShell
+          run-id: ${{ env.OPENSHELL_RUN_ID }}
+          github-token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
+
+      # Replaces the external driver OpenShell staged, if its run built one.
+      - name: Download the driver
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openshell-driver-docker-x86_64-unknown-linux-gnu
+          path: artifacts
+
+      - name: Upload the integration inputs
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: tmachine-inputs
+          path: artifacts
+          compression-level: 0
+          retention-days: 2
+          if-no-files-found: error
+
   conformance:
     name: Conformance (ubuntu-docker-rootful, deb-external-docker-driver)
-    needs: build-driver
+    needs: prepare-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -125,30 +185,10 @@ jobs:
           # the key follows the OpenShell revision, as in OpenShell's e2e-suites.yml.
           key: tmachine-${{ runner.os }}-${{ runner.arch }}-ubuntu-docker-rootful-deb-external-docker-driver-${{ hashFiles('tests/tmachine/ansible/**', 'tests/tmachine/config.nix', 'tests/tmachine/images.nix', 'tests/tmachine/src/qemu/setup.rs', 'tests/tmachine/src/qemu/install.rs', 'scripts/keycloak-realm.json') }}
 
-      # The inputs as OpenShell's prepare-integration job stages them (the packaged gateway and
-      # CLI, the runtime images, the test workload image), and its prebuilt openshell-conformance.
-      - name: Download OpenShell's integration inputs
+      - name: Download the integration inputs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: openshell-tmachine-inputs
-          path: artifacts
-          repository: NVIDIA/OpenShell
-          run-id: ${{ env.OPENSHELL_RUN_ID }}
-          github-token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
-
-      - name: Download OpenShell's prebuilt openshell-conformance
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: openshell-conformance-x86_64-unknown-linux-musl
-          path: artifacts/prebuilt-conformance
-          repository: NVIDIA/OpenShell
-          run-id: ${{ env.OPENSHELL_RUN_ID }}
-          github-token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
-
-      - name: Download the driver
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: openshell-driver-docker-x86_64-unknown-linux-gnu
+          name: tmachine-inputs
           path: artifacts
 
       - name: Run the conformance suite
