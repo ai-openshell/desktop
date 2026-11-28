@@ -233,7 +233,11 @@ fn verify_replacement(container: &ContainerInspectResponse, intent: &Intent) -> 
             .is_some_and(|id| container.id.as_ref() != Some(id))
         || expected.labels.as_ref().is_none_or(|labels| {
             labels.iter().any(|(key, value)| {
-                actual.labels.as_ref().and_then(|labels| labels.get(key)) != Some(value)
+                match actual.labels.as_ref().and_then(|labels| labels.get(key)) {
+                    // An older replacement can have no launch label. Only an empty value is equivalent.
+                    None if key == LABEL_PROVIDER_LAUNCH_SPIFFE_ID => !value.is_empty(),
+                    actual_value => actual_value != Some(value),
+                }
             })
         })
     {
@@ -497,6 +501,13 @@ impl DockerComputeDriver {
         if intent.phase == Phase::Applied {
             return self.validate_update_resource(&intent, p).await;
         }
+        // A pending create request can predate the reserved label. Override image labels on replay too.
+        intent
+            .body
+            .labels
+            .as_mut()
+            .ok_or_else(|| invalid("Docker workload labels are missing"))?
+            .insert(LABEL_PROVIDER_LAUNCH_SPIFFE_ID.into(), String::new());
         save(&self.config, &intent)?;
         Box::pin(self.replace_image_container(&mut intent, p)).await
     }

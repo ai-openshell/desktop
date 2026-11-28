@@ -230,6 +230,11 @@ impl Fixture {
             .as_mut()
             .unwrap()
             .insert(REVISION_LABEL.into(), self.p().revision.to_string());
+        config
+            .labels
+            .as_mut()
+            .unwrap()
+            .insert(LABEL_PROVIDER_LAUNCH_SPIFFE_ID.into(), String::new());
         target.state.as_mut().unwrap().status = Some(ContainerStateStatusEnum::CREATED);
         target
     }
@@ -497,6 +502,8 @@ async fn image_replacement_keeps_native_and_volume_identity_and_publishes_new_ev
     assert_eq!(intent.sandbox_id, fixture.p().sandbox_id);
     assert_eq!(intent.target_container.as_deref(), Some("container-B"));
     assert_eq!(requests[8]["Image"], "sha256:corrected");
+    // An explicit empty value keeps the new image's label off the workload.
+    assert_eq!(requests[8]["Labels"][LABEL_PROVIDER_LAUNCH_SPIFFE_ID], "");
     assert!(
         !requests[8]["Env"]
             .as_array()
@@ -567,17 +574,27 @@ async fn failed_target_creation_recovers_same_operation_in_a_fresh_driver() {
             .code(),
         tonic::Code::Unavailable
     );
-    let before = read(&fixture.config, &fixture.p().sandbox_id)
+    let mut before = read(&fixture.config, &fixture.p().sandbox_id)
         .unwrap()
         .unwrap();
     assert!(before.phase == Phase::Prepared);
+    // Recover an operation that was accepted before the driver reserved the launch label.
+    before
+        .body
+        .labels
+        .as_mut()
+        .unwrap()
+        .remove(LABEL_PROVIDER_LAUNCH_SPIFFE_ID);
+    save(&fixture.config, &before).unwrap();
     let mut recovery = vec![
         Fixture::missing("container-A"),
         Fixture::missing(fixture.name()),
         fixture.create_reply(201),
     ];
     recovery.extend(fixture.after_create());
-    fixture.call(recovery, &fixture.request).await.0.unwrap();
+    let (result, requests) = fixture.call(recovery, &fixture.request).await;
+    result.unwrap();
+    assert_eq!(requests[2]["Labels"][LABEL_PROVIDER_LAUNCH_SPIFFE_ID], "");
     let applied = read(&fixture.config, &fixture.p().sandbox_id)
         .unwrap()
         .unwrap();
@@ -608,6 +625,13 @@ async fn target_created_before_checkpoint_is_reconciled_without_another_create()
         fixture.volume_reply(),
     ];
     replies.extend([fixture.target_reply("container-B"), fixture.volume_reply()]);
+    // Both inspections see the same replacement created by the older driver, without the label.
+    for index in [1, 3] {
+        replies[index].3["Config"]["Labels"]
+            .as_object_mut()
+            .unwrap()
+            .remove(LABEL_PROVIDER_LAUNCH_SPIFFE_ID);
+    }
     fixture.call(replies, &fixture.request).await.0.unwrap();
     assert!(
         read(&fixture.config, &fixture.p().sandbox_id)
@@ -828,6 +852,28 @@ async fn completed_update_clears_pending_inventory_and_keeps_start_bound_to_targ
             .is_none()
     );
     require_settled(&fixture.config, &fixture.p().sandbox_id).unwrap();
+    // The completed operation keeps its original label contract when retried after an upgrade.
+    let mut completed = read(&fixture.config, &fixture.p().sandbox_id)
+        .unwrap()
+        .unwrap();
+    completed
+        .body
+        .labels
+        .as_mut()
+        .unwrap()
+        .remove(LABEL_PROVIDER_LAUNCH_SPIFFE_ID);
+    save(&fixture.config, &completed).unwrap();
+    let mut previous_target = fixture.target_reply("container-B");
+    previous_target.3["Config"]["Labels"][LABEL_PROVIDER_LAUNCH_SPIFFE_ID] =
+        "old-image-label".into();
+    fixture
+        .call(
+            vec![previous_target, fixture.volume_reply()],
+            &fixture.request,
+        )
+        .await
+        .0
+        .unwrap();
     let mut target = fixture.target();
     validate_committed_resource(
         &fixture.config,
@@ -915,6 +961,125 @@ async fn stopped_start_repairs_interrupted_launch_rotation_before_staging() {
         repaired.resource_claims["docker.image_identity"],
         "sha256:corrected"
     );
+}
+
+#[tokio::test]
+async fn verified_start_checks_the_existing_workload_label_before_rotation() {
+    let mut fixture = Fixture::new();
+    fixture.config.provider_workload_identity = true;
+    let mut replies = fixture.start_replies(false);
+    replies[1].3["Config"]["Labels"][LABEL_PROVIDER_LAUNCH_SPIFFE_ID] = "old-image-label".into();
+    let (docker, server) = docker_api(replies).await;
+    let mut driver = test_driver_with_config(fixture.config.clone());
+    driver.docker = Arc::new(docker);
+    let authentication =
+        crate::tests::test_verified_launch_authentication(&fixture.p().sandbox_id, "generation-1");
+    let error = Box::pin(driver.start_sandbox(
+        &fixture.p().sandbox_id,
+        &fixture.p().name,
+        "generation-1",
+        &serde_json::to_vec(&authentication).unwrap(),
+        None,
+    ))
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("reserved supervisor launch label"));
+    assert!(!fixture.directory.join(SUPERVISOR_AUTH_BUNDLE_FILE).exists());
+}
+
+#[tokio::test]
+async fn start_replaces_only_a_supervisor_of_another_launch() {
+    use crate::tests::test_verified_launch_authentication as launch;
+
+    enum Outcome {
+        Kept,
+        Replaced,
+        Rejected,
+    }
+    use Outcome::{Kept, Rejected, Replaced};
+    // The launch SPIFFE ID names the runtime generation: a retried start
+    // carries the same launch and a later start carries another.
+    let (first, second) = ("generation-1", "generation-2");
+    // (generation the supervisor carries, generation started, the bundle
+    // names this sandbox, outcome)
+    for (carried, started, bundle_names_this_sandbox, outcome) in [
+        (Some(first), first, true, Kept),
+        (Some(first), second, true, Replaced),
+        (None, second, true, Replaced),
+        (Some(first), second, false, Rejected),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.config.provider_workload_identity = true;
+        fixture
+            .call(fixture.apply_replies(), &fixture.request)
+            .await
+            .0
+            .unwrap();
+        let sandbox_id = fixture.p().sandbox_id.clone();
+        let (docker, server) = docker_api(fixture.start_replies(false)).await;
+        let mut driver = test_driver_with_config(fixture.config.clone());
+        driver.docker = Arc::new(docker);
+        // A supervisor that outlived its stopped workload.
+        let (shutdown, stopped) = oneshot::channel();
+        driver.control_processes.lock().await.insert(
+            sandbox_id.clone(),
+            DockerControlProcess {
+                shutdown: Some(shutdown),
+                intentional_shutdown: Arc::default(),
+                task: tokio::spawn(async move {
+                    let _ = stopped.await;
+                }),
+                launch_spiffe_id: carried.and_then(|carried| {
+                    launch(&sandbox_id, carried)
+                        .supervisor
+                        .provider_launch_spiffe_id
+                }),
+            },
+        );
+
+        let authentication = if bundle_names_this_sandbox {
+            launch(&sandbox_id, started)
+        } else {
+            launch("another-sandbox", started)
+        };
+        let error = Box::pin(driver.start_sandbox(
+            &sandbox_id,
+            &fixture.p().name,
+            started,
+            &serde_json::to_vec(&authentication).unwrap(),
+            None,
+        ))
+        .await
+        .unwrap_err();
+        server.await.unwrap();
+        let kept = driver
+            .control_processes
+            .lock()
+            .await
+            .contains_key(&sandbox_id);
+        if matches!(outcome, Rejected) {
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+            assert!(kept);
+            // The bundle was never saved, so no supervisor can carry its launch.
+            assert!(!fixture.directory.join(SUPERVISOR_AUTH_BUNDLE_FILE).exists());
+            continue;
+        }
+        // Deliberately omit the workspace-root staging input: reaching this
+        // gate proves the real Start path decided, without a fake workload.
+        assert!(error.message().contains("workspace for restart"), "{error}");
+        assert_eq!(kept, matches!(outcome, Kept));
+        // The supervisor that Start creates next is labeled from the saved bundle.
+        let mut sandbox = test_sandbox();
+        sandbox.id = sandbox_id;
+        let mut config = fixture.config.clone();
+        config.guest_tls = None;
+        let (_, label) = docker_supervisor_bundle_archive(&sandbox, &config)
+            .await
+            .unwrap();
+        assert_eq!(label, authentication.supervisor.provider_launch_spiffe_id);
+    }
 }
 
 #[tokio::test]
