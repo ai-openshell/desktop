@@ -4,13 +4,18 @@
 # Each driver suite is its own workspace, with its own lockfile.
 [package]
 name = "podman"
-description = "Drivers suite: Podman driver behavior, such as user namespaces"
+description = "Drivers suite: Podman driver behavior, such as user namespaces and container lifecycle"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/ai-openshell/openshell"
 publish = false
+
+[[test]]
+name = "podman-lifecycle"
+path = "tests/lifecycle.rs"
+harness = false
 
 [[test]]
 name = "podman-oci-identity"
@@ -23,8 +28,10 @@ path = "tests/userns.rs"
 harness = false
 
 [dependencies]
-container-engine-support = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
-openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
-podman-support = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+base64 = "0.22"
+container-engine-support = { git = "https://github.com/ai-openshell/openshell", rev = "6686f2ce2110fce293399302ca90acf6f220dc39" }
+openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "6686f2ce2110fce293399302ca90acf6f220dc39" }
+podman-support = { git = "https://github.com/ai-openshell/openshell", rev = "6686f2ce2110fce293399302ca90acf6f220dc39" }
+serde_json = "1"
 
 [workspace]
