@@ -10,6 +10,14 @@ OUTPUT_DIR="${OPENSHELL_VM_RUNTIME_COMPRESSED_DIR:-${ROOT}/target/vm-runtime-com
 # shellcheck source=tasks/scripts/build-env.sh
 source "${ROOT}/tasks/scripts/build-env.sh"
 
+# openshell-sandbox and openshell-supervisor live in ai-openshell/openshell, not in this repository.
+# Build them from a checkout of OpenShell at the revision pinned in Cargo.toml.
+if [ -z "${OPENSHELL_DIR:-}" ] || [ ! -f "${OPENSHELL_DIR}/Cargo.toml" ]; then
+    PIN="$(sed -nE 's#^openshell-core = .*rev = "([0-9a-f]+)".*#\1#p' "${ROOT}/Cargo.toml")"
+    echo "ERROR: set OPENSHELL_DIR to a checkout of ai-openshell/openshell at ${PIN:-the pinned revision}" >&2
+    exit 1
+fi
+
 GUEST_ARCH=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -58,11 +66,11 @@ case "${GUEST_ARCH}" in
         ;;
 esac
 
-SUPERVISOR_BIN="${ROOT}/target/${SANDBOX_RUST_TARGET}/release/openshell-sandbox"
+SUPERVISOR_BIN="${OPENSHELL_DIR}/target/${SANDBOX_RUST_TARGET}/release/openshell-sandbox"
 SUPERVISOR_OUTPUT="${OUTPUT_DIR}/openshell-sandbox.zst"
 VM_INIT_BIN="${ROOT}/target/${SANDBOX_RUST_TARGET}/release/openshell-vm-init"
 VM_INIT_OUTPUT="${OUTPUT_DIR}/openshell-vm-init.zst"
-HOST_SUPERVISOR_BIN="${ROOT}/target/release/openshell-supervisor"
+HOST_SUPERVISOR_BIN="${OPENSHELL_DIR}/target/release/openshell-supervisor"
 HOST_SUPERVISOR_OUTPUT="${OUTPUT_DIR}/openshell-supervisor.zst"
 
 echo "==> Building openshell-sandbox supervisor bundle"
@@ -83,20 +91,18 @@ run_supervisor_build() {
         cargo_prefix=(env -u RUSTC_WRAPPER)
     fi
 
+    local build=(cargo build)
     if command -v cargo-zigbuild >/dev/null 2>&1; then
-        ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo zigbuild --release -p openshell-sandbox --target "${SANDBOX_RUST_TARGET}" \
-            --manifest-path "${ROOT}/Cargo.toml"
-        ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo zigbuild --release -p openshell-driver-vm --bin openshell-vm-init --no-default-features --target "${SANDBOX_RUST_TARGET}" \
-            --manifest-path "${ROOT}/Cargo.toml"
+        build=(cargo zigbuild)
     else
         echo "    cargo-zigbuild not found, falling back to cargo build..."
-        ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo build --release -p openshell-sandbox --target "${SANDBOX_RUST_TARGET}" \
-            --manifest-path "${ROOT}/Cargo.toml"
-        ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo build --release -p openshell-driver-vm --bin openshell-vm-init --no-default-features --target "${SANDBOX_RUST_TARGET}" \
-            --manifest-path "${ROOT}/Cargo.toml"
     fi
-    ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo build --release -p openshell-supervisor \
+    ${cargo_prefix[@]+"${cargo_prefix[@]}"} "${build[@]}" --release -p openshell-sandbox --target "${SANDBOX_RUST_TARGET}" \
+        --manifest-path "${OPENSHELL_DIR}/Cargo.toml"
+    ${cargo_prefix[@]+"${cargo_prefix[@]}"} "${build[@]}" --release -p openshell-driver-vm --bin openshell-vm-init --no-default-features --target "${SANDBOX_RUST_TARGET}" \
         --manifest-path "${ROOT}/Cargo.toml"
+    ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo build --release -p openshell-supervisor \
+        --manifest-path "${OPENSHELL_DIR}/Cargo.toml"
 }
 
 print_build_failure() {

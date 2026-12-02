@@ -1,8 +1,0 @@
-# SPDX-License-Identifier: Apache-2.0
-
-rules:
-  artipacked:
-    ignore:
-      # Imported unchanged from ai-openshell/openshell; its checkouts keep credentials. Remove this
-      # when the workflow is adapted for this repository.
-      - release-vm-kernel.yml
