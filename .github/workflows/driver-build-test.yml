@@ -32,12 +32,12 @@ env:
   CARGO_TERM_COLOR: always
   # The OpenShell commit the conformance lane tests against: a commit with the driver launch
   # protocol, which packages the drivers next to the gateway. Move it with the openshell-* git rev in Cargo.toml.
-  OPENSHELL_REV: ${{ inputs.openshell-rev || '9972314fa89320860e734f533e08d6994407d5fe' }}
+  OPENSHELL_REV: ${{ inputs.openshell-rev || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
   # The commit whose test-inputs bundle (ghcr.io/ai-openshell/openshell/test-inputs:<sha>) the
   # lane reuses: tmachine inputs, the gateway packages and the prebuilt openshell-conformance. It is
   # published for OpenShell's Release Dev runs on main and for Branch E2E runs, and does not expire.
   # Keep it at OPENSHELL_REV, which must be a commit with a published bundle.
-  OPENSHELL_TEST_INPUTS: ${{ inputs.openshell-test-inputs || '9972314fa89320860e734f533e08d6994407d5fe' }}
+  OPENSHELL_TEST_INPUTS: ${{ inputs.openshell-test-inputs || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
 
 jobs:
   # The binaries of this repository, built as OpenShell builds its release binaries
@@ -187,7 +187,7 @@ jobs:
     uses: ./.github/workflows/e2e-suites.yml
     with:
       family: conformance
-      openshell-rev: ${{ inputs.openshell-rev || '9972314fa89320860e734f533e08d6994407d5fe' }}
+      openshell-rev: ${{ inputs.openshell-rev || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
 
   required:
     name: Required checks
