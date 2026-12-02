@@ -236,10 +236,27 @@ jobs:
       family: conformance
       openshell-rev: ${{ inputs.openshell-rev || '9972314fa89320860e734f533e08d6994407d5fe' }}
 
+  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
+  # takes the gateway and the CLI from the packaged deb in the integration inputs. The revision
+  # defaults are repeated from OPENSHELL_REV and OPENSHELL_TEST_INPUTS above; keep them together.
+  conformance-vm:
+    name: VM conformance
+    needs: [build-vm-driver-linux, prepare-inputs]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/conformance-vm.yml
+    with:
+      openshell-rev: ${{ inputs.openshell-rev || '9972314fa89320860e734f533e08d6994407d5fe' }}
+      openshell-test-inputs: ${{ inputs.openshell-test-inputs || '9972314fa89320860e734f533e08d6994407d5fe' }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
+
   required:
     name: Required checks
     if: always()
-    needs: [build-binaries-linux, build-vm-init, build-binaries-macos, build-vm-driver-linux, build-vm-driver-macos, conformance-integration]
+    needs: [build-binaries-linux, build-vm-init, build-binaries-macos, build-vm-driver-linux, build-vm-driver-macos, conformance-integration, conformance-vm]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
