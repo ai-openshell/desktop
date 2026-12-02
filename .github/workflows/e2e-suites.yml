@@ -6,7 +6,9 @@
 # gateway name the installer registers. The `family` input selects the rows of one family.
 # The caller prepares the inputs once (see prepare-inputs in driver-build-test.yml) and uploads
 # them as the tmachine-inputs artifact; nothing from OpenShell is built here except the
-# tmachine runner.
+# tmachine runner. Conformance rows run OpenShell's prebuilt openshell-conformance; the
+# drivers/<driver> rows run this repository's suites from the bundles the caller built (see
+# build-suite-bundles in driver-build-test.yml).
 
 name: E2E Suites
 
@@ -53,16 +55,28 @@ jobs:
           # build of it from this repository, which the packaged gateway launches. The gateway
           # is the name the installer registers with the CLI (`openshell` for the packaged
           # installers). Docker runs on Ubuntu with the deb, Podman on Fedora with the rpm.
+          # A drivers/<driver> row runs every package of its suite; the Podman suite runs once
+          # per user-namespace mode the environment configures (OPENSHELL_TEST_PODMAN_USERNS).
           rows='[
             {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"podman","environment":"fedora-podman-rootless","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"}
+            {"driver":"podman","environment":"fedora-podman-rootless","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"drivers/docker","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootful-userns-default","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootful-userns-auto","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootful-userns-keep-id","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootful-userns-private","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootless-userns-default","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootless-userns-auto","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootless-userns-keep-id","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootless-userns-private","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"}
           ]'
           matrix=$(jq -c --arg family "${FAMILY}" '{include: map(
               select($family == "" or .family == $family or (.family | startswith($family + "/")))
               | .package //= ""
               | .suite = (if .package == "" then .family else "\(.family)/\(.package)" end)
               | .artifact = ([.driver, .suite, .environment, .installer] | join("-") | gsub("/"; "-"))
+              | .bundle = "driver-suite-bundle-\(.family | gsub("/"; "-"))-x86_64-unknown-linux-musl"
             )}' <<< "$rows")
           if [ "$(jq '.include | length' <<< "$matrix")" -eq 0 ]; then
             echo "::error::No E2E suites match family '${FAMILY}'"
@@ -123,6 +137,13 @@ jobs:
           name: tmachine-inputs
           path: artifacts
 
+      - name: Download the suite bundle
+        if: matrix.family != 'conformance'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ matrix.bundle }}
+          path: artifacts/prebuilt-bundle
+
       - name: Host diagnostics
         run: |
           df -h / /home/runner "$HOME/.cache" 2>/dev/null || df -h
@@ -136,6 +157,7 @@ jobs:
           ENVIRONMENT: ${{ matrix.environment }}
           INSTALLER: ${{ matrix.installer }}
           FAMILY: ${{ matrix.family }}
+          PACKAGE: ${{ matrix.package }}
           GATEWAY: ${{ matrix.gateway }}
         run: |
           # Sample the host while the suite runs, so a slow or stuck step can be explained
@@ -159,14 +181,24 @@ jobs:
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
           # Retry dependency preparation, then run the suites once.
           nix build --no-link .#openshell-test-runner || nix build --no-link .#openshell-test-runner
-          program=artifacts/prebuilt-conformance/openshell-conformance
-          chmod +x "$program"
-          "$program" list > /dev/null
+          # Conformance runs the prebuilt program; any other family its bundle, which holds the
+          # whole suite, narrowed to the row's package if it names one.
+          if [ "${FAMILY}" = "conformance" ]; then
+            program=artifacts/prebuilt-conformance/openshell-conformance
+            chmod +x "$program"
+            "$program" list > /dev/null
+            selection=(--program "$program")
+          else
+            selection=(--bundle artifacts/prebuilt-bundle)
+            if [ -n "${PACKAGE}" ]; then
+              selection+=(--package "${PACKAGE}")
+            fi
+          fi
           nix run .#openshell-test-runner -- run \
             --environment "${ENVIRONMENT}" \
             --installer "${INSTALLER}" \
             --family "${FAMILY}" \
-            --program "$program" \
+            "${selection[@]}" \
             --gateway "${GATEWAY}" \
             --results artifacts/test-results
 

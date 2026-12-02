@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Builds the drivers as OpenShell builds its release binaries and runs OpenShell's conformance
-# suite against them on its tmachine: the Docker and Podman drivers built here replace the ones
-# in OpenShell's packaged gateway. Format, lint, tests and the license headers are in ci.yml.
+# suite and this repository's driver suites (tests/suites/drivers) against them on its tmachine:
+# the Docker and Podman drivers built here replace the ones in OpenShell's packaged gateway. Format, lint, tests and the license headers are in ci.yml.
 
 name: Driver Build and Test
 
@@ -176,6 +176,64 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
+  # The test bundles of the driver suites in tests/suites/drivers, built once per run for the
+  # guest (x86_64 musl) with OpenShell's openshell-test-runner, as OpenShell's build-e2e-bundles
+  # job builds its own. The runner comes from OpenShell at OPENSHELL_REV and builds the suites of
+  # the repository it runs in, this one; tests/testkit here gives it testkit-ready.
+  build-suite-bundles:
+    name: Driver suite bundles (x86_64-unknown-linux-musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ai-openshell/openshell
+          ref: ${{ env.OPENSHELL_REV }}
+          path: .openshell
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-nix
+        with:
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+      - name: Build the bundles
+        env:
+          # Every row downloads its bundle. Line tables keep backtraces readable at a third of
+          # the size of full debuginfo.
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: |
+          set -euo pipefail
+          # Retry dependency preparation, then build once.
+          nix build --no-link ./.openshell#openshell-test-runner || nix build --no-link ./.openshell#openshell-test-runner
+          for suite in tests/suites/drivers/*/; do
+            family="${suite#tests/suites/}"
+            family="${family%/}"
+            nix run ./.openshell#openshell-test-runner -- build \
+              --family "$family" --out "artifacts/suite-bundles/${family//\//-}"
+          done
+
+      - name: Upload the Docker driver suite bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: driver-suite-bundle-drivers-docker-x86_64-unknown-linux-musl
+          path: artifacts/suite-bundles/drivers-docker
+          retention-days: 2
+          if-no-files-found: error
+
+      - name: Upload the Podman driver suite bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: driver-suite-bundle-drivers-podman-x86_64-unknown-linux-musl
+          path: artifacts/suite-bundles/drivers-podman
+          retention-days: 2
+          if-no-files-found: error
+
   # The suites, by family, as in OpenShell's branch-e2e.yml. Adding a family is a row in
   # e2e-suites.yml and a call here. The env context is not available in `with`, so the
   # revision default is repeated from OPENSHELL_REV above; keep them together.
@@ -189,10 +247,21 @@ jobs:
       family: conformance
       openshell-rev: ${{ inputs.openshell-rev || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
 
+  # This repository's driver suites (tests/suites/drivers), from the bundles built above.
+  driver-specific-integration:
+    name: Driver suites
+    needs: [prepare-inputs, build-suite-bundles]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/e2e-suites.yml
+    with:
+      family: drivers
+      openshell-rev: ${{ inputs.openshell-rev || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
+
   required:
     name: Required checks
     if: always()
-    needs: [build-binaries-linux, build-binaries-macos, conformance-integration]
+    needs: [build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
