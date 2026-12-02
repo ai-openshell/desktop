@@ -17,6 +17,10 @@ on:
         description: ai-openshell/openshell commit that provides tmachine, the gateway, the conformance suite and the test runner (the driver suites still build against the pinned testkit)
         required: false
         type: string
+      openshell-run-id:
+        description: ai-openshell/openshell Branch E2E run of openshell-rev, for the macOS VM driver build (macOS inputs are not in the test-inputs bundle)
+        required: false
+        type: string
       openshell-test-inputs:
         description: ai-openshell/openshell commit whose published test-inputs bundle (ghcr) to reuse
         required: false
@@ -77,6 +81,16 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
+  # The VM guest init, embedded in the VM driver; separate so the VM builds do not wait for the
+  # drivers above.
+  build-vm-init:
+    name: Build VM init
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-vm-init.yml
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
   # The drivers that run on a macOS host.
   build-binaries-macos:
     name: Build macOS binaries
@@ -85,6 +99,38 @@ jobs:
     uses: ./.github/workflows/build-binaries-macos.yml
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  # The Linux VM driver, from the flake's hash-pinned VM runtime, the guest init built above, and
+  # openshell-sandbox and openshell-supervisor from OpenShell's published test-inputs bundle, which
+  # does not expire.
+  build-vm-driver-linux:
+    name: Build Linux VM driver
+    needs: [pin, build-vm-init]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/build-vm-driver-linux.yml
+    with:
+      openshell-test-inputs: ${{ needs.pin.outputs.test-inputs }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
+
+  # The macOS VM driver needs the macOS supervisor, which is not in the test-inputs bundle, so it
+  # takes openshell-sandbox and openshell-supervisor from an OpenShell Branch E2E run. Its artifacts
+  # expire (5 days): dispatch Branch E2E on OpenShell main and set its run id (the Release Dev run
+  # of a main commit also works) here, or pass openshell-run-id through workflow_dispatch.
+  build-vm-driver-macos:
+    name: Build macOS VM driver
+    needs: build-vm-init
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-vm-driver-macos.yml
+    with:
+      openshell-run-id: ${{ inputs.openshell-run-id || '47812193781' }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
   # Stages the inputs the way OpenShell's prepare-integration job does: its packaged gateway and
   # CLI, runtime images and test workload image, its prebuilt openshell-conformance, with the
@@ -282,7 +328,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration]
+    needs: [pin, build-binaries-linux, build-vm-init, build-binaries-macos, build-vm-driver-linux, build-vm-driver-macos, conformance-integration, driver-specific-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
