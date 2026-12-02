@@ -40,6 +40,8 @@
         };
         devShellPackages = with pkgs; [
           cargo-auditable
+          # Runs OpenShell's prebuilt conformance program in the VM driver conformance lane.
+          cargo-nextest
           # Build and inspect ext4 images in VM driver tests.
           e2fsprogs
           gh
