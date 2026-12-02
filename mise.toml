@@ -16,13 +16,24 @@ zizmor = "1.32.0"
 
 [tasks.fmt]
 description = "Format the code"
-run = "cargo fmt --all"
+run = [
+  "cargo fmt --all",
+  "cargo fmt --manifest-path tests/suites/drivers/docker/Cargo.toml --all",
+  "cargo fmt --manifest-path tests/suites/drivers/podman/Cargo.toml --all",
+]
 
+# The driver suites are workspaces of their own, with their own lockfiles, so the root workspace's
+# commands don't cover them. Their tests need a gateway, so only fmt and clippy run here; the
+# E2E suites workflow runs them.
 [tasks.ci]
 description = "Format check, lint and test, as CI runs them"
 run = [
   "cargo fmt --all --check",
+  "cargo fmt --manifest-path tests/suites/drivers/docker/Cargo.toml --all --check",
+  "cargo fmt --manifest-path tests/suites/drivers/podman/Cargo.toml --all --check",
   "cargo clippy --workspace --all-targets -- -D warnings",
+  "cargo clippy --locked --manifest-path tests/suites/drivers/docker/Cargo.toml --workspace --all-targets -- -D warnings",
+  "cargo clippy --locked --manifest-path tests/suites/drivers/podman/Cargo.toml --workspace --all-targets -- -D warnings",
   "cargo test --workspace",
 ]
 
