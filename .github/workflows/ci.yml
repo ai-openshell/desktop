@@ -25,14 +25,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # release-vm-kernel.yml is imported unchanged and has no header; drop it from the exclude
-      # list when the workflow is adapted for this repository.
       - name: Check license headers
         uses: ai-openshell/workflows/spdx-check@0b051efd25c3f7319634fed863d2e03e1bd55d7b
         with:
           include: >-
             *.rs *.sh *.toml *.yml *.yaml *.json
-          exclude: .github/workflows/release-vm-kernel.yml
 
   rust:
     name: Rust checks

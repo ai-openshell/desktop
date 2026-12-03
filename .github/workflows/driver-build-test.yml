@@ -16,6 +16,10 @@ on:
         description: ai-openshell/openshell commit that provides tmachine, the gateway and the conformance suite
         required: false
         type: string
+      openshell-run-id:
+        description: ai-openshell/openshell Branch E2E run of openshell-rev, for the macOS VM driver build (macOS inputs are not in the test-inputs bundle)
+        required: false
+        type: string
       openshell-test-inputs:
         description: ai-openshell/openshell commit whose published test-inputs bundle (ghcr) to reuse
         required: false
@@ -50,6 +54,16 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
+  # The VM guest init, embedded in the VM driver; separate so the VM builds do not wait for the
+  # drivers above.
+  build-vm-init:
+    name: Build VM init
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-vm-init.yml
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
   # The drivers that run on a macOS host.
   build-binaries-macos:
     name: Build macOS binaries
@@ -58,6 +72,39 @@ jobs:
     uses: ./.github/workflows/build-binaries-macos.yml
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  # The Linux VM driver, from the flake's hash-pinned VM runtime, the guest init built above, and
+  # openshell-sandbox and openshell-supervisor from OpenShell's published test-inputs bundle, which
+  # does not expire. The env context is not available in `with`, so the default is repeated from
+  # OPENSHELL_TEST_INPUTS above; keep them together.
+  build-vm-driver-linux:
+    name: Build Linux VM driver
+    needs: build-vm-init
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/build-vm-driver-linux.yml
+    with:
+      openshell-test-inputs: ${{ inputs.openshell-test-inputs || '9972314fa89320860e734f533e08d6994407d5fe' }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
+
+  # The macOS VM driver needs the macOS supervisor, which is not in the test-inputs bundle, so it
+  # takes openshell-sandbox and openshell-supervisor from an OpenShell Branch E2E run. Its artifacts
+  # expire (5 days): dispatch Branch E2E on OpenShell main and set its run id (the Release Dev run
+  # of a main commit also works) here, or pass openshell-run-id through workflow_dispatch.
+  build-vm-driver-macos:
+    name: Build macOS VM driver
+    needs: build-vm-init
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-vm-driver-macos.yml
+    with:
+      openshell-run-id: ${{ inputs.openshell-run-id || '46885022931' }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
   # Stages the inputs the way OpenShell's prepare-integration job does: its packaged gateway and
   # CLI, runtime images and test workload image, its prebuilt openshell-conformance, with the
@@ -189,10 +236,27 @@ jobs:
       family: conformance
       openshell-rev: ${{ inputs.openshell-rev || '9972314fa89320860e734f533e08d6994407d5fe' }}
 
+  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
+  # takes the gateway and the CLI from the packaged deb in the integration inputs. The revision
+  # defaults are repeated from OPENSHELL_REV and OPENSHELL_TEST_INPUTS above; keep them together.
+  conformance-vm:
+    name: VM conformance
+    needs: [build-vm-driver-linux, prepare-inputs]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/conformance-vm.yml
+    with:
+      openshell-rev: ${{ inputs.openshell-rev || '9972314fa89320860e734f533e08d6994407d5fe' }}
+      openshell-test-inputs: ${{ inputs.openshell-test-inputs || '9972314fa89320860e734f533e08d6994407d5fe' }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
+
   required:
     name: Required checks
     if: always()
-    needs: [build-binaries-linux, build-binaries-macos, conformance-integration]
+    needs: [build-binaries-linux, build-vm-init, build-binaries-macos, build-vm-driver-linux, build-vm-driver-macos, conformance-integration, conformance-vm]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
