@@ -60,6 +60,7 @@ pub struct VmBoundarySpec {
     pub agent_gid: u32,
     pub child_env: HashMap<String, String>,
     pub gpu_requested: bool,
+    pub privileged: bool,
 }
 
 /// The protected guest config and matching host descriptor for one VM.
@@ -85,6 +86,10 @@ impl VmBoundarySpec {
         ]);
         if self.gpu_requested {
             resource_claims.insert(GPU_RESOURCE_CLAIM.to_string(), "true".to_string());
+        }
+        if self.privileged {
+            openshell_sandbox_backend::privileged::PrivilegedGuestProfile::vm_bpf_lsm()
+                .insert_claim(&mut resource_claims)?;
         }
         let provisioning_evidence = VmOuterFenceEvidence {
             generation: &self.generation,
@@ -209,6 +214,7 @@ mod tests {
             agent_gid: 1000,
             child_env: HashMap::new(),
             gpu_requested,
+            privileged: false,
         }
         .provision()
         .unwrap();
