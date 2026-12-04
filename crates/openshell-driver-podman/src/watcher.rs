@@ -18,10 +18,10 @@ use openshell_core::proto::compute::v1::{
 };
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc;
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
-use tracing::{debug, info, warn};
+use tracing::{Instrument as _, debug, info, warn};
 
 // Condition reason constants shared across event-building paths.
 const CONDITION_RUNNING: &str = "ContainerRunning";
@@ -35,15 +35,21 @@ use openshell_core::driver_utils::{
 pub type WatchStream =
     Pin<Box<dyn Stream<Item = Result<WatchSandboxesEvent, ComputeDriverError>> + Send>>;
 
-/// Per-sandbox container exit timestamps that fence state changes from an earlier run.
+type PairOperations = Mutex<HashMap<String, Weak<AsyncMutex<()>>>>;
+
+/// Per-sandbox lifecycle state that fences state changes from an earlier run.
 ///
 /// Podman can deliver a container's `die` or `stop` event after the stop API
 /// has returned. If a restart is already in progress, inspecting the container
 /// for that delayed event can report the previous exit and incorrectly regress
 /// the sandbox from `Starting` to `Error`.
+///
+/// Pair startup and inspection share a workload-container-ID lock so an old
+/// supervisor snapshot cannot stop a workload from a completed restart.
 #[derive(Clone, Debug, Default)]
 pub struct LifecycleEventFences {
     previous_finished_at: Arc<Mutex<HashMap<String, String>>>,
+    pair_operations: Arc<PairOperations>,
 }
 
 impl LifecycleEventFences {
@@ -69,15 +75,38 @@ impl LifecycleEventFences {
             .remove(sandbox_id);
     }
 
+    pub async fn lock_pair(&self, container_id: &str) -> OwnedMutexGuard<()> {
+        let gate = {
+            let mut operations = self
+                .pair_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            operations.retain(|_, gate| gate.strong_count() > 0);
+            operations
+                .get(container_id)
+                .and_then(Weak::upgrade)
+                .unwrap_or_else(|| {
+                    let gate = Arc::new(AsyncMutex::new(()));
+                    operations.insert(container_id.to_string(), Arc::downgrade(&gate));
+                    gate
+                })
+        };
+        gate.lock_owned().await
+    }
+
     fn matches_previous_exit(
         &self,
         event: &PodmanEvent,
         sandbox_id: &str,
         state: &ContainerState,
     ) -> bool {
-        if !matches!(event.action.as_str(), "die" | "stop")
-            || !matches!(state.status.as_str(), "exited" | "stopped")
-        {
+        matches!(event.action.as_str(), "die" | "stop") && self.is_previous_exit(sandbox_id, state)
+    }
+
+    /// Whether `state` is the recorded exit of the run before the latest
+    /// sandbox stop or start.
+    fn is_previous_exit(&self, sandbox_id: &str, state: &ContainerState) -> bool {
+        if !matches!(state.status.as_str(), "exited" | "stopped") {
             return false;
         }
 
@@ -149,7 +178,7 @@ pub async fn start_watch(
         // health check status — matching the same condition derivation used
         // for live events.
         if entry.state == "running" {
-            match inspect_workload(&client, &entry.id).await {
+            match inspect_workload(&client, &entry.id, &lifecycle_event_fences).await {
                 Ok(inspect) => {
                     if let Some(sandbox) = driver_sandbox_from_inspect(&inspect) {
                         if tx.send(Ok(sandbox_event(sandbox))).await.is_err() {
@@ -265,18 +294,30 @@ async fn map_podman_event(
             .await
             .ok()?;
         let workload = workloads.first()?;
-        return inspect_workload(client, &workload.id)
+        let inspect = inspect_workload(client, &workload.id, lifecycle_event_fences)
             .await
-            .ok()
-            .and_then(|inspect| driver_sandbox_from_inspect(&inspect))
-            .map(sandbox_event);
+            .ok()?;
+        // A supervisor event can be delivered after the sandbox was stopped
+        // and a restart has begun. The workload snapshot it triggers then
+        // still shows the previous run's exit, which would regress the new
+        // run from Starting to Error.
+        if lifecycle_event_fences.is_previous_exit(&sandbox_id, &inspect.state) {
+            debug!(
+                sandbox_id,
+                container_id = %container_id,
+                action = %event.action,
+                "Ignoring supervisor event that reports the workload exit from before the latest sandbox start"
+            );
+            return None;
+        }
+        return driver_sandbox_from_inspect(&inspect).map(sandbox_event);
     }
 
     match event.action.as_str() {
         "remove" => Some(deleted_event(sandbox_id.clone())),
         "create" | "start" | "stop" | "die" | "health_status" => {
             // Inspect the container to get current state.
-            match inspect_workload(client, container_id).await {
+            match inspect_workload(client, container_id, lifecycle_event_fences).await {
                 Ok(inspect) => {
                     if lifecycle_event_fences.matches_previous_exit(
                         event,
@@ -357,6 +398,27 @@ async fn map_podman_event(
 /// check runs both on watch reconciliation and on events, and contains a lost
 /// supervisor even when the gateway missed the original exit event.
 pub async fn inspect_workload(
+    client: &PodmanClient,
+    id: &str,
+    lifecycle_event_fences: &LifecycleEventFences,
+) -> Result<ContainerInspect, PodmanApiError> {
+    let pair = lifecycle_event_fences.lock_pair(id).await;
+    let client = client.clone();
+    let id = id.to_string();
+    // Inspection can stop a workload. Keep its lock until that request and
+    // the final snapshot finish, even if the watch/get/list caller cancels.
+    tokio::spawn(
+        async move {
+            let _pair = pair;
+            inspect_workload_locked(&client, &id).await
+        }
+        .in_current_span(),
+    )
+    .await
+    .map_err(|error| PodmanApiError::Connection(format!("inspect Podman pair task: {error}")))?
+}
+
+async fn inspect_workload_locked(
     client: &PodmanClient,
     id: &str,
 ) -> Result<ContainerInspect, PodmanApiError> {
@@ -641,7 +703,9 @@ mod tests {
             ],
         );
         let client = PodmanClient::new(path.clone());
-        let inspected = inspect_workload(&client, "workload").await.unwrap();
+        let inspected = inspect_workload(&client, "workload", &LifecycleEventFences::default())
+            .await
+            .unwrap();
         assert!(!inspected.state.running);
         handle.await.unwrap();
         assert!(
@@ -672,11 +736,113 @@ mod tests {
             ],
         );
         let client = PodmanClient::new(path.clone());
-        let inspected = inspect_workload(&client, "workload").await.unwrap();
+        let inspected = inspect_workload(&client, "workload", &LifecycleEventFences::default())
+            .await
+            .unwrap();
         assert!(inspected.state.running);
         assert_eq!(inspected.state.health.unwrap().status, "starting");
         handle.await.unwrap();
         assert_eq!(requests.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_file(path);
+    }
+
+    const RUNNING_WORKLOAD: &str = r#"{"Id":"workload","Name":"workload","State":{"Status":"running","Running":true,"StartedAt":"2026-11-26T00:32:12.5Z"},"Config":{"Labels":{"openshell.ai/sandbox-id":"test","openshell.ai/isolation-role":"sandbox"}}}"#;
+    const PREVIOUS_RUN_SUPERVISOR: &str = r#"{"Id":"supervisor","Name":"supervisor","State":{"Status":"exited","Running":false,"ExitCode":0,"FinishedAt":"2026-11-26T00:32:12.2Z"},"Config":{}}"#;
+
+    #[tokio::test]
+    async fn inspection_waits_until_pair_start_finishes() {
+        use crate::test_utils::{StubResponse, spawn_podman_stub};
+        use hyper::StatusCode;
+        let (path, requests, handle) = spawn_podman_stub(
+            "restart-window",
+            vec![
+                StubResponse::new(StatusCode::OK, RUNNING_WORKLOAD),
+                StubResponse::new(
+                    StatusCode::OK,
+                    r#"{"Id":"supervisor","Name":"supervisor","State":{"Status":"running","Running":true},"Config":{}}"#,
+                ),
+            ],
+        );
+        let client = PodmanClient::new(path.clone());
+        let fences = LifecycleEventFences::default();
+        let pair_start = fences.lock_pair("workload").await;
+        let inspection = inspect_workload(&client, "workload", &fences);
+        tokio::pin!(inspection);
+        assert!(futures::poll!(&mut inspection).is_pending());
+        assert!(requests.lock().unwrap().is_empty());
+        drop(pair_start);
+        let inspected = inspection.await.unwrap();
+        assert!(inspected.state.running);
+        handle.await.unwrap();
+        assert_eq!(requests.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn exited_supervisor_outside_a_start_stops_workload() {
+        use crate::test_utils::{StubResponse, spawn_podman_stub};
+        use hyper::StatusCode;
+        let (path, requests, handle) = spawn_podman_stub(
+            "exited-supervisor",
+            vec![
+                StubResponse::new(StatusCode::OK, RUNNING_WORKLOAD),
+                StubResponse::new(StatusCode::OK, PREVIOUS_RUN_SUPERVISOR),
+                StubResponse::new(StatusCode::NO_CONTENT, ""),
+                StubResponse::new(
+                    StatusCode::OK,
+                    r#"{"Id":"workload","Name":"workload","State":{"Status":"exited","Running":false},"Config":{}}"#,
+                ),
+            ],
+        );
+        let client = PodmanClient::new(path.clone());
+        let fences = LifecycleEventFences::default();
+        // A start of another sandbox must not suppress containment here.
+        let _other_start = fences.lock_pair("other").await;
+        let inspected = inspect_workload(&client, "workload", &fences)
+            .await
+            .unwrap();
+        assert!(!inspected.state.running);
+        handle.await.unwrap();
+        assert!(
+            requests
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|request| request.ends_with("/libpod/containers/workload/stop?timeout=0"))
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn delayed_supervisor_event_does_not_publish_previous_workload_exit() {
+        use crate::test_utils::{StubResponse, spawn_podman_stub};
+        use hyper::StatusCode;
+        let (path, _requests, handle) = spawn_podman_stub(
+            "delayed-supervisor-event",
+            vec![
+                StubResponse::new(
+                    StatusCode::OK,
+                    r#"[{"Id":"workload","Names":["workload"],"State":"exited","Labels":{"openshell.ai/sandbox-id":"test","openshell.ai/isolation-role":"sandbox"}}]"#,
+                ),
+                StubResponse::new(
+                    StatusCode::OK,
+                    r#"{"Id":"workload","Name":"workload","State":{"Status":"exited","Running":false,"ExitCode":137,"FinishedAt":"2026-11-26T00:32:12.25Z"},"Config":{"Labels":{"openshell.ai/sandbox-id":"test","openshell.ai/isolation-role":"sandbox","openshell.ai/sandbox-workspace":"default"}}}"#,
+                ),
+                StubResponse::new(StatusCode::OK, PREVIOUS_RUN_SUPERVISOR),
+                StubResponse::new(StatusCode::OK, ""),
+            ],
+        );
+        let client = PodmanClient::new(path.clone());
+        let fences = LifecycleEventFences::default();
+        fences.record_previous_exit("test", Some("2026-11-26T00:32:12.25Z"));
+        let mut event = podman_event_for_container("die", "test", "supervisor", 1);
+        event.actor.attributes.insert(
+            crate::isolation::LABEL_ROLE.to_string(),
+            "supervisor".to_string(),
+        );
+
+        assert!(map_podman_event(&event, &client, &fences).await.is_none());
+        handle.await.unwrap();
         let _ = std::fs::remove_file(path);
     }
 
