@@ -63,6 +63,9 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      - name: Verify library crypto backends
+        run: bash tasks/scripts/verify-library-crypto.sh
+
   workflow-lint:
     name: Workflow lint
     runs-on: ubuntu-latest

@@ -26,6 +26,10 @@ run = [
   "cargo test --workspace",
 ]
 
+[tasks."verify:library-crypto"]
+description = "Verify the drivers keep their AWS-LC crypto backend in every build mode"
+run = "bash tasks/scripts/verify-library-crypto.sh"
+
 [tasks."workflows:check"]
 description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck)"
 run = [
