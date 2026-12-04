@@ -94,6 +94,7 @@ compute-driver = [
     "dep:prost",
     "dep:prost-types",
     "dep:openshell-crypto",
+    "openshell-crypto/aws-lc",
     "dep:sha2",
     "dep:tar",
     "dep:tokio-stream",
