@@ -76,7 +76,8 @@ jobs:
               | .package //= ""
               | .suite = (if .package == "" then .family else "\(.family)/\(.package)" end)
               | .artifact = ([.driver, .suite, .environment, .installer] | join("-") | gsub("/"; "-"))
-              | .bundle = "driver-suite-bundle-\(.family | gsub("/"; "-"))-x86_64-unknown-linux-musl"
+              | .bundle = "driver-suite-bundles-x86_64-unknown-linux-musl"
+              | .bundle_dir = (.family | gsub("/"; "-"))
             )}' <<< "$rows")
           if [ "$(jq '.include | length' <<< "$matrix")" -eq 0 ]; then
             echo "::error::No E2E suites match family '${FAMILY}'"
@@ -158,6 +159,7 @@ jobs:
           INSTALLER: ${{ matrix.installer }}
           FAMILY: ${{ matrix.family }}
           PACKAGE: ${{ matrix.package }}
+          BUNDLE_DIR: ${{ matrix.bundle_dir }}
           GATEWAY: ${{ matrix.gateway }}
         run: |
           # Sample the host while the suite runs, so a slow or stuck step can be explained
@@ -189,7 +191,7 @@ jobs:
             "$program" list > /dev/null
             selection=(--program "$program")
           else
-            selection=(--bundle artifacts/prebuilt-bundle)
+            selection=(--bundle "artifacts/prebuilt-bundle/${BUNDLE_DIR}")
             if [ -n "${PACKAGE}" ]; then
               selection+=(--package "${PACKAGE}")
             fi

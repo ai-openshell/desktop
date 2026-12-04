@@ -18,8 +18,7 @@ zizmor = "1.32.0"
 description = "Format the code"
 run = [
   "cargo fmt --all",
-  "cargo fmt --manifest-path tests/suites/drivers/docker/Cargo.toml --all",
-  "cargo fmt --manifest-path tests/suites/drivers/podman/Cargo.toml --all",
+  "for s in tests/suites/drivers/*/; do cargo fmt --manifest-path \"${s}Cargo.toml\" --all; done",
 ]
 
 # The driver suites are workspaces of their own, with their own lockfiles, so the root workspace's
@@ -30,11 +29,9 @@ description = "Check the OpenShell pins, format check, lint and test, as CI runs
 run = [
   "hack/openshell-rev.sh check",
   "cargo fmt --all --check",
-  "cargo fmt --manifest-path tests/suites/drivers/docker/Cargo.toml --all --check",
-  "cargo fmt --manifest-path tests/suites/drivers/podman/Cargo.toml --all --check",
+  "for s in tests/suites/drivers/*/; do cargo fmt --manifest-path \"${s}Cargo.toml\" --all --check; done",
   "cargo clippy --workspace --all-targets -- -D warnings",
-  "cargo clippy --locked --manifest-path tests/suites/drivers/docker/Cargo.toml --workspace --all-targets -- -D warnings",
-  "cargo clippy --locked --manifest-path tests/suites/drivers/podman/Cargo.toml --workspace --all-targets -- -D warnings",
+  "for s in tests/suites/drivers/*/; do cargo clippy --locked --manifest-path \"${s}Cargo.toml\" --workspace --all-targets -- -D warnings; done",
   "cargo test --workspace",
 ]
 
