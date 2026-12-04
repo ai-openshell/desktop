@@ -32,9 +32,32 @@ from `nix shell nixpkgs#e2fsprogs` or your package manager.
 ## OpenShell versions
 
 The drivers build against OpenShell's platform crates (`openshell-core`, `openshell-driver-sdk`,
-`openshell-driver-launch` and others) at one `ai-openshell/openshell` commit, set as the `rev` of
-the git dependencies in the root `Cargo.toml`. Keep them on the same commit, and prefer a release
-tag's commit.
+`openshell-driver-launch` and others) at one `ai-openshell/openshell` commit. It is the `rev` of the
+OpenShell git dependencies, which must be a full commit SHA, in:
+
+- the root `Cargo.toml`, and its `Cargo.lock`;
+- the `Cargo.toml` and `Cargo.lock` of each test workspace (`tests/suites/drivers/*` and
+  `tests/testkit`).
+
+Nothing else holds the commit. The Driver Build and Test workflow reads it with
+`hack/openshell-rev.sh` and uses it for tmachine, the gateway and the conformance suite, and for
+OpenShell's published test-inputs bundle (`ghcr.io/ai-openshell/openshell/test-inputs:<sha>`). The
+`OpenShell pins` check in `ci.yml` fails unless every manifest and lockfile names the same commit.
+`mise run openshell:rev` prints it.
+
+To update it:
+
+1. Pick the commit, preferably a release tag's. It needs a published test-inputs bundle; if there is
+   none, the workflow fails rather than building OpenShell here, so ask for one in OpenShell.
+2. Set `rev` on every OpenShell git dependency in each `Cargo.toml` listed above.
+3. In the root and in each test workspace, run `cargo update` for the OpenShell packages so that
+   `Cargo.lock` follows, for example `cargo update --manifest-path tests/testkit/Cargo.toml -p
+   openshell-testkit`.
+4. Run `mise run ci`, which includes the pin check, and open the pull request: the conformance suite
+   and the driver suites then run against the new commit.
+
+A manual run of Driver Build and Test can override the commit (`openshell-rev`) and the bundle
+(`openshell-test-inputs`) to try another one without moving the pin.
 
 ## History
 

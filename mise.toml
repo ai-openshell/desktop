@@ -26,8 +26,9 @@ run = [
 # commands don't cover them. Their tests need a gateway, so only fmt and clippy run here; the
 # E2E suites workflow runs them.
 [tasks.ci]
-description = "Format check, lint and test, as CI runs them"
+description = "Check the OpenShell pins, format check, lint and test, as CI runs them"
 run = [
+  "hack/openshell-rev.sh check",
   "cargo fmt --all --check",
   "cargo fmt --manifest-path tests/suites/drivers/docker/Cargo.toml --all --check",
   "cargo fmt --manifest-path tests/suites/drivers/podman/Cargo.toml --all --check",
@@ -37,10 +38,14 @@ run = [
   "cargo test --workspace",
 ]
 
+[tasks."openshell:rev"]
+description = "Print the OpenShell commit the drivers are pinned to, failing if the Cargo.toml and Cargo.lock pins disagree"
+run = "hack/openshell-rev.sh"
+
 [tasks."workflows:check"]
 description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck)"
 run = [
   "actionlint",
   "zizmor --offline --min-severity medium .github",
-  "shellcheck -x -S warning hack/migration/*.sh",
+  "shellcheck -x -S warning hack/*.sh hack/migration/*.sh",
 ]

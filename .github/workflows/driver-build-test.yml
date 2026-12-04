@@ -30,16 +30,40 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # The OpenShell commit the conformance lane tests against: a commit with the driver launch
-  # protocol, which packages the drivers next to the gateway. Move it with the openshell-* git rev in Cargo.toml.
-  OPENSHELL_REV: ${{ inputs.openshell-rev || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
-  # The commit whose test-inputs bundle (ghcr.io/ai-openshell/openshell/test-inputs:<sha>) the
-  # lane reuses: tmachine inputs, the gateway packages and the prebuilt openshell-conformance. It is
-  # published for OpenShell's Release Dev runs on main and for Branch E2E runs, and does not expire.
-  # Keep it at OPENSHELL_REV, which must be a commit with a published bundle.
-  OPENSHELL_TEST_INPUTS: ${{ inputs.openshell-test-inputs || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
 
 jobs:
+  # The OpenShell commit the lanes test against is the one the drivers build against: the `rev` of
+  # the OpenShell git dependencies in Cargo.toml, which hack/openshell-rev.sh reads (and ci.yml
+  # checks is the same in every workspace and lockfile). A manual run can override the commit that
+  # provides tmachine, the gateway and the conformance suite, and the commit whose published
+  # test-inputs bundle (ghcr.io/ai-openshell/openshell/test-inputs:<sha>) is reused. The bundle holds
+  # tmachine inputs, the gateway packages and the prebuilt openshell-conformance; it is published
+  # for OpenShell's Release Dev runs on main and for Branch E2E runs, and does not expire.
+  pin:
+    name: OpenShell pin
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      rev: ${{ steps.pin.outputs.rev }}
+      test-inputs: ${{ steps.pin.outputs.test-inputs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned OpenShell commit
+        id: pin
+        env:
+          REV_OVERRIDE: ${{ inputs.openshell-rev }}
+          TEST_INPUTS_OVERRIDE: ${{ inputs.openshell-test-inputs }}
+        run: |
+          set -euo pipefail
+          pinned=$(./hack/openshell-rev.sh)
+          echo "rev=${REV_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
+          echo "test-inputs=${TEST_INPUTS_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
+
   # The binaries of this repository, built as OpenShell builds its release binaries
   # (build-binaries-linux.yml): the Docker and Podman drivers for the guest.
   build-binaries-linux:
@@ -65,7 +89,7 @@ jobs:
   # built here; the inputs come from its published test-inputs bundle.
   prepare-inputs:
     name: Prepare integration inputs
-    needs: build-binaries-linux
+    needs: [pin, build-binaries-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -81,7 +105,7 @@ jobs:
       - name: Download OpenShell's test inputs
         uses: ./.github/actions/pull-test-inputs
         with:
-          test-inputs: ${{ env.OPENSHELL_TEST_INPUTS }}
+          test-inputs: ${{ needs.pin.outputs.test-inputs }}
           token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
           directory: ${{ runner.temp }}/openshell-test-inputs
 
@@ -178,10 +202,11 @@ jobs:
 
   # The test bundles of the driver suites in tests/suites/drivers, built once per run for the
   # guest (x86_64 musl) with OpenShell's openshell-test-runner, as OpenShell's build-e2e-bundles
-  # job builds its own. The runner comes from OpenShell at OPENSHELL_REV and builds the suites of
+  # job builds its own. The runner comes from OpenShell at the pinned commit and builds the suites of
   # the repository it runs in, this one; tests/testkit here gives it testkit-ready.
   build-suite-bundles:
     name: Driver suite bundles (x86_64-unknown-linux-musl)
+    needs: pin
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -194,7 +219,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ai-openshell/openshell
-          ref: ${{ env.OPENSHELL_REV }}
+          ref: ${{ needs.pin.outputs.rev }}
           path: .openshell
           persist-credentials: false
 
@@ -235,33 +260,32 @@ jobs:
           if-no-files-found: error
 
   # The suites, by family, as in OpenShell's branch-e2e.yml. Adding a family is a row in
-  # e2e-suites.yml and a call here. The env context is not available in `with`, so the
-  # revision default is repeated from OPENSHELL_REV above; keep them together.
+  # e2e-suites.yml and a call here.
   conformance-integration:
     name: Conformance
-    needs: prepare-inputs
+    needs: [pin, prepare-inputs]
     permissions:
       contents: read
     uses: ./.github/workflows/e2e-suites.yml
     with:
       family: conformance
-      openshell-rev: ${{ inputs.openshell-rev || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
+      openshell-rev: ${{ needs.pin.outputs.rev }}
 
   # This repository's driver suites (tests/suites/drivers), from the bundles built above.
   driver-specific-integration:
     name: Driver suites
-    needs: [prepare-inputs, build-suite-bundles]
+    needs: [pin, prepare-inputs, build-suite-bundles]
     permissions:
       contents: read
     uses: ./.github/workflows/e2e-suites.yml
     with:
       family: drivers
-      openshell-rev: ${{ inputs.openshell-rev || '6686f2ce2110fce293399302ca90acf6f220dc39' }}
+      openshell-rev: ${{ needs.pin.outputs.rev }}
 
   required:
     name: Required checks
     if: always()
-    needs: [build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration]
+    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded

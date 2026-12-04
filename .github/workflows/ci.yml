@@ -34,6 +34,20 @@ jobs:
             *.rs *.sh *.toml *.yml *.yaml *.json
           exclude: .github/workflows/release-vm-kernel.yml
 
+  # Every Cargo.toml and Cargo.lock, including the test workspaces, must pin the same OpenShell
+  # commit; the workflows take the commit for tmachine and the test-inputs bundle from it.
+  openshell-pins:
+    name: OpenShell pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the OpenShell pins agree
+        run: hack/openshell-rev.sh check
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
