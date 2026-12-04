@@ -55,21 +55,22 @@ jobs:
           # build of it from this repository, which the packaged gateway launches. The gateway
           # is the name the installer registers with the CLI (`openshell` for the packaged
           # installers). Docker runs on Ubuntu with the deb, Podman on Fedora with the rpm.
-          # A drivers/<driver> row runs every package of its suite; the Podman suite runs once
-          # per user-namespace mode the environment configures (OPENSHELL_TEST_PODMAN_USERNS).
+          # A drivers/<driver> row runs every package of its suite unless it names one. Only the
+          # Podman userns package depends on the user-namespace mode the environment configures
+          # (OPENSHELL_TEST_PODMAN_USERNS), so the non-default modes run just that package.
           rows='[
             {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootless","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"drivers/docker","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful-userns-default","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"podman","environment":"fedora-podman-rootful-userns-auto","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"podman","environment":"fedora-podman-rootful-userns-keep-id","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"podman","environment":"fedora-podman-rootful-userns-private","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootful-userns-auto","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootful-userns-keep-id","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootful-userns-private","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootless-userns-default","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"podman","environment":"fedora-podman-rootless-userns-auto","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"podman","environment":"fedora-podman-rootless-userns-keep-id","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"podman","environment":"fedora-podman-rootless-userns-private","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"}
+            {"driver":"podman","environment":"fedora-podman-rootless-userns-auto","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootless-userns-keep-id","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"podman","environment":"fedora-podman-rootless-userns-private","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"}
           ]'
           matrix=$(jq -c --arg family "${FAMILY}" '{include: map(
               select($family == "" or .family == $family or (.family | startswith($family + "/")))
