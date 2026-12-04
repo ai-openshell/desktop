@@ -1058,7 +1058,6 @@ async fn start_sandbox_span_does_not_capture_launch_authentication() {
     test_driver_with_config(runtime_config())
         .start_sandbox(
             "sandbox-1",
-            "sandbox",
             "invalid-generation",
             b"secret-launch-authentication",
             None,
@@ -1151,8 +1150,7 @@ async fn tracing_direct_start_exports_a_docker_start_span() {
     let driver = test_driver_with_config(runtime_config());
 
     Box::pin(
-        DockerComputeDriver::start_sandbox(&driver, "", "", "", &[], None)
-            .with_subscriber(subscriber),
+        DockerComputeDriver::start_sandbox(&driver, "", "", &[], None).with_subscriber(subscriber),
     )
     .await
     .expect_err("missing identifier should fail");
@@ -3438,19 +3436,16 @@ fn docker_info_reports_wsl2_rejects_plain_linux() {
 }
 
 #[test]
-fn require_sandbox_identifier_rejects_when_id_and_name_are_empty() {
-    // Regression test: `delete_sandbox` (and the other identifier-keyed
-    // RPCs) must refuse requests where both the id and the name are
-    // empty. Otherwise the empty filters fed to
-    // `find_managed_container_summary` match the first managed container
+fn require_sandbox_id_rejects_an_empty_id() {
+    // Regression test: `delete_sandbox` (and the other id-keyed RPCs) must
+    // refuse requests with an empty id. Otherwise the empty filter fed to
+    // `find_managed_container_summary` matches the first managed container
     // in the namespace, allowing an arbitrary sandbox to be deleted.
-    let err = require_sandbox_identifier("", "").unwrap_err();
+    let err = require_sandbox_id("").unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    assert!(err.message().contains("sandbox_id or sandbox_name"));
+    assert!(err.message().contains("sandbox_id"));
 
-    require_sandbox_identifier("sbx-1", "").expect("id-only is accepted");
-    require_sandbox_identifier("", "demo").expect("name-only is accepted");
-    require_sandbox_identifier("sbx-1", "demo").expect("id and name is accepted");
+    require_sandbox_id("sbx-1").expect("non-empty id is accepted");
 }
 
 #[test]
@@ -4103,22 +4098,6 @@ fn pending_sandbox_snapshot_uses_docker_namespace_and_starting_condition() {
     assert_eq!(snapshot.name, "demo");
     assert_eq!(snapshot.namespace, "docker-dev");
     assert!(snapshot.spec.is_none());
-    let pending = HashMap::from([(
-        snapshot.id.clone(),
-        PendingSandboxRecord {
-            sandbox: snapshot.clone(),
-            task: None,
-        },
-    )]);
-    assert_eq!(
-        pending_sandbox_record_id(&pending, "sbx-123", "wrong-name").unwrap(),
-        Some("sbx-123".to_string())
-    );
-    assert_eq!(
-        pending_sandbox_record_id(&pending, "", "demo").unwrap(),
-        Some("sbx-123".to_string())
-    );
-
     let status = snapshot.status.expect("status");
     assert!(!status.deleting);
     assert_eq!(status.name, "demo");
@@ -4129,32 +4108,99 @@ fn pending_sandbox_snapshot_uses_docker_namespace_and_starting_condition() {
     assert_eq!(status.conditions[0].message, "Docker container is starting");
 }
 
-#[test]
-fn pending_lookup_is_id_authoritative_and_rejects_ambiguous_names() {
+#[tokio::test]
+async fn pending_lookup_matches_the_id_only_and_ignores_names() {
+    let driver = test_driver_with_config(runtime_config());
     let mut alpha = test_sandbox();
     alpha.id = "sbx-alpha".to_string();
     alpha.workspace = "workspace-alpha".to_string();
     let mut beta = alpha.clone();
     beta.id = "sbx-beta".to_string();
     beta.workspace = "workspace-beta".to_string();
-    let pending = [alpha, beta]
-        .into_iter()
-        .map(|sandbox| {
-            (
+    {
+        let mut pending = driver.pending.lock().await;
+        for sandbox in [alpha, beta] {
+            pending.insert(
                 sandbox.id.clone(),
                 PendingSandboxRecord {
                     sandbox,
                     task: None,
                 },
-            )
-        })
-        .collect();
+            );
+        }
+    }
 
+    // Both sandboxes are named "demo"; only the id selects one of them.
     assert_eq!(
-        pending_sandbox_record_id(&pending, "sbx-alpha", "demo").unwrap(),
-        Some("sbx-alpha".to_string())
+        driver.pending_snapshot("sbx-alpha").await.unwrap().id,
+        "sbx-alpha"
     );
-    assert!(pending_sandbox_record_id(&pending, "", "demo").is_err());
+    assert_eq!(
+        driver.pending_snapshot("sbx-beta").await.unwrap().id,
+        "sbx-beta"
+    );
+    assert!(driver.pending_snapshot("demo").await.is_none());
+    assert!(driver.pending_snapshot("").await.is_none());
+
+    assert!(driver.remove_pending_sandbox("demo").await.is_none());
+    assert_eq!(
+        driver
+            .remove_pending_sandbox("sbx-beta")
+            .await
+            .unwrap()
+            .sandbox
+            .id,
+        "sbx-beta"
+    );
+    assert!(driver.pending_snapshot("sbx-alpha").await.is_some());
+}
+
+#[tokio::test]
+async fn lifecycle_requests_reject_an_empty_id() {
+    let driver = test_driver_with_config(runtime_config());
+    // The name is deprecated and ignored: it must not stand in for the id.
+    let errors = [
+        ComputeDriver::get_sandbox(
+            &driver,
+            Request::new(GetSandboxRequest {
+                sandbox_id: String::new(),
+                name: "demo".to_string(),
+            }),
+        )
+        .await
+        .unwrap_err(),
+        ComputeDriver::stop_sandbox(
+            &driver,
+            Request::new(StopSandboxRequest {
+                sandbox_id: String::new(),
+                name: "demo".to_string(),
+            }),
+        )
+        .await
+        .unwrap_err(),
+        ComputeDriver::start_sandbox(
+            &driver,
+            Request::new(StartSandboxRequest {
+                name: "demo".to_string(),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap_err(),
+        ComputeDriver::delete_sandbox(
+            &driver,
+            Request::new(DeleteSandboxRequest {
+                sandbox_id: String::new(),
+                name: "demo".to_string(),
+            }),
+        )
+        .await
+        .unwrap_err(),
+    ];
+    for error in errors {
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("sandbox_id"));
+    }
 }
 
 #[test]
@@ -4420,12 +4466,11 @@ fn lifecycle_fence_rejects_polled_exit_from_before_restart() {
     fences.finish_start("sandbox-1");
     assert!(!fences.start_in_progress("sandbox-1"));
 
-    fences.request_stop("sandbox-1", "demo");
-    assert!(fences.stop_requested("sandbox-1", ""));
-    assert!(fences.stop_requested("", "demo"));
-    fences.clear_stop("sandbox-1", "demo");
-    assert!(!fences.stop_requested("sandbox-1", "demo"));
-    fences.request_stop("sandbox-1", "demo");
+    fences.request_stop("sandbox-1");
+    assert!(fences.stop_requested("sandbox-1"));
+    fences.clear_stop("sandbox-1");
+    assert!(!fences.stop_requested("sandbox-1"));
+    fences.request_stop("sandbox-1");
 
     fences.record_previous_exit("sandbox-1", Some("2026-08-12T16:39:13Z"));
     assert_eq!(
@@ -4461,10 +4506,9 @@ fn lifecycle_fence_rejects_polled_exit_from_before_restart() {
         Some(&new_exit),
     ));
 
-    fences.remove("sandbox-1", "demo");
+    fences.remove("sandbox-1");
     assert!(fences.previous_exit("sandbox-1").is_none());
-    assert!(!fences.stop_requested("sandbox-1", ""));
-    assert!(!fences.stop_requested("", "demo"));
+    assert!(!fences.stop_requested("sandbox-1"));
 }
 
 fn exited_sandbox_with_ready_reason(reason: &str) -> DriverSandbox {

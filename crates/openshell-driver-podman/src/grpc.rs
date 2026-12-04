@@ -677,7 +677,7 @@ mod tests {
             &service,
             Request::new(DeleteSandboxRequest {
                 sandbox_id: String::new(),
-                name: "demo".to_string(),
+                name: String::new(),
             }),
         )
         .await
@@ -716,7 +716,7 @@ mod tests {
             &service,
             Request::new(DeleteSandboxRequest {
                 sandbox_id: sandbox_id.to_string(),
-                name: "demo".to_string(),
+                name: String::new(),
             }),
         )
         .await

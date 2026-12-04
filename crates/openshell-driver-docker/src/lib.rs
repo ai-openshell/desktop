@@ -482,44 +482,28 @@ impl DockerLifecycleEventFences {
             .contains(sandbox_id)
     }
 
-    fn request_stop(&self, sandbox_id: &str, sandbox_name: &str) {
-        let mut state = self
-            .state
+    fn request_stop(&self, sandbox_id: &str) {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !sandbox_id.is_empty() {
-            state.stops_requested.insert(format!("id:{sandbox_id}"));
-        }
-        if !sandbox_name.is_empty() {
-            state.stops_requested.insert(format!("name:{sandbox_name}"));
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stops_requested
+            .insert(sandbox_id.to_string());
     }
 
-    fn clear_stop(&self, sandbox_id: &str, sandbox_name: &str) {
-        let mut state = self
-            .state
+    fn clear_stop(&self, sandbox_id: &str) {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !sandbox_id.is_empty() {
-            state.stops_requested.remove(&format!("id:{sandbox_id}"));
-        }
-        if !sandbox_name.is_empty() {
-            state
-                .stops_requested
-                .remove(&format!("name:{sandbox_name}"));
-        }
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stops_requested
+            .remove(sandbox_id);
     }
 
-    fn stop_requested(&self, sandbox_id: &str, sandbox_name: &str) -> bool {
-        let state = self
-            .state
+    fn stop_requested(&self, sandbox_id: &str) -> bool {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (!sandbox_id.is_empty() && state.stops_requested.contains(&format!("id:{sandbox_id}")))
-            || (!sandbox_name.is_empty()
-                && state
-                    .stops_requested
-                    .contains(&format!("name:{sandbox_name}")))
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .stops_requested
+            .contains(sandbox_id)
     }
 
     fn record_previous_exit(&self, sandbox_id: &str, finished_at: Option<&str>) {
@@ -548,17 +532,14 @@ impl DockerLifecycleEventFences {
             .cloned()
     }
 
-    fn remove(&self, sandbox_id: &str, sandbox_name: &str) {
+    fn remove(&self, sandbox_id: &str) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.previous_finished_at.remove(sandbox_id);
         state.starts_in_progress.remove(sandbox_id);
-        state.stops_requested.remove(&format!("id:{sandbox_id}"));
-        state
-            .stops_requested
-            .remove(&format!("name:{sandbox_name}"));
+        state.stops_requested.remove(sandbox_id);
     }
 }
 
@@ -1527,19 +1508,14 @@ impl DockerComputeDriver {
     async fn get_sandbox_snapshot(
         &self,
         sandbox_id: &str,
-        sandbox_name: &str,
     ) -> Result<Option<DriverSandbox>, Status> {
-        if let Some(pending) = self.pending_snapshot(sandbox_id, sandbox_name).await? {
+        if let Some(pending) = self.pending_snapshot(sandbox_id).await {
             return Ok(Some(pending));
         }
-        if let Some(pending) =
-            image_update::pending_snapshot(&self.config, sandbox_id, sandbox_name)?
-        {
+        if let Some(pending) = image_update::pending_snapshot(&self.config, sandbox_id)? {
             return Ok(Some(pending));
         }
-        let container = self
-            .find_managed_container_summary(sandbox_id, sandbox_name)
-            .await?;
+        let container = self.find_managed_container_summary(sandbox_id).await?;
         if let Some(mut sandbox) =
             container.and_then(|summary| sandbox_from_container_summary(&summary))
         {
@@ -1548,16 +1524,6 @@ impl DockerComputeDriver {
         }
 
         Ok(None)
-    }
-
-    async fn resolve_lifecycle_id(&self, id: &str, name: &str) -> Result<Option<String>, Status> {
-        if !id.is_empty() {
-            return Ok(Some(id.to_string()));
-        }
-        Ok(self
-            .get_sandbox_snapshot(id, name)
-            .await?
-            .map(|sandbox| sandbox.id))
     }
 
     async fn current_snapshots(&self) -> Result<Vec<DriverSandbox>, Status> {
@@ -1639,7 +1605,7 @@ impl DockerComputeDriver {
             .await?;
 
         if self
-            .find_managed_container_summary(&sandbox.id, &sandbox.name)
+            .find_managed_container_summary(&sandbox.id)
             .await?
             .is_some()
         {
@@ -1687,10 +1653,7 @@ impl DockerComputeDriver {
         match Box::pin(self.provision_sandbox_inner(&sandbox)).await {
             Ok(()) => {
                 self.clear_pending_sandbox(&sandbox.id).await;
-                if let Err(error) = self
-                    .publish_container_snapshot(&sandbox.id, &sandbox.name)
-                    .await
-                {
+                if let Err(error) = self.publish_container_snapshot(&sandbox.id).await {
                     warn!(
                         sandbox_id = %sandbox.id,
                         %error,
@@ -2002,10 +1965,7 @@ impl DockerComputeDriver {
         {
             Ok(control) => control,
             Err(status) => {
-                if self
-                    .lifecycle_event_fences
-                    .stop_requested(&sandbox.id, &sandbox.name)
-                {
+                if self.lifecycle_event_fences.stop_requested(&sandbox.id) {
                     debug!(
                         sandbox_id = %sandbox.id,
                         "Ignoring Docker supervisor startup interruption after an explicit stop"
@@ -2027,10 +1987,7 @@ impl DockerComputeDriver {
                 ));
             }
         };
-        if self
-            .lifecycle_event_fences
-            .stop_requested(&sandbox.id, &sandbox.name)
-        {
+        if self.lifecycle_event_fences.stop_requested(&sandbox.id) {
             stop_docker_control_process(control).await;
             debug!(
                 sandbox_id = %sandbox.id,
@@ -2354,14 +2311,8 @@ impl DockerComputeDriver {
         Ok(())
     }
 
-    async fn delete_sandbox_inner(
-        &self,
-        sandbox_id: &str,
-        sandbox_name: &str,
-    ) -> Result<bool, Status> {
-        let pending = self
-            .remove_pending_sandbox(sandbox_id, sandbox_name)
-            .await?;
+    async fn delete_sandbox_inner(&self, sandbox_id: &str) -> Result<bool, Status> {
+        let pending = self.remove_pending_sandbox(sandbox_id).await;
         if let Some(record) = pending.as_ref()
             && let Some(task) = record.task.as_ref()
         {
@@ -2373,10 +2324,7 @@ impl DockerComputeDriver {
                 .await?;
         }
 
-        let Some(container) = self
-            .find_managed_container_summary(sandbox_id, sandbox_name)
-            .await?
-        else {
+        let Some(container) = self.find_managed_container_summary(sandbox_id).await? else {
             if let Some(record) = pending {
                 let container_name = container_name_for_sandbox(&record.sandbox);
                 match self
@@ -2416,8 +2364,7 @@ impl DockerComputeDriver {
             }
             if !sandbox_id.is_empty() {
                 let removed_update =
-                    image_update::pending_snapshot(&self.config, sandbox_id, sandbox_name)?
-                        .is_some();
+                    image_update::pending_snapshot(&self.config, sandbox_id)?.is_some();
                 self.stop_control_process(sandbox_id).await;
                 let removed = self
                     .remove_auxiliary_containers_for_sandbox(sandbox_id)
@@ -2467,16 +2414,12 @@ impl DockerComputeDriver {
         }
     }
 
-    async fn stop_sandbox_inner(&self, sandbox_id: &str, sandbox_name: &str) -> Result<(), Status> {
-        let container = self
-            .find_managed_container_summary(sandbox_id, sandbox_name)
-            .await?;
+    async fn stop_sandbox_inner(&self, sandbox_id: &str) -> Result<(), Status> {
+        let container = self.find_managed_container_summary(sandbox_id).await?;
         // Startup can still be waiting for supervisor readiness after the
         // workload container exists. Cancel it before removing the supervisor
         // so its failure path cannot delete retained workload storage.
-        let mut pending = self
-            .remove_pending_sandbox(sandbox_id, sandbox_name)
-            .await?;
+        let mut pending = self.remove_pending_sandbox(sandbox_id).await;
         if let Some(task) = pending.as_mut().and_then(|record| record.task.take()) {
             task.abort();
             let _ = task.await;
@@ -2498,7 +2441,7 @@ impl DockerComputeDriver {
                 self.remove_auxiliary_containers_for_sandbox(sandbox_id)
                     .await?;
             }
-            if image_update::pending_snapshot(&self.config, sandbox_id, sandbox_name)?.is_some() {
+            if image_update::pending_snapshot(&self.config, sandbox_id)?.is_some() {
                 return Ok(());
             }
             return Err(Status::not_found("sandbox not found"));
@@ -2553,61 +2496,49 @@ impl DockerComputeDriver {
             otel.name = "docker.start_sandbox",
             otel.status_code = tracing::field::Empty,
             sandbox.id = %sandbox_id,
-            sandbox.name = %sandbox_name,
         )
     )]
     pub async fn start_sandbox(
         &self,
         sandbox_id: &str,
-        sandbox_name: &str,
         generation_id: &str,
         launch_authentication: &[u8],
         durable_sandbox: Option<&DriverSandbox>,
     ) -> Result<bool, Status> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
-        require_sandbox_identifier(sandbox_id, sandbox_name)?;
+        require_sandbox_id(sandbox_id)?;
         let generation = openshell_core::sandbox_generation::SandboxGenerationId::parse(
             generation_id.to_string(),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        let resolved_id = self
-            .resolve_lifecycle_id(sandbox_id, sandbox_name)
-            .await?
-            .ok_or_else(|| Status::not_found("sandbox not found"))?;
         let _lifecycle = self
             .image_update_gates
-            .gate_for(&resolved_id)
+            .gate_for(sandbox_id)
             .lock_owned()
             .await;
-        image_update::require_settled(&self.config, &resolved_id)?;
-        self.lifecycle_event_fences
-            .clear_stop(&resolved_id, sandbox_name);
-        self.lifecycle_event_fences.begin_start(&resolved_id);
+        image_update::require_settled(&self.config, sandbox_id)?;
+        self.lifecycle_event_fences.clear_stop(sandbox_id);
+        self.lifecycle_event_fences.begin_start(sandbox_id);
         let result = Box::pin(self.start_sandbox_with_lifecycle_fence(
-            &resolved_id,
-            sandbox_name,
+            sandbox_id,
             &generation,
             launch_authentication,
             durable_sandbox,
         ))
         .await;
-        self.lifecycle_event_fences.finish_start(&resolved_id);
+        self.lifecycle_event_fences.finish_start(sandbox_id);
         span_status.finish(result)
     }
 
     async fn start_sandbox_with_lifecycle_fence(
         &self,
         sandbox_id: &str,
-        sandbox_name: &str,
         generation: &openshell_core::sandbox_generation::SandboxGenerationId,
         launch_authentication: &[u8],
         _durable_sandbox: Option<&DriverSandbox>,
     ) -> Result<bool, Status> {
         self.verify_network_trust()?;
-        let Some(container) = self
-            .find_managed_container_summary(sandbox_id, sandbox_name)
-            .await?
-        else {
+        let Some(container) = self.find_managed_container_summary(sandbox_id).await? else {
             return Ok(false);
         };
         let Some(target) = summary_container_target(&container) else {
@@ -2797,14 +2728,9 @@ impl DockerComputeDriver {
         Ok(())
     }
 
-    async fn pending_snapshot(
-        &self,
-        sandbox_id: &str,
-        sandbox_name: &str,
-    ) -> Result<Option<DriverSandbox>, Status> {
+    async fn pending_snapshot(&self, sandbox_id: &str) -> Option<DriverSandbox> {
         let pending = self.pending.lock().await;
-        let id = pending_sandbox_record_id(&pending, sandbox_id, sandbox_name)?;
-        Ok(id.and_then(|id| pending.get(&id).map(|record| record.sandbox.clone())))
+        pending.get(sandbox_id).map(|record| record.sandbox.clone())
     }
 
     async fn pending_snapshot_map(&self) -> HashMap<String, DriverSandbox> {
@@ -2820,16 +2746,9 @@ impl DockerComputeDriver {
         pending.remove(sandbox_id);
     }
 
-    async fn remove_pending_sandbox(
-        &self,
-        sandbox_id: &str,
-        sandbox_name: &str,
-    ) -> Result<Option<PendingSandboxRecord>, Status> {
+    async fn remove_pending_sandbox(&self, sandbox_id: &str) -> Option<PendingSandboxRecord> {
         let mut pending = self.pending.lock().await;
-        let Some(id) = pending_sandbox_record_id(&pending, sandbox_id, sandbox_name)? else {
-            return Ok(None);
-        };
-        Ok(pending.remove(&id))
+        pending.remove(sandbox_id)
     }
 
     async fn fail_pending_sandbox(
@@ -2866,12 +2785,8 @@ impl DockerComputeDriver {
         self.publish_sandbox_snapshot(snapshot);
     }
 
-    async fn publish_container_snapshot(
-        &self,
-        sandbox_id: &str,
-        sandbox_name: &str,
-    ) -> Result<(), Status> {
-        if let Some(sandbox) = self.get_sandbox_snapshot(sandbox_id, sandbox_name).await? {
+    async fn publish_container_snapshot(&self, sandbox_id: &str) -> Result<(), Status> {
+        if let Some(sandbox) = self.get_sandbox_snapshot(sandbox_id).await? {
             self.publish_sandbox_snapshot(sandbox);
         }
         Ok(())
@@ -3060,14 +2975,8 @@ impl DockerComputeDriver {
     async fn find_managed_container_summary(
         &self,
         sandbox_id: &str,
-        sandbox_name: &str,
     ) -> Result<Option<ContainerSummary>, Status> {
-        let mut label_filter_values = Vec::new();
-        if !sandbox_id.is_empty() {
-            label_filter_values.push(format!("{LABEL_SANDBOX_ID}={sandbox_id}"));
-        } else if !sandbox_name.is_empty() {
-            label_filter_values.push(format!("{LABEL_SANDBOX_NAME}={sandbox_name}"));
-        }
+        let label_filter_values = vec![format!("{LABEL_SANDBOX_ID}={sandbox_id}")];
 
         let filters =
             managed_container_label_filters(&self.config.sandbox_namespace, label_filter_values);
@@ -3089,15 +2998,10 @@ impl DockerComputeDriver {
             let namespace_matches = labels
                 .get(LABEL_SANDBOX_NAMESPACE)
                 .is_some_and(|value| value == &self.config.sandbox_namespace);
-            let id_matches = sandbox_id.is_empty()
-                || labels
-                    .get(LABEL_SANDBOX_ID)
-                    .is_some_and(|value| value == sandbox_id);
-            let name_matches = sandbox_name.is_empty()
-                || labels
-                    .get(LABEL_SANDBOX_NAME)
-                    .is_some_and(|value| value == sandbox_name);
-            namespace_matches && id_matches && name_matches
+            let id_matches = labels
+                .get(LABEL_SANDBOX_ID)
+                .is_some_and(|value| value == sandbox_id);
+            namespace_matches && id_matches
         });
         let selected = matches.next();
         if matches.next().is_some() {
@@ -3522,18 +3426,12 @@ impl ComputeDriver for DockerComputeDriver {
         request: Request<GetSandboxRequest>,
     ) -> Result<Response<GetSandboxResponse>, Status> {
         let request = request.into_inner();
-        require_sandbox_identifier(&request.sandbox_id, &request.name)?;
+        require_sandbox_id(&request.sandbox_id)?;
 
         let sandbox = self
-            .get_sandbox_snapshot(&request.sandbox_id, &request.name)
+            .get_sandbox_snapshot(&request.sandbox_id)
             .await?
             .ok_or_else(|| Status::not_found("sandbox not found"))?;
-
-        if !request.sandbox_id.is_empty() && request.sandbox_id != sandbox.id {
-            return Err(Status::failed_precondition(
-                "sandbox_id did not match the fetched sandbox",
-            ));
-        }
 
         Ok(Response::new(GetSandboxResponse {
             sandbox: Some(sandbox),
@@ -3588,7 +3486,6 @@ impl ComputeDriver for DockerComputeDriver {
             otel.name = "docker.stop_sandbox",
             otel.status_code = tracing::field::Empty,
             sandbox.id = %request.get_ref().sandbox_id,
-            sandbox.name = %request.get_ref().name,
         )
     )]
     async fn stop_sandbox(
@@ -3596,37 +3493,22 @@ impl ComputeDriver for DockerComputeDriver {
         request: Request<StopSandboxRequest>,
     ) -> Result<Response<StopSandboxResponse>, Status> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
-        let mut request = request.into_inner();
-        require_sandbox_identifier(&request.sandbox_id, &request.name)?;
+        let request = request.into_inner();
+        require_sandbox_id(&request.sandbox_id)?;
 
-        let Some(id) = self
-            .resolve_lifecycle_id(&request.sandbox_id, &request.name)
-            .await?
-        else {
-            return Err(Status::not_found("sandbox not found"));
-        };
-        request.sandbox_id = id;
         let _lifecycle = self
             .image_update_gates
             .gate_for(&request.sandbox_id)
             .lock_owned()
             .await;
         self.lifecycle_event_fences
-            .request_stop(&request.sandbox_id, &request.name);
-        if let Err(error) = self
-            .stop_sandbox_inner(&request.sandbox_id, &request.name)
-            .await
-        {
-            self.lifecycle_event_fences
-                .clear_stop(&request.sandbox_id, &request.name);
+            .request_stop(&request.sandbox_id);
+        if let Err(error) = self.stop_sandbox_inner(&request.sandbox_id).await {
+            self.lifecycle_event_fences.clear_stop(&request.sandbox_id);
             return Err(error);
         }
-        if let Err(error) = self
-            .publish_container_snapshot(&request.sandbox_id, &request.name)
-            .await
-        {
-            self.lifecycle_event_fences
-                .clear_stop(&request.sandbox_id, &request.name);
+        if let Err(error) = self.publish_container_snapshot(&request.sandbox_id).await {
+            self.lifecycle_event_fences.clear_stop(&request.sandbox_id);
             return Err(error);
         }
         span_status.finish(Ok(Response::new(StopSandboxResponse {})))
@@ -3640,7 +3522,6 @@ impl ComputeDriver for DockerComputeDriver {
         if !Box::pin(Self::start_sandbox(
             self,
             &request.sandbox_id,
-            &request.name,
             &request.generation_id,
             &request.launch_authentication,
             request.sandbox.as_ref(),
@@ -3649,8 +3530,7 @@ impl ComputeDriver for DockerComputeDriver {
         {
             return Err(Status::not_found("sandbox not found"));
         }
-        self.publish_container_snapshot(&request.sandbox_id, &request.name)
-            .await?;
+        self.publish_container_snapshot(&request.sandbox_id).await?;
         Ok(Response::new(StartSandboxResponse::default()))
     }
 
@@ -3661,7 +3541,6 @@ impl ComputeDriver for DockerComputeDriver {
             otel.name = "docker.delete_sandbox",
             otel.status_code = tracing::field::Empty,
             sandbox.id = %request.get_ref().sandbox_id,
-            sandbox.name = %request.get_ref().name,
         )
     )]
     async fn delete_sandbox(
@@ -3669,27 +3548,17 @@ impl ComputeDriver for DockerComputeDriver {
         request: Request<DeleteSandboxRequest>,
     ) -> Result<Response<DeleteSandboxResponse>, Status> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
-        let mut request = request.into_inner();
-        require_sandbox_identifier(&request.sandbox_id, &request.name)?;
+        let request = request.into_inner();
+        require_sandbox_id(&request.sandbox_id)?;
 
-        let Some(id) = self
-            .resolve_lifecycle_id(&request.sandbox_id, &request.name)
-            .await?
-        else {
-            return Ok(Response::new(DeleteSandboxResponse { deleted: false }));
-        };
-        request.sandbox_id = id;
         let _lifecycle = self
             .image_update_gates
             .gate_for(&request.sandbox_id)
             .lock_owned()
             .await;
         let event_sandbox_id = request.sandbox_id.clone();
-        let deleted = self
-            .delete_sandbox_inner(&request.sandbox_id, &request.name)
-            .await?;
-        self.lifecycle_event_fences
-            .remove(&event_sandbox_id, &request.name);
+        let deleted = self.delete_sandbox_inner(&request.sandbox_id).await?;
+        self.lifecycle_event_fences.remove(&event_sandbox_id);
         if deleted && !event_sandbox_id.is_empty() {
             let _ = self.events.send(WatchSandboxesEvent {
                 payload: Some(watch_sandboxes_event::Payload::Deleted(
@@ -3816,30 +3685,6 @@ fn pending_sandbox_snapshot(
         }),
         workspace: sandbox.workspace.clone(),
     }
-}
-
-fn pending_sandbox_record_id(
-    pending: &HashMap<String, PendingSandboxRecord>,
-    sandbox_id: &str,
-    sandbox_name: &str,
-) -> Result<Option<String>, Status> {
-    if !sandbox_id.is_empty() {
-        return Ok(pending
-            .get(sandbox_id)
-            .map(|record| record.sandbox.id.clone()));
-    }
-
-    let mut matches = pending
-        .values()
-        .filter(|record| !sandbox_name.is_empty() && record.sandbox.name == sandbox_name)
-        .map(|record| record.sandbox.id.clone());
-    let first = matches.next();
-    if first.is_some() && matches.next().is_some() {
-        return Err(Status::failed_precondition(format!(
-            "multiple pending Docker sandboxes are named '{sandbox_name}'; use sandbox_id"
-        )));
-    }
-    Ok(first)
 }
 
 fn provisioning_condition() -> DriverCondition {
@@ -6567,16 +6412,12 @@ fn build_container_create_body_for_image(
     })
 }
 
-/// Reject driver requests that arrive with neither a sandbox id nor a
-/// sandbox name. Without this guard, downstream label filters degenerate
-/// to "match every managed container in the namespace", which would let
-/// `delete_sandbox`/`stop_sandbox`/`get_sandbox` pick an arbitrary
-/// sandbox out of the set the driver manages.
-fn require_sandbox_identifier(sandbox_id: &str, sandbox_name: &str) -> Result<(), Status> {
-    if sandbox_id.is_empty() && sandbox_name.is_empty() {
-        return Err(Status::invalid_argument(
-            "sandbox_id or sandbox_name is required",
-        ));
+/// Reject driver requests that arrive without a sandbox id. Drivers locate a
+/// sandbox by id only: names are unique per workspace, not across the driver,
+/// and an empty id would make the label filters match every managed container.
+fn require_sandbox_id(sandbox_id: &str) -> Result<(), Status> {
+    if sandbox_id.is_empty() {
+        return Err(Status::invalid_argument("sandbox_id is required"));
     }
     Ok(())
 }

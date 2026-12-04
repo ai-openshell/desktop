@@ -786,23 +786,20 @@ async fn pending_update_survives_driver_restart_and_blocks_start_by_id_or_name()
     let mut reopened = test_driver_with_config(fixture.config.clone());
     reopened.docker = Arc::new(docker);
     let observed = reopened
-        .get_sandbox_snapshot("", &fixture.p().name)
+        .get_sandbox_snapshot(&fixture.p().sandbox_id)
         .await
         .unwrap()
         .unwrap();
     assert_eq!(observed.id, fixture.p().sandbox_id);
-    for id in [fixture.p().sandbox_id.as_str(), ""] {
-        let error = Box::pin(reopened.start_sandbox(
-            id,
-            &fixture.p().name,
-            "generation-2",
-            &test_launch_authentication(),
-            None,
-        ))
-        .await
-        .unwrap_err();
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    }
+    let error = Box::pin(reopened.start_sandbox(
+        &fixture.p().sandbox_id,
+        "generation-2",
+        &test_launch_authentication(),
+        None,
+    ))
+    .await
+    .unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     server.await.unwrap();
     assert!(
         read(&fixture.config, &fixture.p().sandbox_id)
@@ -823,7 +820,7 @@ async fn completed_update_clears_pending_inventory_and_keeps_start_bound_to_targ
         .unwrap();
     assert!(pending_ids(&fixture.config).unwrap().is_empty());
     assert!(
-        pending_snapshot(&fixture.config, &fixture.p().sandbox_id, &fixture.p().name)
+        pending_snapshot(&fixture.config, &fixture.p().sandbox_id)
             .unwrap()
             .is_none()
     );
@@ -886,15 +883,10 @@ async fn stopped_start_repairs_interrupted_launch_rotation_before_staging() {
     authentication.supervisor.runtime_generation =
         openshell_core::sandbox_generation::SandboxGenerationId::parse("generation-retry").unwrap();
     let encoded = serde_json::to_vec(&authentication).unwrap();
-    let error = Box::pin(driver.start_sandbox(
-        &fixture.p().sandbox_id,
-        &fixture.p().name,
-        "generation-retry",
-        &encoded,
-        None,
-    ))
-    .await
-    .unwrap_err();
+    let error =
+        Box::pin(driver.start_sandbox(&fixture.p().sandbox_id, "generation-retry", &encoded, None))
+            .await
+            .unwrap_err();
     server.await.unwrap();
     // Deliberately omit the workspace-root staging input: reaching this gate
     // proves the real Start path repaired publication, without starting a fake
@@ -957,7 +949,6 @@ async fn interrupted_launch_pair_requires_stopped_workload_and_fresh_authenticat
         };
         let error = Box::pin(driver.start_sandbox(
             &fixture.p().sandbox_id,
-            &fixture.p().name,
             "generation-1",
             &authentication,
             None,
@@ -1027,7 +1018,6 @@ async fn launch_repair_never_adopts_changed_immutable_bindings() {
             driver.docker = Arc::new(docker);
             let error = Box::pin(driver.start_sandbox(
                 &fixture.p().sandbox_id,
-                &fixture.p().name,
                 "generation-1",
                 &test_launch_authentication(),
                 None,
@@ -1103,8 +1093,8 @@ async fn startup_cleanup_and_stop_preserve_pending_update_without_a_workload() {
     ComputeDriver::stop_sandbox(
         &reopened,
         Request::new(StopSandboxRequest {
-            sandbox_id: String::new(),
-            name: fixture.p().name.clone(),
+            sandbox_id: fixture.p().sandbox_id.clone(),
+            name: String::new(),
         }),
     )
     .await
@@ -1149,8 +1139,8 @@ async fn explicit_delete_clears_pending_gap_and_reports_the_deleted_native_resou
     let response = ComputeDriver::delete_sandbox(
         &reopened,
         Request::new(DeleteSandboxRequest {
-            sandbox_id: String::new(),
-            name: fixture.p().name.clone(),
+            sandbox_id: fixture.p().sandbox_id.clone(),
+            name: String::new(),
         }),
     )
     .await
