@@ -2446,7 +2446,7 @@ impl VmDriver {
             generation_id.to_string(),
         )
         .map_err(|error| Status::invalid_argument(error.to_string()))?;
-        let (record_id, state_dir, already_running) = {
+        let (record_id, state_dir, already_running, process) = {
             let registry = self.registry.lock().await;
             let id = resolve_record_id(&registry, sandbox_id, sandbox_name)?
                 .ok_or_else(|| Status::not_found("sandbox not found"))?;
@@ -2462,9 +2462,21 @@ impl VmDriver {
                 id,
                 record.state_dir.clone(),
                 record.process.is_some() || record.provisioning_task.is_some(),
+                record.process.clone(),
             )
         };
-        if already_running {
+        let exited = tokio::fs::try_exists(state_dir.join(MAIN_PROCESS_EXITED_FILE))
+            .await
+            .unwrap_or(false)
+            || match process {
+                Some(process) => {
+                    let mut process = process.lock().await;
+                    matches!(process.child.try_wait(), Ok(Some(_)))
+                        || matches!(process.supervisor.try_wait(), Ok(Some(_)))
+                }
+                None => false,
+            };
+        if already_running && !exited {
             let active_generation =
                 tokio::fs::read_to_string(state_dir.join(HOST_BOUNDARY_GENERATION_FILE))
                     .await
@@ -10855,6 +10867,60 @@ mod tests {
             )
             .expect("persisted launch authentication");
         assert_eq!(persisted_authentication.supervisor.session_id, old_session);
+    }
+
+    #[tokio::test]
+    async fn start_after_vm_exit_is_not_rejected_as_already_running() {
+        let running_child = || {
+            Command::new("sleep")
+                .arg("30")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        for (exited, main_exit_marker, child) in [
+            (true, false, spawn_exited_child()),
+            (true, true, running_child()),
+            (false, false, running_child()),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            if main_exit_marker {
+                tokio::fs::write(temp.path().join(MAIN_PROCESS_EXITED_FILE), b"terminal\n")
+                    .await
+                    .unwrap();
+            }
+            let driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
+            tokio::fs::write(
+                temp.path().join(HOST_BOUNDARY_GENERATION_FILE),
+                b"g0000000000000001\n",
+            )
+            .await
+            .unwrap();
+            insert_test_record(&driver, "sb-exit", temp.path().to_path_buf(), child).await;
+            if !exited || main_exit_marker {
+                driver.registry.lock().await["sb-exit"]
+                    .process
+                    .as_ref()
+                    .unwrap()
+                    .lock()
+                    .await
+                    .supervisor = running_child();
+            }
+
+            let error = driver
+                .start_sandbox("sb-exit", "sb-exit", "g0000000000000002", Vec::new())
+                .await
+                .expect_err("start without launch authentication");
+
+            assert_eq!(
+                error.message().contains("already running generation"),
+                !exited,
+                "{error}"
+            );
+        }
     }
 
     #[tokio::test]
