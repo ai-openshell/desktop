@@ -13,10 +13,11 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use hyper_util::rt::TokioIo;
-use openshell_core::proto::compute::v1::GetCapabilitiesRequest;
 use openshell_core::proto::compute::v1::UpdateSandboxConfigurationRequest;
 use openshell_core::proto::compute::v1::compute_driver_client::ComputeDriverClient;
 use openshell_core::proto::compute::v1::compute_driver_configuration_updates_client::ComputeDriverConfigurationUpdatesClient;
+use openshell_core::proto::compute::v1::compute_driver_workload_references_client::ComputeDriverWorkloadReferencesClient;
+use openshell_core::proto::compute::v1::{GetCapabilitiesRequest, ResolveWorkloadReferenceRequest};
 use openshell_driver_sdk::launch::proto::driver_launch_client::DriverLaunchClient;
 use openshell_driver_sdk::launch::{
     ConfigureRequest, GetLaunchInfoRequest, PROTOCOL_VERSION, ShutdownRequest,
@@ -154,6 +155,12 @@ async fn launch_info_answers_and_compute_calls_wait_for_configure() {
         .await
         .unwrap_err();
     assert_eq!(status.code(), Code::Unavailable);
+
+    let reference = ComputeDriverWorkloadReferencesClient::new(serving.channel.clone())
+        .resolve_workload_reference(ResolveWorkloadReferenceRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(reference.code(), Code::Unavailable);
 
     // The configuration-updates service is gated the same way.
     let status = ComputeDriverConfigurationUpdatesClient::new(serving.channel.clone())

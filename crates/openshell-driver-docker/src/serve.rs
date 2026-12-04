@@ -15,6 +15,7 @@ use clap::Parser;
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdatesServer;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
+use openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferencesServer;
 use openshell_driver_docker::launch::{check_backend, settings_from_table};
 use openshell_driver_docker::{ComputeDriverService, DockerComputeConfig, DockerComputeDriver};
 use openshell_driver_sdk::launch::{ConfigureRequest, Deferred, Launch, LaunchInfo};
@@ -118,12 +119,17 @@ async fn run(
             ComputeDriverConfigurationUpdatesServer::new(service.clone())
         });
 
+    let workload_references =
+        Deferred::new(launch.configured(), |service: &ComputeDriverService| {
+            ComputeDriverWorkloadReferencesServer::new(service.clone())
+        });
     info!(socket = %args.bind_socket.display(), "Starting Docker compute driver");
     tonic::transport::Server::builder()
         .layer(openshell_otel::compute_driver_rpc_layer())
         .add_service(launch.into_server())
         .add_service(compute)
         .add_service(configuration_updates)
+        .add_service(workload_references)
         .serve_with_incoming_shutdown(
             openshell_core::external_driver_socket::SameUidUnixIncoming::new(listener)
                 .expecting_peer_pid(args.expected_peer_pid),
@@ -157,15 +163,13 @@ async fn apply_configure(
     let network_trust = openshell_driver_sdk::load_network_trust(request.network_trust.as_ref())?;
     let admission =
         openshell_driver_sdk::admission_from_json(&request.resource_admission_policy_json)?;
-    let (mut config, bind_address) = driver_config(
+    let (config, bind_address) = driver_config(
         settings,
         &gateway,
         request.image_overrides.as_ref(),
         supervisor_otlp,
         &admission,
     )?;
-    config.verified_provider_workload_identity =
-        Some(request.verified_provider_workload_identity == Some(true));
     let driver = DockerComputeDriver::new(bind_address, log_level, &config, network_trust)
         .await
         .map_err(|error| Status::internal(error.to_string()))?;
