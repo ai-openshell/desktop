@@ -1189,7 +1189,7 @@ async fn tracing_image_preparation_failure_exports_nested_failed_spans() {
     async {
         Box::pin(
             driver
-                .provision_sandbox_inner(&test_sandbox())
+                .provision_sandbox_inner(&test_sandbox(), &ProvisioningCancel::never())
                 .instrument(tracing::info_span!(
                     "docker.provision",
                     otel.status_code = tracing::field::Empty
@@ -4105,10 +4105,7 @@ fn pending_sandbox_snapshot_uses_docker_namespace_and_starting_condition() {
     assert!(snapshot.spec.is_none());
     let pending = HashMap::from([(
         snapshot.id.clone(),
-        PendingSandboxRecord {
-            sandbox: snapshot.clone(),
-            task: None,
-        },
+        PendingSandboxRecord::new(snapshot.clone()),
     )]);
     assert_eq!(
         pending_sandbox_record_id(&pending, "sbx-123", "wrong-name").unwrap(),
@@ -4139,15 +4136,7 @@ fn pending_lookup_is_id_authoritative_and_rejects_ambiguous_names() {
     beta.workspace = "workspace-beta".to_string();
     let pending = [alpha, beta]
         .into_iter()
-        .map(|sandbox| {
-            (
-                sandbox.id.clone(),
-                PendingSandboxRecord {
-                    sandbox,
-                    task: None,
-                },
-            )
-        })
+        .map(|sandbox| (sandbox.id.clone(), PendingSandboxRecord::new(sandbox)))
         .collect();
 
     assert_eq!(
@@ -4631,6 +4620,140 @@ fn concurrent_container_removal_is_idempotent() {
 
     assert!(is_removal_in_progress_error(&removing));
     assert!(!is_removal_in_progress_error(&other_conflict));
+}
+
+#[tokio::test]
+async fn delete_waits_for_cancelled_provisioning_before_removing_resources() {
+    let config = runtime_config();
+    let sandbox = test_sandbox();
+    let container_name = container_name_for_sandbox(&sandbox);
+    let (docker, server) = workspace::tests::docker_api(vec![
+        ("GET", String::new(), 200, serde_json::json!([])),
+        ("GET", String::new(), 200, serde_json::json!([])),
+        (
+            "DELETE",
+            format!("/containers/{container_name}?v=false&force=true&link=false"),
+            404,
+            serde_json::json!({"message": "No such container"}),
+        ),
+        (
+            "DELETE",
+            format!(
+                "/volumes/{}",
+                docker_channel_volume_name_by_id(&sandbox.id, &config)
+            ),
+            204,
+            serde_json::Value::Null,
+        ),
+        (
+            "DELETE",
+            format!(
+                "/volumes/{}",
+                docker_supervisor_volume_name_by_id(&sandbox.id, &config)
+            ),
+            204,
+            serde_json::Value::Null,
+        ),
+        (
+            "DELETE",
+            format!(
+                "/volumes/{}",
+                docker_control_volume_name_by_id(&sandbox.id, &config)
+            ),
+            204,
+            serde_json::Value::Null,
+        ),
+    ])
+    .await;
+    let mut driver = test_driver_with_config(config);
+    driver.docker = Arc::new(docker);
+
+    let (entered, provisioning_entered) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let finished = Arc::new(AtomicBool::new(false));
+    let mut record = PendingSandboxRecord::new(sandbox.clone());
+    let cancel = record.provisioning_cancel();
+    record.task = Some(tokio::spawn({
+        let finished = finished.clone();
+        async move {
+            let _ = entered.send(());
+            let _ = released.await;
+            assert!(cancel.is_cancelled());
+            finished.store(true, Ordering::Release);
+        }
+    }));
+    driver
+        .pending
+        .lock()
+        .await
+        .insert(sandbox.id.clone(), record);
+
+    let delete = tokio::spawn({
+        let driver = driver.clone();
+        let sandbox = sandbox.clone();
+        async move {
+            driver
+                .delete_sandbox_inner(&sandbox.id, &sandbox.name)
+                .await
+        }
+    });
+    provisioning_entered.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !delete.is_finished(),
+        "delete must not remove resources while a provisioning step is in flight"
+    );
+
+    release.send(()).unwrap();
+    assert!(delete.await.unwrap().unwrap());
+    assert!(
+        finished.load(Ordering::Acquire),
+        "the in-flight provisioning step must run to completion"
+    );
+    assert_eq!(server.await.unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn cancelled_provisioning_stops_before_any_docker_request() {
+    let driver = test_driver_with_config(runtime_config());
+    let sandbox = test_sandbox();
+    let mut record = PendingSandboxRecord::new(sandbox.clone());
+    let cancel = record.provisioning_cancel();
+    record.cancel_provisioning().await;
+
+    let failure = Box::pin(driver.provision_sandbox_inner(&sandbox, &cancel))
+        .await
+        .expect_err("cancelled provisioning must not report success");
+    assert_eq!(failure.reason, "ProvisioningCancelled");
+}
+
+#[tokio::test]
+async fn provisioning_cancel_is_observed_only_after_it_is_requested() {
+    let mut record = PendingSandboxRecord::new(test_sandbox());
+    let cancel = record.provisioning_cancel();
+    assert!(!cancel.is_cancelled());
+    assert!(cancel.checkpoint().is_ok());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), cancel.cancelled())
+            .await
+            .is_err()
+    );
+
+    record.cancel_provisioning().await;
+    assert!(cancel.is_cancelled());
+    assert_eq!(
+        cancel.checkpoint().unwrap_err().reason,
+        "ProvisioningCancelled"
+    );
+    cancel.cancelled().await;
+
+    let never = ProvisioningCancel::never();
+    assert!(!never.is_cancelled());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), never.cancelled())
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

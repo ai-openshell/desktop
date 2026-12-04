@@ -80,7 +80,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status};
@@ -96,6 +96,7 @@ const WATCH_POLL_MAX_BACKOFF: Duration = Duration::from_secs(30);
 // request a bounded opportunity to mark the control exit intentional before
 // publishing a fail-closed runtime error.
 const SUPERVISOR_INTENTIONAL_SHUTDOWN_GRACE: Duration = Duration::from_secs(1);
+const PROVISIONING_CANCEL_TIMEOUT: Duration = Duration::from_secs(30);
 // Longer than the supervisor's own bound on stopping its workload, so it
 // finishes stopping before Docker kills it.
 const SUPERVISOR_STOP_TIMEOUT_SECS: i32 = 10;
@@ -565,6 +566,67 @@ impl DockerLifecycleEventFences {
 struct PendingSandboxRecord {
     sandbox: DriverSandbox,
     task: Option<JoinHandle<()>>,
+    cancel: watch::Sender<bool>,
+}
+
+impl PendingSandboxRecord {
+    fn new(sandbox: DriverSandbox) -> Self {
+        Self {
+            sandbox,
+            task: None,
+            cancel: watch::channel(false).0,
+        }
+    }
+
+    fn provisioning_cancel(&self) -> ProvisioningCancel {
+        ProvisioningCancel(self.cancel.subscribe())
+    }
+
+    async fn cancel_provisioning(&mut self) {
+        self.cancel.send_replace(true);
+        let Some(mut task) = self.task.take() else {
+            return;
+        };
+        if tokio::time::timeout(PROVISIONING_CANCEL_TIMEOUT, &mut task)
+            .await
+            .is_err()
+        {
+            warn!(
+                sandbox_id = %self.sandbox.id,
+                "Docker sandbox provisioning did not stop after cancellation; aborting it"
+            );
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ProvisioningCancel(watch::Receiver<bool>);
+
+impl ProvisioningCancel {
+    fn never() -> Self {
+        Self(watch::channel(false).1)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    async fn cancelled(&self) {
+        let mut receiver = self.0.clone();
+        if receiver.wait_for(|cancelled| *cancelled).await.is_err() {
+            futures::future::pending::<()>().await;
+        }
+    }
+
+    fn checkpoint(&self) -> Result<(), DockerProvisioningFailure> {
+        if self.is_cancelled() {
+            Err(DockerProvisioningFailure::cancelled())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1646,7 +1708,7 @@ impl DockerComputeDriver {
             return Err(Status::already_exists("sandbox already exists"));
         }
 
-        self.reserve_pending_sandbox(sandbox).await?;
+        let cancel = self.reserve_pending_sandbox(sandbox).await?;
         let image = sandbox_image(sandbox).unwrap_or_default();
         self.publish_docker_progress(
             &sandbox.id,
@@ -1666,25 +1728,25 @@ impl DockerComputeDriver {
         let sandbox_id = sandbox.id.clone();
         let parent = tracing::Span::current().context();
         let provisioning_span = provisioning_span(&parent, sandbox, &image);
-        let task = tokio::spawn(
-            async move {
-                Box::pin(driver.provision_sandbox(sandbox_for_task)).await;
-            }
-            .instrument(provisioning_span),
-        );
-
         let mut pending = self.pending.lock().await;
         if let Some(record) = pending.get_mut(&sandbox_id) {
-            record.task = Some(task);
-        } else {
-            task.abort();
+            record.task = Some(tokio::spawn(
+                async move {
+                    Box::pin(driver.provision_sandbox(sandbox_for_task, cancel)).await;
+                }
+                .instrument(provisioning_span),
+            ));
         }
 
         Ok(())
     }
 
-    async fn provision_sandbox(&self, sandbox: DriverSandbox) {
-        match Box::pin(self.provision_sandbox_inner(&sandbox)).await {
+    async fn provision_sandbox(&self, sandbox: DriverSandbox, cancel: ProvisioningCancel) {
+        let result = Box::pin(self.provision_sandbox_inner(&sandbox, &cancel)).await;
+        if cancel.is_cancelled() {
+            return;
+        }
+        match result {
             Ok(()) => {
                 self.clear_pending_sandbox(&sandbox.id).await;
                 if let Err(error) = self
@@ -1708,6 +1770,7 @@ impl DockerComputeDriver {
     async fn provision_sandbox_inner(
         &self,
         sandbox: &DriverSandbox,
+        cancel: &ProvisioningCancel,
     ) -> Result<(), DockerProvisioningFailure> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
         let validated = Self::validated_sandbox(sandbox, &self.config).map_err(|status| {
@@ -1718,7 +1781,7 @@ impl DockerComputeDriver {
             let _ =
                 remove_docker_channel_volume_by_id(&self.docker, &sandbox.id, &self.config).await;
         };
-        let image = async {
+        let prepare_image = async {
             openshell_otel::record_error_result(
                 self.ensure_image_available(&sandbox.id, &template.image)
                     .await
@@ -1733,14 +1796,19 @@ impl DockerComputeDriver {
             otel.status_code = tracing::field::Empty,
             sandbox.id = %sandbox.id,
             image.ref = %template.image,
-        ))
-        .await?;
+        ));
+        let image = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(DockerProvisioningFailure::cancelled()),
+            image = prepare_image => image?,
+        };
         let workload_identity = self
             .resolve_docker_workload_identity(sandbox, &image)
             .await
             .map_err(|status| {
                 DockerProvisioningFailure::new("IdentityResolutionFailed", status.message())
             })?;
+        cancel.checkpoint()?;
         prepare_docker_boundary_state_dir(sandbox, &self.config).map_err(|status| {
             DockerProvisioningFailure::new("BoundaryStateCreateFailed", status.message())
         })?;
@@ -1847,6 +1915,7 @@ impl DockerComputeDriver {
                 ));
             }
         }
+        cancel.checkpoint()?;
         let create_result = async {
             openshell_otel::record_error_result(
                 self.docker
@@ -1880,6 +1949,7 @@ impl DockerComputeDriver {
                 ));
             }
         };
+        cancel.checkpoint()?;
         let inspected = match self.docker.inspect_container(&created.id, None).await {
             Ok(inspected) => inspected,
             Err(error) => {
@@ -1954,6 +2024,7 @@ impl DockerComputeDriver {
             }
         }
 
+        cancel.checkpoint()?;
         let start_result = async {
             openshell_otel::record_error_result(
                 self.docker.start_container(&container_name, None).await,
@@ -1990,6 +2061,7 @@ impl DockerComputeDriver {
                 create_status_from_docker_error("start docker sandbox container", err),
             ));
         }
+        cancel.checkpoint()?;
         self.clear_runtime_failure(&sandbox.id).await;
         let failure_context = self.control_failure_context(sandbox.clone(), created.id.clone());
         let control = match spawn_docker_control_process(
@@ -1997,11 +2069,13 @@ impl DockerComputeDriver {
             sandbox,
             &self.config,
             failure_context,
+            cancel,
         )
         .await
         {
             Ok(control) => control,
             Err(status) => {
+                cancel.checkpoint()?;
                 if self
                     .lifecycle_event_fences
                     .stop_requested(&sandbox.id, &sandbox.name)
@@ -2333,6 +2407,7 @@ impl DockerComputeDriver {
             &sandbox,
             &self.config,
             failure_context.clone(),
+            &ProvisioningCancel::never(),
         )
         .await
         {
@@ -2359,15 +2434,11 @@ impl DockerComputeDriver {
         sandbox_id: &str,
         sandbox_name: &str,
     ) -> Result<bool, Status> {
-        let pending = self
+        let mut pending = self
             .remove_pending_sandbox(sandbox_id, sandbox_name)
             .await?;
-        if let Some(record) = pending.as_ref()
-            && let Some(task) = record.task.as_ref()
-        {
-            task.abort();
-        }
-        if let Some(record) = pending.as_ref() {
+        if let Some(record) = pending.as_mut() {
+            record.cancel_provisioning().await;
             self.stop_control_process(&record.sandbox.id).await;
             self.remove_auxiliary_containers_for_sandbox(&record.sandbox.id)
                 .await?;
@@ -2468,19 +2539,18 @@ impl DockerComputeDriver {
     }
 
     async fn stop_sandbox_inner(&self, sandbox_id: &str, sandbox_name: &str) -> Result<(), Status> {
-        let container = self
-            .find_managed_container_summary(sandbox_id, sandbox_name)
-            .await?;
         // Startup can still be waiting for supervisor readiness after the
         // workload container exists. Cancel it before removing the supervisor
         // so its failure path cannot delete retained workload storage.
         let mut pending = self
             .remove_pending_sandbox(sandbox_id, sandbox_name)
             .await?;
-        if let Some(task) = pending.as_mut().and_then(|record| record.task.take()) {
-            task.abort();
-            let _ = task.await;
+        if let Some(record) = pending.as_mut() {
+            record.cancel_provisioning().await;
         }
+        let container = self
+            .find_managed_container_summary(sandbox_id, sandbox_name)
+            .await?;
         let Some(container) = container else {
             if let Some(record) = pending {
                 self.stop_control_process(&record.sandbox.id).await;
@@ -2773,7 +2843,10 @@ impl DockerComputeDriver {
         Ok(true)
     }
 
-    async fn reserve_pending_sandbox(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
+    async fn reserve_pending_sandbox(
+        &self,
+        sandbox: &DriverSandbox,
+    ) -> Result<ProvisioningCancel, Status> {
         let mut pending = self.pending.lock().await;
         if pending
             .values()
@@ -2782,19 +2855,15 @@ impl DockerComputeDriver {
             return Err(Status::already_exists("sandbox already exists"));
         }
 
-        pending.insert(
-            sandbox.id.clone(),
-            PendingSandboxRecord {
-                sandbox: pending_sandbox_snapshot(
-                    sandbox,
-                    &self.config.sandbox_namespace,
-                    provisioning_condition(),
-                    false,
-                ),
-                task: None,
-            },
-        );
-        Ok(())
+        let record = PendingSandboxRecord::new(pending_sandbox_snapshot(
+            sandbox,
+            &self.config.sandbox_namespace,
+            provisioning_condition(),
+            false,
+        ));
+        let cancel = record.provisioning_cancel();
+        pending.insert(sandbox.id.clone(), record);
+        Ok(cancel)
     }
 
     async fn pending_snapshot(
@@ -3773,6 +3842,13 @@ impl DockerProvisioningFailure {
 
     fn from_status(reason: &'static str, status: Status) -> Self {
         Self::new(reason, status.message())
+    }
+
+    fn cancelled() -> Self {
+        Self::new(
+            "ProvisioningCancelled",
+            "Docker sandbox provisioning was cancelled",
+        )
     }
 
     fn from_admission_status(status: Status) -> Self {
@@ -5570,6 +5646,7 @@ async fn spawn_docker_control_process(
     sandbox: &DriverSandbox,
     config: &DockerDriverRuntimeConfig,
     failure_context: DockerRuntimeFailureContext,
+    cancel: &ProvisioningCancel,
 ) -> Result<DockerControlProcess, Status> {
     // This is the last gateway-side check before the trusted container gets a
     // bind mount. It catches replacement/tamper after workload preparation
@@ -5865,15 +5942,20 @@ async fn spawn_docker_control_process(
         intentional_shutdown,
         task,
     };
-    if let Err(error) = Box::pin(wait_for_docker_supervisor_ready(
-        docker,
-        &supervisor_id,
-        &readiness_container_id,
-        &readiness_sandbox_id,
-        &readiness_failures,
-    ))
-    .await
-    {
+    let ready = tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(Status::cancelled(
+            "Docker sandbox provisioning was cancelled",
+        )),
+        ready = Box::pin(wait_for_docker_supervisor_ready(
+            docker,
+            &supervisor_id,
+            &readiness_container_id,
+            &readiness_sandbox_id,
+            &readiness_failures,
+        )) => ready,
+    };
+    if let Err(error) = ready {
         stop_docker_control_process(process).await;
         return Err(error);
     }
