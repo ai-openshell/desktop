@@ -372,7 +372,14 @@ pub fn set_rootfs_image_file_mode(
 pub fn recover_rootfs_image(image_path: &Path) -> Result<(), String> {
     let mut command = e2fs_command("e2fsck")?;
     let path = PathBuf::from(command.get_program());
-    let output = command.arg("-p").arg("-f").arg(image_path).output();
+    let mut output = command.arg("-p").arg("-f").arg(image_path).output();
+    if matches!(&output, Ok(preen) if preen.status.code() == Some(4)) {
+        output = e2fs_command("e2fsck")?
+            .arg("-y")
+            .arg("-f")
+            .arg(image_path)
+            .output();
+    }
     match output {
         Ok(output) if matches!(output.status.code(), Some(0..=2)) => Ok(()),
         Ok(output) => Err(format!(
@@ -1632,6 +1639,55 @@ mod tests {
             .expect("create ext4 image");
 
         recover_rootfs_image(&image).expect("recover clean ext4 image");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recover_rootfs_image_repairs_an_unattached_inode() {
+        if e2fs_command("e2fsck").is_err() || e2fs_command("debugfs").is_err() {
+            return;
+        }
+
+        let dir = unique_temp_dir();
+        let source = dir.join("source");
+        let image = dir.join("overlay.ext4");
+        fs::create_dir_all(source.join("upper")).expect("create source upperdir");
+        fs::create_dir_all(source.join("work")).expect("create source workdir");
+        fs::write(source.join("upper/kept"), "kept\n").expect("write kept file");
+        fs::write(source.join("upper/session-key"), "key\n").expect("write unlinked file");
+        create_ext4_image_from_dir_with_size(&source, &image, 64 * 1024 * 1024)
+            .expect("create ext4 image");
+        run_debugfs(&image, "unlink /upper/session-key").expect("detach inode");
+        let preen_copy = dir.join("preen.ext4");
+        fs::copy(&image, &preen_copy).expect("copy image");
+        let preen = e2fs_command("e2fsck")
+            .expect("e2fsck")
+            .arg("-p")
+            .arg("-f")
+            .arg(&preen_copy)
+            .output()
+            .expect("run e2fsck");
+        assert_eq!(preen.status.code(), Some(4));
+
+        recover_rootfs_image(&image).expect("recover image with an unattached inode");
+
+        let check = e2fs_command("e2fsck")
+            .expect("e2fsck")
+            .arg("-n")
+            .arg("-f")
+            .arg(&image)
+            .output()
+            .expect("run e2fsck");
+        assert_eq!(check.status.code(), Some(0));
+        let kept = e2fs_command("debugfs")
+            .expect("debugfs")
+            .arg("-R")
+            .arg("cat /upper/kept")
+            .arg(&image)
+            .output()
+            .expect("run debugfs");
+        assert_eq!(kept.stdout, b"kept\n");
 
         let _ = fs::remove_dir_all(&dir);
     }
