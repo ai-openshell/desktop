@@ -40,3 +40,14 @@ tag's commit.
 
 The drivers were imported from `ai-openshell/openshell` with their history. `hack/migration/FREEZE`
 records the commit, and `hack/migration/` has the scripts that extracted and verified it.
+
+### Porting an open core pull request
+
+`hack/migration/port-pr.sh <core-pr-number>` ports an open `ai-openshell/openshell` pull request
+that touches the moved paths into a `port-core-<n>` branch, keeping each commit's author and
+sign-off. It needs `git`, `gh` and `jq`, and runs from the root of a clean clone. By default it only
+applies the patches and prints the pull request body: it never builds or tests, because that would
+run the pull request's code with your access. Review the branch, then run the printed `--continue`
+command from the trusted copy, adding `--check` to run fmt, clippy and the tests, and `--push` to
+open the draft pull request. It refuses a pull request that contains merge commits. The offline
+test, `hack/migration/port-pr-test.sh`, runs as part of `mise run workflows:check`.

@@ -13,16 +13,23 @@
 #   --core <url>     core repository to fetch from
 #                    (default: https://github.com/ai-openshell/openshell.git)
 #   --changes <text> what the port changed besides the move, for the PR body
-#                    (default: nothing, the paths are the same in both repos)
+#                    (default: nothing, the paths are the same in both repos).
+#                    Saved with the port, so --continue keeps it unless it is
+#                    given again.
 #   --push           push port-core-<n> and open a draft PR (default: stop after
 #                    the local branch and print the PR body for review)
-#   --no-build       skip fmt, clippy and tests on the crates the PR touches
-#   --continue       finish a port after resolving a failed `git am`
+#   --check          run fmt, clippy and tests on the crates the PR touches.
+#                    This executes the PR's code, so it is refused on the first
+#                    run: review the branch, then add --check to --continue.
+#   --continue       finish a port after resolving a failed `git am`, or after
+#                    reviewing the branch
 #
 # Run it from the root of a clean clone of this repository.
 #
 # Steps:
-#   1. Fetch the PR head and the core base branch into refs/port-src/<n>/.
+#   1. Refuse if port-core-<n> already exists. Fetch the PR head and the core
+#      base branch into refs/port-src/<n>/. Refuse a PR whose commits include a
+#      merge, which format-patch would drop: port it by hand.
 #   2. format-patch the PR commits (merge-base..head) limited to the paths in
 #      hack/migration/paths.txt. They are identical in core and here, so the
 #      patches need no rewriting.
@@ -32,9 +39,12 @@
 #      --continue runs only from that trusted copy; the script prints its path.
 #      On a conflict, resolve it, run `git am --continue`, then run the trusted
 #      copy with --continue.
-#   4. cargo fmt --check, clippy (-D warnings) and test for the crates the PR
-#      touches, against the core revision this repository pins. A PR that needs
-#      a newer core API fails here; the script does not work around it.
+#   4. Only with --continue --check, after the branch has been reviewed: cargo
+#      fmt --check, clippy (-D warnings) and test for the crates the PR touches,
+#      against the core revision this repository pins. Cargo runs the PR's
+#      code (build scripts, proc macros, tests) with the porter's access, so
+#      nothing before this step runs it. A PR that needs a newer core API
+#      fails here; the script does not work around it.
 #   5. With --push: push the branch and open a draft PR with a body from
 #      port-pr-body.md.
 #
@@ -49,7 +59,8 @@ base=origin/main
 core_url=https://github.com/ai-openshell/openshell.git
 changes='Nothing else was changed: the crate paths are the same in both repositories, so the patches applied as they are.'
 push=0
-build=1
+build=0
+changes_given=0
 cont=0
 pr=
 
@@ -62,9 +73,9 @@ while [ $# -gt 0 ]; do
   case $1 in
   --base) base=${2:?--base needs a ref}; shift 2 ;;
   --core) core_url=${2:?--core needs a URL}; shift 2 ;;
-  --changes) changes=${2:?--changes needs text}; shift 2 ;;
+  --changes) changes=${2:?--changes needs text}; changes_given=1; shift 2 ;;
   --push) push=1; shift ;;
-  --no-build) build=0; shift ;;
+  --check) build=1; shift ;;
   --continue) cont=1; shift ;;
   -h | --help) usage ;;
   -*) echo "ERROR: unknown option $1" >&2; usage ;;
@@ -102,7 +113,9 @@ for tool in git gh jq; do
   command -v "$tool" >/dev/null 2>&1 || die "$tool is not installed"
 done
 if [ "$build" -eq 1 ]; then
-  command -v cargo >/dev/null 2>&1 || die "cargo is not installed (or pass --no-build)"
+  [ "$cont" -eq 1 ] ||
+    die "--check runs the PR's code with your access; port without it, review the branch, then run the trusted copy with --continue --check"
+  command -v cargo >/dev/null 2>&1 || die "cargo is not installed"
 fi
 [ -f "$body_tmpl" ] || die "$body_tmpl is missing"
 [ "$(git rev-parse --show-toplevel)" = "$(pwd -P)" ] ||
@@ -111,6 +124,15 @@ fi
 if [ "$cont" -eq 0 ]; then
   [ -z "$(git status --porcelain --untracked-files=no)" ] ||
     die "the working tree is not clean"
+  # Before anything is fetched or replaced: an earlier port of this PR keeps
+  # its saved state, so its trusted continuation still works.
+  if git rev-parse --verify --quiet "refs/heads/$branch" >/dev/null; then
+    msg="$branch already exists, so #$pr is already ported here."
+    if [ -d "$trusted/hack/migration" ]; then
+      msg="$msg To finish it: $(trusted_cmd) --continue [--push] $pr"
+    fi
+    die "$msg To start over: git branch -D $branch"
+  fi
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || die "$base does not exist"
   paths_list=$(git show "$base:hack/migration/paths.txt" 2>/dev/null) ||
     die "$base has no hack/migration/paths.txt"
@@ -128,9 +150,14 @@ if [ "$cont" -eq 0 ]; then
   [ "$(git rev-parse "$src/head")" = "$head_oid" ] ||
     die "fetched head does not match $head_oid; the PR changed during the fetch, rerun"
   mb=$(git merge-base "$src/base" "$src/head")
+  # format-patch drops merge commits, and with them any conflict resolution
+  # they hold, so a port of such a range could succeed with that change missing.
+  [ -z "$(git rev-list --merges "$mb..$src/head")" ] ||
+    die "$core_repo#$pr has merge commits; port it from linear history (rebase the core PR) or by hand"
 
   rm -rf "$state_dir"
   mkdir -p "$state_dir/patches"
+  [ "$changes_given" -eq 0 ] || printf '%s' "$changes" >"$state_dir/changes.txt"
   # The trusted copy, from the files of this run, before anything is applied.
   for f in "${trusted_files[@]}"; do
     [ -f "$f" ] || die "$f is missing"
@@ -186,6 +213,12 @@ else
   [ ! -d "$(git rev-parse --git-path rebase-apply)" ] ||
     die "git am is still in progress; run git am --continue first"
   meta=$(cat "$state_dir/meta.json")
+  # The note saved with the port, unless this run gives a new one.
+  if [ "$changes_given" -eq 1 ]; then
+    printf '%s' "$changes" >"$state_dir/changes.txt"
+  elif [ -f "$state_dir/changes.txt" ]; then
+    changes=$(cat "$state_dir/changes.txt")
+  fi
 fi
 
 start=$(cat "$state_dir/start")
@@ -197,7 +230,7 @@ pin=$(sed -n 's/^openshell-core = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml | h
 
 # The crates the port touches, from the paths it changed.
 crates=$(git diff --name-only "$start" HEAD | sed -n 's#^crates/\([^/]*\)/.*#\1#p' | sort -u)
-checks='not run (--no-build).'
+checks='not run: they execute the PR code, so they are run only on request after review.'
 if [ "$build" -eq 1 ]; then
   pflags=()
   for c in $crates; do pflags+=(-p "$c"); done
@@ -243,10 +276,13 @@ sed 's/^/  | /' "$body"
 
 if [ "$push" -eq 0 ]; then
   echo
-  again="$(trusted_cmd) --continue --push"
+  again="$(trusted_cmd) --continue"
   [ "$base" = origin/main ] || again="$again --base $base"
   echo "Review the branch and body, then open the PR with the trusted copy:"
-  echo "  $again $pr"
+  echo "  $again --push $pr"
+  echo "Cargo checks were not run. They execute the PR's code, so add --check to"
+  echo "--continue only once you trust it:"
+  echo "  $again --check $pr"
   exit 0
 fi
 
