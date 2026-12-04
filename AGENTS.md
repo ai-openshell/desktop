@@ -13,7 +13,8 @@ The OpenShell desktop compute drivers (Docker, Podman and VM) and the code they 
 ## Code conventions
 
 - The crates depend on OpenShell's platform crates through git dependencies pinned to one commit
-  in the root `Cargo.toml`. Move all of the pins together.
+  in the root `Cargo.toml` and the test workspaces under `tests/`. Move all of the pins together;
+  `hack/openshell-rev.sh check` (part of `mise run ci`) fails if they differ.
 - `openshell-container-runtime` holds code shared by the drivers; code the gateway or supervisor
   also uses belongs in `ai-openshell/openshell`.
 - Every source file carries the SPDX license header; CI checks it.
