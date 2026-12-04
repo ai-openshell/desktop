@@ -7,3 +7,4 @@
 //! crate moves with them when they leave this repository.
 
 pub mod podman_socket;
+pub mod workload_reference;

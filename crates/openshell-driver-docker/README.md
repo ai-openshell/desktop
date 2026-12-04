@@ -105,6 +105,12 @@ its parents, or the reserved `/.openshell` runtime/channel tree. OpenShell asks
 the kernel to validate access under the final identity, so POSIX ACL and host
 LSM decisions remain authoritative.
 
+### Local workload references
+
+On Linux the driver can identify a sandbox's live init process for a gateway using a node-local identity broker. It advertises `openshell.compute.workload-reference` when a visible `dockerd` in the driver's PID namespace answers a ping on its Docker socket. Keep `enable_bind_mounts` disabled so caller-supplied host mounts cannot alter the driver's generation records. The driver reads the kernel credentials of the responding process, including when systemd owns the listening socket. A forwarded Docker Desktop socket identifies its proxy instead. Procfs permissions must allow the driver to read the engine's executable and PID namespace.
+
+Each lookup checks the sandbox ID, current runtime generation, full container ID and running init PID against the driver's provisioning record and Docker. The driver verifies the process's container cgroup and lifetime in procfs and checks the engine again before replying. The gateway and its identity broker must share this Linux PID namespace.
+
 ## Container Contract
 
 | Setting | Purpose |

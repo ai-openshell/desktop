@@ -9,6 +9,7 @@ mod image_update;
 mod isolation;
 pub mod launch;
 pub mod otel_tracing;
+mod workload_reference;
 mod workspace;
 
 use bollard::Docker;
@@ -405,6 +406,7 @@ struct DockerGpuRuntimeCapabilities {
 
 #[derive(Clone)]
 pub struct DockerComputeDriver {
+    engine_socket: PathBuf,
     docker: Arc<Docker>,
     config: DockerDriverRuntimeConfig,
     events: broadcast::Sender<WatchSandboxesEvent>,
@@ -1031,6 +1033,7 @@ impl DockerComputeDriver {
         };
         let guest_tls = docker_guest_tls_paths(&docker_config)?;
         let driver = Self {
+            engine_socket: socket_path,
             docker: Arc::new(docker),
             config: DockerDriverRuntimeConfig {
                 default_image: docker_config.default_image.clone(),
@@ -3485,7 +3488,14 @@ impl ComputeDriver for DockerComputeDriver {
         &self,
         request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        let capabilities = self.capabilities();
+        let mut capabilities = self.capabilities();
+        if self.supports_workload_references().await
+            && let Some(extension) = capabilities.extension.as_mut()
+        {
+            extension
+                .supported_capabilities
+                .push(openshell_core::extension_protocol::COMPUTE_WORKLOAD_REFERENCE.to_owned());
+        }
         openshell_core::extension_protocol::validate_gateway_metadata(
             openshell_core::extension_protocol::ExtensionFamily::Compute,
             "docker",

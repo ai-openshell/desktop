@@ -173,6 +173,30 @@ async fn restart_rotates_bootstrap_descriptor_and_provisioning_evidence_together
             .unwrap();
     assert_eq!(bootstrap.generation, "generation-2");
     assert_eq!(descriptor.generation, bootstrap.generation);
+    assert!(workload_reference::matches_provisioned_workload(
+        &descriptor,
+        &sandbox_id,
+        "generation-2",
+        "container-test"
+    ));
+    assert!(!workload_reference::matches_provisioned_workload(
+        &descriptor,
+        &sandbox_id,
+        "generation-1",
+        "container-test"
+    ));
+    assert!(!workload_reference::matches_provisioned_workload(
+        &descriptor,
+        &sandbox_id,
+        "generation-2",
+        "other-container"
+    ));
+    assert!(!workload_reference::matches_provisioned_workload(
+        &descriptor,
+        "other-sandbox",
+        "generation-2",
+        "container-test"
+    ));
     assert_eq!(supervisor.runtime_generation.as_str(), bootstrap.generation);
     assert_eq!(bootstrap.session_id, descriptor.session_id);
     assert_eq!(bootstrap.session_id, supervisor.session_id);
@@ -570,6 +594,7 @@ fn inspected_volume(driver: &str, options: HashMap<String, String>) -> bollard::
 pub fn test_driver_with_config(config: DockerDriverRuntimeConfig) -> DockerComputeDriver {
     let wsl_all_gpu_fallback_enabled = config.gpu.wsl_all_gpu_fallback_enabled;
     DockerComputeDriver {
+        engine_socket: PathBuf::from("/nonexistent/docker.sock"),
         docker: Arc::new(
             Docker::connect_with_http("http://127.0.0.1:2375", 1, bollard::API_DEFAULT_VERSION)
                 .expect("construct test Docker client"),
