@@ -2,7 +2,8 @@
 
 # Builds the drivers as OpenShell builds its release binaries and runs OpenShell's conformance
 # suite and this repository's driver suites (tests/suites/drivers) against them on its tmachine:
-# the Docker and Podman drivers built here replace the ones in OpenShell's packaged gateway. Format, lint, tests and the license headers are in ci.yml.
+# the Docker and Podman drivers built here replace the ones in OpenShell's packaged gateway.
+# Format, lint, tests and the license headers are in ci.yml.
 
 name: Driver Build and Test
 
@@ -13,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       openshell-rev:
-        description: ai-openshell/openshell commit that provides tmachine, the gateway and the conformance suite
+        description: ai-openshell/openshell commit that provides tmachine, the gateway, the conformance suite and the test runner (the driver suites still build against the pinned testkit)
         required: false
         type: string
       openshell-test-inputs:
@@ -39,6 +40,8 @@ jobs:
   # test-inputs bundle (ghcr.io/ai-openshell/openshell/test-inputs:<sha>) is reused. The bundle holds
   # tmachine inputs, the gateway packages and the prebuilt openshell-conformance; it is published
   # for OpenShell's Release Dev runs on main and for Branch E2E runs, and does not expire.
+  # The script checks the pins before it prints one, so this job fails on a disagreement even
+  # though ci.yml checks it too: the lanes below must never start from an inconsistent pin.
   pin:
     name: OpenShell pin
     runs-on: ubuntu-24.04

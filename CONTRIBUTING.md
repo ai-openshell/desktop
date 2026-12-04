@@ -36,8 +36,9 @@ The drivers build against OpenShell's platform crates (`openshell-core`, `opensh
 OpenShell git dependencies, which must be a full commit SHA, in:
 
 - the root `Cargo.toml`, and its `Cargo.lock`;
-- the `Cargo.toml` and `Cargo.lock` of each test workspace (`tests/suites/drivers/*` and
-  `tests/testkit`).
+- every `Cargo.toml` under `tests/` (the workspace roots and members such as
+  `tests/suites/drivers/podman/userns`) and the `Cargo.lock` of each test workspace
+  (`tests/suites/drivers/*` and `tests/testkit`).
 
 Nothing else holds the commit. The Driver Build and Test workflow reads it with
 `hack/openshell-rev.sh` and uses it for tmachine, the gateway and the conformance suite, and for
@@ -57,7 +58,9 @@ To update it:
    and the driver suites then run against the new commit.
 
 A manual run of Driver Build and Test can override the commit (`openshell-rev`) and the bundle
-(`openshell-test-inputs`) to try another one without moving the pin.
+(`openshell-test-inputs`) to try another gateway, tmachine and test runner without moving the pin.
+The override doesn't reach the suites, which still build against the testkit at the pinned commit;
+to test them against another commit, move the pin.
 
 ## History
 
