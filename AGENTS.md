@@ -17,6 +17,9 @@ The OpenShell desktop compute drivers (Docker, Podman and VM) and the code they 
 - `openshell-container-runtime` holds code shared by the drivers; code the gateway or supervisor
   also uses belongs in `ai-openshell/openshell`.
 - Every source file carries the SPDX license header; CI checks it.
+- `hack/migration/port-pr.sh` ports a core pull request and needs `jq`. It runs no cargo command
+  unless asked with `--continue --check` after the branch has been reviewed, so do not add `--check`
+  on a first run. `hack/migration/port-pr-test.sh` is its offline test.
 
 ## Commits
 

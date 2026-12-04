@@ -27,9 +27,10 @@ run = [
 ]
 
 [tasks."workflows:check"]
-description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck)"
+description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck), and test port-pr.sh"
 run = [
   "actionlint",
   "zizmor --offline --min-severity medium .github",
   "shellcheck -x -S warning hack/migration/*.sh",
+  "hack/migration/port-pr-test.sh",
 ]
