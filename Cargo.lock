@@ -4225,6 +4225,7 @@ dependencies = [
  "miette",
  "openshell-container-runtime",
  "openshell-core",
+ "openshell-crypto",
  "openshell-driver-sdk",
  "openshell-isolation-interface",
  "openshell-otel",

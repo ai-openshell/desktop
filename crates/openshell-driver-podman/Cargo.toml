@@ -15,6 +15,8 @@ name = "openshell-driver-podman"
 path = "src/main.rs"
 
 [dependencies]
+# Product backend selection also applies when building without default features.
+openshell-crypto = { workspace = true, features = ["aws-lc"] }
 openshell-core = { workspace = true, default-features = false, features = ["driver-extraction", "otel", "clap"] }
 openshell-container-runtime = { workspace = true }
 openshell-driver-sdk = { workspace = true }
@@ -54,7 +56,6 @@ toml = { workspace = true }
 [dev-dependencies]
 hyper-util = { workspace = true }
 tower = { workspace = true }
-openshell-crypto = { workspace = true }
 openshell-otel-test-support = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 prost-types = { workspace = true }
