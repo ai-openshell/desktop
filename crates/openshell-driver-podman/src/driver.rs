@@ -10,6 +10,8 @@ use crate::watcher::{
     self, LifecycleEventFences, WatchStream, driver_sandbox_from_inspect,
     driver_sandbox_from_list_entry,
 };
+use crate::workload_reference::{LockedRecord, ReferenceStore};
+use openshell_container_runtime::workload_reference::Engine;
 use openshell_core::config::CDI_GPU_DEVICE_ALL;
 use openshell_core::driver_utils::{
     SANDBOX_RUNTIME_IMAGE_BINARY_PATH, extract_first_tar_entry, supervisor_image_should_refresh,
@@ -147,6 +149,7 @@ impl From<PodmanApiError> for ComputeDriverError {
 #[derive(Clone)]
 pub struct PodmanComputeDriver {
     client: PodmanClient,
+    reference_store: Option<ReferenceStore>,
     config: PodmanComputeConfig,
     gpu_selector: Arc<CdiGpuDefaultSelector>,
     gpu_inventory_refresh: Arc<dyn Fn() -> (CdiGpuInventory, bool) + Send + Sync>,
@@ -706,6 +709,7 @@ impl PodmanComputeDriver {
             )),
             gpu_inventory_refresh: Arc::new(local_podman_gpu_selector_state),
             lifecycle_event_fences: LifecycleEventFences::default(),
+            reference_store: None,
             network_trust,
             network_trust_staging,
         };
@@ -717,6 +721,82 @@ impl PodmanComputeDriver {
             }
         });
         Ok(driver)
+    }
+
+    /// Enable reference lookup on the authenticated Unix endpoint for a local Podman service.
+    pub async fn on_private_channel(mut self) -> Self {
+        if !self.config.enable_bind_mounts
+            && let Some(socket) = &self.config.socket_path
+            && Engine::Podman.is_local(socket).await
+        {
+            let store = openshell_core::paths::openshell_state_dir()
+                .map_err(|e| e.to_string())
+                .and_then(|dir| {
+                    ReferenceStore::open(dir.join("podman/workload-references"))
+                        .map_err(|e| e.to_string())
+                });
+            match store {
+                Ok(store) => self.reference_store = Some(store),
+                Err(error) => warn!(%error, "Podman workload reference storage unavailable"),
+            }
+        }
+        self
+    }
+
+    async fn lock_reference(
+        &self,
+        sandbox_id: &str,
+    ) -> Result<Option<LockedRecord>, ComputeDriverError> {
+        match &self.reference_store {
+            Some(store) => store.lock_writer(sandbox_id).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    // Failed private-state I/O must never prevent Podman from stopping a workload.
+    // A lookup also requires two live engine observations for the recorded process.
+    async fn revoke_before_stop(&self, sandbox_id: &str) -> Option<LockedRecord> {
+        let record = match self.lock_reference(sandbox_id).await {
+            Ok(record) => record,
+            Err(error) => {
+                warn!(%sandbox_id, %error, "Stopping workload with unavailable generation record");
+                return None;
+            }
+        };
+        if let Some(record) = &record
+            && let Err(error) = record.suspend()
+        {
+            warn!(%sandbox_id, %error, "Could not revoke workload generation before stopping");
+        }
+        record
+    }
+
+    pub(crate) async fn resolve_workload_reference(
+        &self,
+        sandbox_id: &str,
+        generation_id: &str,
+    ) -> Result<openshell_core::proto::compute::v1::ResolveWorkloadReferenceResponse, tonic::Status>
+    {
+        let (Some(store), Some(socket)) = (&self.reference_store, &self.config.socket_path) else {
+            return Err(tonic::Status::unimplemented(
+                "Podman workload references require a private local engine",
+            ));
+        };
+        if sandbox_id.is_empty() || generation_id.is_empty() {
+            return Err(tonic::Status::invalid_argument(
+                "sandbox ID and generation are required",
+            ));
+        }
+        Ok(store
+            .resolve(&self.client, socket, sandbox_id, generation_id)
+            .await?)
+    }
+
+    pub(crate) async fn reference_engine_local(&self) -> bool {
+        match (&self.reference_store, &self.config.socket_path) {
+            (Some(_), Some(socket)) => Engine::Podman.is_local(socket).await,
+            _ => false,
+        }
     }
 
     /// Report driver capabilities.
@@ -1074,7 +1154,8 @@ impl PodmanComputeDriver {
         )
     )]
     pub async fn create_sandbox(&self, sandbox: &DriverSandbox) -> Result<(), ComputeDriverError> {
-        self.create_sandbox_with_existing_token(sandbox, None, None, None)
+        let record = self.lock_reference(&sandbox.id).await?;
+        self.create_sandbox_with_existing_token(sandbox, None, None, None, record.as_ref())
             .await
     }
 
@@ -1087,11 +1168,10 @@ impl PodmanComputeDriver {
         existing_token_secret: Option<&str>,
         restart_generation: Option<&str>,
         existing_workload_container_id: Option<&str>,
+        record: Option<&LockedRecord>,
     ) -> Result<(), ComputeDriverError> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
         let reuse_existing_resources = restart_generation.is_some();
-        let restart_generation =
-            restart_generation.map_or_else(|| uuid::Uuid::new_v4().to_string(), ToOwned::to_owned);
         // The same immutable gateway snapshot is verified immediately before
         // any workload/supervisor pair is admitted. Do not turn a tampered
         // artifact into a runtime-only supervisor failure.
@@ -1543,7 +1623,10 @@ impl PodmanComputeDriver {
                             runtime_initiated: true,
                             sandbox_id: &sandbox.id,
                             container_id: &workload_id,
-                            generation: &restart_generation,
+                            // A credential-free retry carries the gateway's original generation.
+                            generation: restart_generation.unwrap_or_else(|| {
+                                launch_authentication.supervisor.runtime_generation.as_str()
+                            }),
                             host_gateway_ip,
                             identity: &identity,
                             allow_extra_supplementary_groups:
@@ -1588,6 +1671,17 @@ impl PodmanComputeDriver {
                     // until the authenticated supervisor confirms the boundary.
                     self.client.start_container(&workload_id).await?;
                     self.client.start_container(&supervisor_id).await?;
+                    if let Some(record) = record {
+                        record
+                            .activate(
+                                &self.client,
+                                &sandbox.id,
+                                launch_authentication.supervisor.runtime_generation.as_str(),
+                                &workload_id,
+                                true,
+                            )
+                            .await?;
+                    }
                     Ok::<(), ComputeDriverError>(())
                 }
                 .await;
@@ -1790,6 +1884,7 @@ impl PodmanComputeDriver {
         )
     )]
     pub async fn stop_sandbox(&self, sandbox_id: &str) -> Result<(), ComputeDriverError> {
+        let _record = self.revoke_before_stop(sandbox_id).await;
         let span_status = openshell_otel::ErrorStatusGuard::current();
         let container = self.find_container(sandbox_id).await?;
         let supervisor = crate::isolation::supervisor_name(sandbox_id);
@@ -1956,6 +2051,7 @@ impl PodmanComputeDriver {
                 existing_token,
                 Some(generation.as_str()),
                 Some(&old_workload.id),
+                None,
             )
             .await;
         if let Err(error) = provisioned {
@@ -2039,9 +2135,19 @@ impl PodmanComputeDriver {
             generation_id.to_string(),
         )
         .map_err(|error| ComputeDriverError::InvalidArgument(error.to_string()))?;
+        let record = self.lock_reference(sandbox_id).await?;
         let launch_authentication = (!encoded_authentication.is_empty())
             .then(|| decode_launch_authentication(encoded_authentication))
             .transpose()?;
+        if record.is_some()
+            && launch_authentication
+                .as_ref()
+                .is_some_and(|auth| auth.supervisor.runtime_generation != generation)
+        {
+            return Err(ComputeDriverError::Precondition(
+                "restart generation differs from launch authentication".into(),
+            ));
+        }
         let container = self
             .find_container(sandbox_id)
             .await?
@@ -2080,6 +2186,11 @@ impl PodmanComputeDriver {
                 // gateway startup recovery. Restart both containers so the
                 // in-memory launch session changes atomically on both sides.
             }
+        }
+        if let Some(record) = &record {
+            record.suspend()?;
+        }
+        if workload_running {
             self.client.stop_container(&container.id, 0).await?;
             self.wait_for_container_stopped(sandbox_id, &container.id)
                 .await?;
@@ -2105,7 +2216,17 @@ impl PodmanComputeDriver {
                     encoded_authentication,
                 )
                 .await;
-            return span_status.finish(result);
+            result?;
+            return span_status.finish(
+                self.finish_start(
+                    record.as_ref(),
+                    sandbox_id,
+                    &container.id,
+                    generation.as_str(),
+                    true,
+                )
+                .await,
+            );
         }
         let container_id = container.id;
         info!(sandbox_id = %sandbox_id, container = %container_id, "Starting sandbox container");
@@ -2197,7 +2318,41 @@ impl PodmanComputeDriver {
             Ok(())
         }
         .await;
-        span_status.finish(result)
+        result?;
+        span_status.finish(
+            self.finish_start(
+                record.as_ref(),
+                sandbox_id,
+                &container_id,
+                generation.as_str(),
+                launch_authentication.is_some(),
+            )
+            .await,
+        )
+    }
+
+    async fn finish_start(
+        &self,
+        record: Option<&LockedRecord>,
+        sandbox_id: &str,
+        container_id: &str,
+        generation: &str,
+        fresh: bool,
+    ) -> Result<(), ComputeDriverError> {
+        if let Some(record) = record
+            && let Err(error) = record
+                .activate(&self.client, sandbox_id, generation, container_id, fresh)
+                .await
+        {
+            // Preserve a stopped, retryable pair if the driver cannot persist the new binding.
+            let _ = self
+                .client
+                .stop_container(&crate::isolation::supervisor_name(sandbox_id), 0)
+                .await;
+            let _ = self.client.stop_container(container_id, 0).await;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// Delete a sandbox container and its workspace volume.
@@ -2218,6 +2373,7 @@ impl PodmanComputeDriver {
             ));
         }
 
+        let record = self.revoke_before_stop(sandbox_id).await;
         let supervisor = crate::isolation::supervisor_name(sandbox_id);
         match self
             .client
@@ -2269,6 +2425,9 @@ impl PodmanComputeDriver {
             .await;
             cleanup_tls_secrets(&self.client, &container::tls_secret_names(sandbox_id)).await;
             self.lifecycle_event_fences.remove(sandbox_id);
+            if let Some(record) = record {
+                record.remove_after_delete(sandbox_id);
+            }
             return span_status.finish(Ok(false));
         };
         info!(sandbox_id = %sandbox_id, container = %container_id, "Deleting sandbox container");
@@ -2327,6 +2486,9 @@ impl PodmanComputeDriver {
         cleanup_tls_secrets(&self.client, &container::tls_secret_names(sandbox_id)).await;
         self.lifecycle_event_fences.remove(sandbox_id);
 
+        if let Some(record) = record {
+            record.remove_after_delete(sandbox_id);
+        }
         span_status.finish(Ok(container_existed))
     }
 
@@ -2455,6 +2617,7 @@ impl PodmanComputeDriver {
                 (refresh_inventory.clone(), allow_all_default_gpu)
             }),
             lifecycle_event_fences: LifecycleEventFences::default(),
+            reference_store: None,
             network_trust: None,
             network_trust_staging: None,
         }
@@ -2999,7 +3162,9 @@ mod tests {
                 StubResponse::new(StatusCode::NO_CONTENT, ""),
             ],
         );
-        let result = test_driver(socket).stop_sandbox("sandbox-1").await;
+        let mut driver = test_driver(socket);
+        driver.reference_store = Some(missing_reference_store());
+        let result = driver.stop_sandbox("sandbox-1").await;
         assert!(matches!(result, Err(ComputeDriverError::NotFound)));
         handle.await.unwrap();
         let requests = requests.lock().unwrap();
@@ -3899,6 +4064,13 @@ mod tests {
         );
     }
 
+    fn missing_reference_store() -> ReferenceStore {
+        let temp = tempfile::tempdir().unwrap();
+        let store = ReferenceStore::open(temp.path().join("references")).unwrap();
+        temp.close().unwrap();
+        store
+    }
+
     fn test_driver(socket_path: PathBuf) -> PodmanComputeDriver {
         let config = PodmanComputeConfig {
             allow_driver_config: true,
@@ -4311,7 +4483,8 @@ mod tests {
                 StubResponse::new(StatusCode::NO_CONTENT, ""),
             ],
         );
-        let driver = test_driver(socket_path.clone());
+        let mut driver = test_driver(socket_path.clone());
+        driver.reference_store = Some(missing_reference_store());
 
         let deleted = driver
             .delete_sandbox(sandbox_id)

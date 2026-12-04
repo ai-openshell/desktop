@@ -104,6 +104,9 @@ pub struct ContainerInspect {
 #[serde(rename_all = "PascalCase")]
 pub struct ContainerState {
     pub status: String,
+    /// Podman host PID of the container init process while running.
+    #[serde(default)]
+    pub pid: u32,
     #[allow(dead_code)] // kept for podman API compat
     pub running: bool,
     #[serde(default)]

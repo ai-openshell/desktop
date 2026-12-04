@@ -58,6 +58,12 @@ The runtime must pass the sandbox's unprivileged enforcement probe, including
 nested seccomp notification and Landlock. Unsupported runtime defaults fail
 closed; do not switch to an unconfined profile or add capabilities.
 
+## Workload references
+
+On Linux, the private Unix driver endpoint advertises `openshell.compute.workload-reference` when it can identify a directly connected Podman service in its own PID namespace, open private driver state, and host bind mounts are disabled. Socket activation works when Podman itself answers the request. The standalone TCP endpoint, Podman Machine, and forwarded engine sockets omit this capability.
+
+The driver records the gateway's launch generation, immutable Podman container ID, PID, and engine start timestamp under `$XDG_STATE_HOME/openshell/podman/workload-references` (by default `~/.local/state/openshell/podman/workload-references`). A lookup checks the running workload against this record, checks its Linux process lifetime and exact container cgroup, then asks Podman again. Stop revokes the running reference and delete removes the record. An existing sandbox without a stored generation acquires one on its next start with fresh launch credentials.
+
 ## Protected channel and network enforcement
 
 ```text
