@@ -87,6 +87,9 @@ jobs:
             cargo clippy --locked --manifest-path "${suite}Cargo.toml" --workspace --all-targets -- -D warnings
           done
 
+      - name: Verify library crypto backends
+        run: bash tasks/scripts/verify-library-crypto.sh
+
   workflow-lint:
     name: Workflow lint
     runs-on: ubuntu-latest
