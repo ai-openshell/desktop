@@ -931,33 +931,14 @@ pub fn pending_snapshots(config: &DockerDriverRuntimeConfig) -> Result<Vec<Drive
 pub fn pending_snapshot(
     config: &DockerDriverRuntimeConfig,
     id: &str,
-    name: &str,
 ) -> Result<Option<DriverSandbox>, Status> {
-    if !id.is_empty() {
-        if !valid_native_id(id) {
-            return Ok(None);
-        }
-        let Some(intent) = read(config, id)? else {
-            return Ok(None);
-        };
-        if !name.is_empty() && name != intent.sandbox_name {
-            return Err(invalid(
-                "Docker update name does not match its native identity",
-            ));
-        }
-        return Ok((intent.phase != Phase::Applied).then(|| snapshot(&intent)));
+    if !valid_native_id(id) {
+        return Ok(None);
     }
-    let matches = pending_snapshots(config)?
-        .into_iter()
-        .filter(|value| value.name == name)
-        .collect::<Vec<_>>();
-    match matches.len() {
-        0 => Ok(None),
-        1 => Ok(matches.into_iter().next()),
-        _ => Err(invalid(
-            "Docker pending update name is ambiguous; use its native ID",
-        )),
-    }
+    let Some(intent) = read(config, id)? else {
+        return Ok(None);
+    };
+    Ok((intent.phase != Phase::Applied).then(|| snapshot(&intent)))
 }
 
 pub fn require_settled(config: &DockerDriverRuntimeConfig, id: &str) -> Result<(), Status> {
