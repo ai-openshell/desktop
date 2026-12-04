@@ -724,6 +724,7 @@ mod tests {
         let fences = LifecycleEventFences::default();
         fences.record_previous_exit("sandbox-1", Some("2026-08-12T16:39:13Z"));
         let previous_exit = ContainerState {
+            pid: None,
             status: "exited".to_string(),
             running: false,
             exit_code: 137,
@@ -772,6 +773,7 @@ mod tests {
     #[test]
     fn condition_healthy_container() {
         let state = ContainerState {
+            pid: None,
             status: "running".to_string(),
             running: true,
             exit_code: 0,
@@ -794,6 +796,7 @@ mod tests {
     #[test]
     fn condition_running_without_healthcheck_is_ready() {
         let state = ContainerState {
+            pid: None,
             status: "running".to_string(),
             running: true,
             exit_code: 0,
@@ -815,6 +818,7 @@ mod tests {
     #[test]
     fn condition_running_with_pending_healthcheck_is_not_ready() {
         let state = ContainerState {
+            pid: None,
             status: "running".to_string(),
             running: true,
             exit_code: 0,
@@ -836,6 +840,7 @@ mod tests {
     #[test]
     fn condition_oom_killed() {
         let state = ContainerState {
+            pid: None,
             status: "exited".to_string(),
             running: false,
             exit_code: 137,
@@ -855,6 +860,7 @@ mod tests {
     #[test]
     fn condition_normal_exit() {
         let state = ContainerState {
+            pid: None,
             status: "exited".to_string(),
             running: false,
             exit_code: 1,
@@ -874,6 +880,7 @@ mod tests {
     #[test]
     fn condition_includes_allow_listed_boundary_startup_diagnostic() {
         let state = ContainerState {
+            pid: None,
             status: "exited".to_string(),
             running: false,
             exit_code: 1,
@@ -909,6 +916,7 @@ mod tests {
         // The supervisor exits with the reserved status and the watcher then
         // stops the workload, so the workload itself reports SIGKILL.
         let mut state = ContainerState {
+            pid: None,
             status: "exited".to_string(),
             running: false,
             exit_code: 137,
@@ -940,6 +948,7 @@ mod tests {
         // application exit.
         for exit_code in [137, 143] {
             let state = ContainerState {
+                pid: None,
                 status: "exited".to_string(),
                 running: false,
                 exit_code,
