@@ -16,6 +16,8 @@ cargo test --workspace
 
 The VM driver's tests build ext4 images and need `mke2fs` (e2fsprogs 1.43 or newer).
 
+For development with a shared-supervisor image that supports per-generation Unix channels, see the [single-host Compose service](deploy/docker/README.md).
+
 ## CI
 
 `ci.yml` checks the license headers, runs `cargo fmt`, `cargo clippy` and `cargo test`, and lints the
