@@ -326,6 +326,7 @@ fn list_string_driver_config(field: &str, values: &[&str]) -> prost_types::Struc
 fn gpu_resources(count: Option<u32>) -> ResourceRequirements {
     ResourceRequirements {
         gpu: Some(GpuResourceRequirements { count }),
+        ..Default::default()
     }
 }
 
@@ -592,9 +593,31 @@ pub fn test_driver_with_config(config: DockerDriverRuntimeConfig) -> DockerCompu
 fn capabilities_report_static_resource_support() {
     let mut config = runtime_config();
     let capabilities = test_driver_with_config(config.clone()).capabilities();
+    // The gateway applies the contract only for a driver that advertises it,
+    // and it reads how a limit is enforced from the descriptor.
+    assert!(
+        capabilities
+            .extension
+            .as_ref()
+            .unwrap()
+            .supported_capabilities
+            .iter()
+            .any(|capability| capability
+                == openshell_core::extension_protocol::COMPUTE_RESOURCE_CONTRACT)
+    );
+    let kernel_limit = openshell_core::proto::sandbox::v1::ResourceEnforcement {
+        kind: openshell_core::proto::sandbox::v1::ResourceEnforcementKind::KernelLimit as i32,
+        scope: openshell_core::proto::sandbox::v1::ResourceEnforcementScope::Container as i32,
+    };
     let resources = capabilities.resource_capabilities.unwrap();
-    assert!(resources.cpu.unwrap().limit_supported);
-    assert!(resources.memory.unwrap().limit_supported);
+    let cpu = resources.cpu.unwrap();
+    assert!(cpu.limit_supported);
+    assert_eq!(cpu.limit_enforcement.as_ref(), Some(&kernel_limit));
+    assert!(cpu.request_enforcement.is_none());
+    let memory = resources.memory.unwrap();
+    assert!(memory.limit_supported);
+    assert_eq!(memory.limit_enforcement.as_ref(), Some(&kernel_limit));
+    assert!(memory.request_enforcement.is_none());
     let gpu = resources.gpu.unwrap();
     assert!(!gpu.default_selection_supported);
     assert!(!gpu.count_selection_supported);
@@ -1116,6 +1139,9 @@ async fn background_provisioning_does_not_extend_the_scheduling_span_lifetime() 
 fn parse_cpu_limit_supports_cores_and_millicores() {
     assert_eq!(parse_cpu_limit("250m").unwrap(), Some(250_000_000));
     assert_eq!(parse_cpu_limit("2").unwrap(), Some(2_000_000_000));
+    for value in ["0.0000000001", "1e100", "9223372036854775807m"] {
+        assert!(parse_cpu_limit(value).is_err(), "{value}");
+    }
     assert!(parse_cpu_limit("0").is_err());
 }
 
@@ -1123,6 +1149,9 @@ fn parse_cpu_limit_supports_cores_and_millicores() {
 fn parse_memory_limit_supports_binary_quantities() {
     assert_eq!(parse_memory_limit("512Mi").unwrap(), Some(536_870_912));
     assert_eq!(parse_memory_limit("1G").unwrap(), Some(1_000_000_000));
+    for value in ["0.1", "999999999999999999999Ei"] {
+        assert!(parse_memory_limit(value).is_err(), "{value}");
+    }
     assert!(parse_memory_limit("12XB").is_err());
 }
 

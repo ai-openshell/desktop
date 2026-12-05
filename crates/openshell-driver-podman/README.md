@@ -150,6 +150,8 @@ image mounts also require disabled admission. Driver JSON requires
 `allow_driver_config = true`. Reserved control paths and the workspace
 root cannot be replaced. User-owned volumes are never created or deleted.
 
+A sandbox's CPU and memory limits become the container's limits, and the driver's defaults apply when the sandbox sets none. The driver rejects a limit that it cannot parse or that does not fit Podman's range. It also rejects CPU and memory requests, because it does not map them to a Podman setting.
+
 See [gateway configuration](../../docs/how-it-works/gateways/configuration.mdx) for
 operator settings and [NETWORKING.md](NETWORKING.md) for supervisor networking.
 The supervisor uses Podman's host network and owns the upstream proxy settings.

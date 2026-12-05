@@ -172,8 +172,8 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 | `driver_dir` | unset | Deprecated in this table: set `driver_dir` in `[openshell.gateway]`. The directory is searched before the standard locations. |
 | `default_image` | OpenShell base image | Sandbox image used when a create request omits one. |
 | `bootstrap_image` | unset | VM runtime image used as the immutable bootstrap root disk. Falls back only to the operator-configured `default_image`; the driver refuses to start when both are empty. |
-| `vcpus` | `2` | vCPUs per sandbox. |
-| `mem_mib` | `2048` | Memory per sandbox, in MiB. |
+| `vcpus` | `2` | vCPUs per sandbox. The driver cannot enforce a per-sandbox CPU limit, so it rejects a sandbox that sets one (`--cpu`). |
+| `mem_mib` | `2048` | Memory per sandbox, in MiB. The driver rejects a sandbox that sets a memory limit (`--memory`) for the same reason. |
 | `overlay_disk_mib` | `4096` | Sparse writable overlay disk size per sandbox, in MiB. |
 | `krun_log_level` | `1` | libkrun verbosity (0-5). |
 | `guest_tls_ca` | unset | Historical key name for the host supervisor's gateway CA certificate. Required when `grpc_endpoint` uses `https://`; never copied into the guest. |
