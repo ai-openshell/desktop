@@ -627,6 +627,40 @@ async fn capabilities_reject_missing_gateway_metadata() {
     );
 }
 
+// The gateway refuses forwards for a driver that advertises ingress admission
+// and saves no decision with the sandbox, so the capability and the decision
+// must come together.
+#[tokio::test]
+async fn validate_sandbox_create_reports_ingress_admission() {
+    let driver = test_driver_with_config(runtime_config());
+    assert!(
+        driver
+            .capabilities()
+            .extension
+            .unwrap()
+            .supported_capabilities
+            .iter()
+            .any(|capability| {
+                capability == openshell_core::extension_protocol::COMPUTE_INGRESS_ADMISSION
+            })
+    );
+
+    let response = ComputeDriver::validate_sandbox_create(
+        &driver,
+        Request::new(ValidateSandboxCreateRequest {
+            sandbox: Some(test_sandbox()),
+        }),
+    )
+    .await
+    .unwrap()
+    .into_inner();
+
+    assert_eq!(
+        response.ingress_admission,
+        Some(openshell_core::proto::SandboxIngressAdmission::ALL_ISOLATED_LOOPBACK_PORTS)
+    );
+}
+
 #[tokio::test]
 #[ignore = "requires a local Docker daemon; creates and removes only isolated test volumes"]
 async fn live_docker_resource_admission_checks_native_volume_labels() {
