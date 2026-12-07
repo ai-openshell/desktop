@@ -727,6 +727,12 @@ for _sandbox_private_file in "$_sandbox_state_dir"/*; do
     chown "${_sandbox_uid}:${_sandbox_gid}" "$_sandbox_private_file"
     chmod 0600 "$_sandbox_private_file"
 done
+_provider_files_parent="$(root_path /run/openshell)"
+_provider_files_dir="${_provider_files_parent}/providers"
+mkdir -p "$_provider_files_dir"
+chmod 0755 "$_provider_files_parent"
+chown "${_sandbox_uid}:${_sandbox_gid}" "$_provider_files_dir"
+chmod 0700 "$_provider_files_dir"
 if [ "${OPENSHELL_VM_INIT_MODE:-sandbox}" = "capability-probe" ]; then
     ts "starting capability-free VM qualification as ${_sandbox_uid}:${_sandbox_gid}"
     if [ "${ROOT_PREFIX:-}" = "/newroot" ]; then

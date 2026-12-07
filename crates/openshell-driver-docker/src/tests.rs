@@ -3861,10 +3861,14 @@ fn build_container_create_body_limits_writable_runtime_storage_to_supervisor_ca(
     let host_config = create_body.host_config.expect("host_config is populated");
     let tmpfs = host_config.tmpfs.expect("sandbox tmpfs is populated");
 
-    assert_eq!(tmpfs.len(), 1);
+    assert_eq!(tmpfs.len(), 2);
     assert_eq!(
         tmpfs.get(openshell_sandbox_backend::SUPERVISOR_CA_RUNTIME_DIR),
         Some(&"rw,noexec,nosuid,nodev,size=1m,uid=1000,gid=1000,mode=0755".to_string())
+    );
+    assert_eq!(
+        tmpfs.get(PROVIDER_FILES_RUNTIME_DIR),
+        Some(&"rw,noexec,nosuid,nodev,size=1m,uid=1000,gid=1000,mode=0700".to_string())
     );
     assert!(!tmpfs.contains_key("/run"));
 }

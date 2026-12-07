@@ -54,9 +54,11 @@ const CONTAINER_PREFIX: &str = "openshell-";
 
 /// Volume name prefix.
 const VOLUME_PREFIX: &str = "openshell-sandbox-";
+const PROVIDER_FILES_RUNTIME_DIR: &str = "/run/openshell/providers";
 const PODMAN_WORKLOAD_CONTROL_PATHS: &[&str] = &[
     "/.openshell",
     openshell_sandbox_backend::SUPERVISOR_CA_RUNTIME_ROOT,
+    PROVIDER_FILES_RUNTIME_DIR,
 ];
 
 /// Secret name prefix for per-sandbox gateway JWTs.
@@ -1690,6 +1692,19 @@ pub fn build_isolation_specs(
             "size=1m".into(),
         ],
     });
+    workload.mounts.push(Mount {
+        kind: "tmpfs".into(),
+        source: "tmpfs".into(),
+        destination: PROVIDER_FILES_RUNTIME_DIR.into(),
+        options: vec![
+            "rw".into(),
+            "noexec".into(),
+            "nosuid".into(),
+            "nodev".into(),
+            "mode=0777".into(),
+            "size=1m".into(),
+        ],
+    });
     workload.volumes.push(NamedVolume {
         name: channel.clone(),
         dest: crate::isolation::CHANNEL_ROOT.into(),
@@ -2246,6 +2261,17 @@ mod tests {
         assert_eq!(supervisor_ca_mount.source, "tmpfs");
         for option in ["rw", "noexec", "nosuid", "nodev", "mode=0777", "size=1m"] {
             assert!(supervisor_ca_mount.options.contains(&option.to_string()));
+        }
+        let provider_files_mount = specs
+            .workload
+            .mounts
+            .iter()
+            .find(|mount| mount.destination == PROVIDER_FILES_RUNTIME_DIR)
+            .expect("workload provider files mount");
+        assert_eq!(provider_files_mount.kind, "tmpfs");
+        assert_eq!(provider_files_mount.source, "tmpfs");
+        for option in ["rw", "noexec", "nosuid", "nodev", "mode=0777", "size=1m"] {
+            assert!(provider_files_mount.options.contains(&option.to_string()));
         }
         assert!(
             specs
