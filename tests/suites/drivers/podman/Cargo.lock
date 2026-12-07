@@ -4430,6 +4430,8 @@ dependencies = [
  "container-engine-support",
  "openshell-testkit",
  "podman-support",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

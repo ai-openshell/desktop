@@ -57,12 +57,14 @@ jobs:
           # installers). Docker runs on Ubuntu with the deb, Podman on Fedora with the rpm.
           # A drivers/<driver> row runs every package of its suite unless it names one. Only the
           # Podman userns package depends on the user-namespace mode the environment configures
-          # (OPENSHELL_TEST_PODMAN_USERNS), so the non-default modes run just that package.
+          # (OPENSHELL_TEST_PODMAN_USERNS), so the non-default modes run just that package. The
+          # Docker row's environment and every userns environment also configure the gateway with
+          # an additional CA, whose delivery the Docker suite and the userns package check.
           rows='[
             {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootless","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"drivers/docker","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"docker","environment":"ubuntu-docker-rootful-additional-ca","installer":"deb","family":"drivers/docker","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful-userns-default","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful-userns-auto","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful-userns-keep-id","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
