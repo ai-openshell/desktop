@@ -328,8 +328,8 @@ jobs:
   # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
   # takes the gateway and the CLI from the packaged deb in the integration inputs.
   conformance-vm:
-    name: VM conformance
-    needs: [pin, build-vm-driver-linux, prepare-inputs]
+    name: VM suites
+    needs: [pin, build-vm-driver-linux, prepare-inputs, build-suite-bundles]
     permissions:
       contents: read
       packages: read

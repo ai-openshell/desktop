@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "vm"
+description = "Drivers suite: VM filesystem, identity, and host supervisor behavior"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/ai-openshell/openshell"
+publish = false
+
+[[test]]
+name = "vm-driver"
+path = "tests/driver.rs"
+harness = false
+
+[[test]]
+name = "vm-corporate-proxy"
+path = "tests/corporate_proxy.rs"
+harness = false
+
+[dependencies]
+corporate-proxy-support = { git = "https://github.com/ai-openshell/openshell", rev = "bd934a63e9e6b323fc6b0368cd72e15a6290b024" }
+host-server-support = { git = "https://github.com/ai-openshell/openshell", rev = "bd934a63e9e6b323fc6b0368cd72e15a6290b024" }
+openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "bd934a63e9e6b323fc6b0368cd72e15a6290b024" }
+serde_json = "1"
+tempfile = "3"
+
+[workspace]
