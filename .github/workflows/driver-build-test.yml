@@ -257,7 +257,7 @@ jobs:
           if-no-files-found: error
 
   # The suites, by family, as in OpenShell's branch-e2e.yml. Adding a family is a row in
-  # e2e-suites.yml and a call here.
+  # tests/suites/ci-matrix.yaml and a call here.
   conformance-integration:
     name: Conformance
     needs: [pin, prepare-inputs]
