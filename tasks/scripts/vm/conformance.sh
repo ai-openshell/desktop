@@ -217,6 +217,7 @@ if [ "$VM_SUITE_VARIANT" = standard ]; then
 fi
 
 echo "==> Running the VM driver suite (${VM_SUITE_VARIANT})"
+mkdir -p "${work}/suite"
 cargo-nextest nextest run \
   --archive-file "$VM_SUITE_ARCHIVE" --workspace-remap "$suite_dir" \
   --extract-to "${work}/suite" --config-file "$nextest_config" \
