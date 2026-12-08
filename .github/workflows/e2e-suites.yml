@@ -65,19 +65,13 @@ jobs:
             selection+=(--family "${FAMILY}")
           fi
           nix build --no-link ./.openshell#openshell-test-matrix || nix build --no-link ./.openshell#openshell-test-matrix
-          rows=$(nix run ./.openshell#openshell-test-matrix -- matrix \
+          matrix=$(nix run ./.openshell#openshell-test-matrix -- matrix \
             --file tests/suites/ci-matrix.yaml "${selection[@]}")
-          # Environments are named <os>-<driver>-… . Keep Desktop's driver prefix
-          # in the job and results artifact names.
-          matrix=$(jq -c '.include |= map(
-            .driver = (.environment | split("-")[1])
-            | .artifact = "\(.driver)-\(.artifact)"
-          )' <<< "$rows")
           echo "$matrix"
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
 
   suites:
-    name: E2E suites (${{ matrix.driver }}, ${{ matrix.suite }}, ${{ matrix.environment }}, ${{ matrix.installer }})
+    name: E2E suites (${{ matrix.suite }}, ${{ matrix.environment }}, ${{ matrix.installer }})
     needs: select
     strategy:
       fail-fast: false
@@ -193,7 +187,6 @@ jobs:
             --environment "${ENVIRONMENT}" \
             --installer "${INSTALLER}" \
             "${selection[@]}" \
-            --gateway openshell \
             --results artifacts/test-results
 
       - name: Upload results
