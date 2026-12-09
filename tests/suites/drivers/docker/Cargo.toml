@@ -1,24 +1,8 @@
-# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Each driver suite is its own workspace, with its own lockfile.
-[package]
-name = "docker"
-description = "Drivers suite: Docker driver behavior, such as container lifecycle"
-version = "0.0.0"
-edition = "2024"
-rust-version = "1.95"
-license = "Apache-2.0"
-repository = "https://github.com/ai-openshell/openshell"
-publish = false
-
-[[test]]
-name = "docker-lifecycle"
-path = "tests/lifecycle.rs"
-harness = false
-
-[dependencies]
-container-engine-support = { git = "https://github.com/ai-openshell/openshell", rev = "bd934a63e9e6b323fc6b0368cd72e15a6290b024" }
-openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "bd934a63e9e6b323fc6b0368cd72e15a6290b024" }
-
+# Each driver suite is its own workspace, with its own lockfile. The Docker suite has one
+# package per area, so an E2E row can run one of them (openshell-test-runner --package).
 [workspace]
+resolver = "2"
+members = ["image-update", "lifecycle"]

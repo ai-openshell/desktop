@@ -757,14 +757,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "docker"
-version = "0.0.0"
-dependencies = [
- "container-engine-support",
- "openshell-testkit",
-]
-
-[[package]]
 name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1565,6 +1557,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "image-update"
+version = "0.0.0"
+dependencies = [
+ "container-engine-support",
+ "openshell-testkit",
+ "serde_json",
+ "tokio",
+ "tonic",
+ "uuid",
+]
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1972,6 +1976,14 @@ dependencies = [
  "anstyle",
  "clap",
  "escape8259",
+]
+
+[[package]]
+name = "lifecycle"
+version = "0.0.0"
+dependencies = [
+ "container-engine-support",
+ "openshell-testkit",
 ]
 
 [[package]]

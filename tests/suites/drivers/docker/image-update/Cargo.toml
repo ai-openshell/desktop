@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "image-update"
+description = "Docker drivers suite: image updates"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+repository = "https://github.com/ai-openshell/openshell"
+publish = false
+
+[[test]]
+name = "docker-image-update"
+path = "tests/image_update.rs"
+harness = false
+
+[dependencies]
+container-engine-support = { git = "https://github.com/ai-openshell/openshell", rev = "bd934a63e9e6b323fc6b0368cd72e15a6290b024" }
+openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "bd934a63e9e6b323fc6b0368cd72e15a6290b024" }
+serde_json = "1"
+tokio = { version = "1.43", features = ["time"] }
+tonic = "0.14"
+uuid = { version = "1.10", features = ["v4"] }
