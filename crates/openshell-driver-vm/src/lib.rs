@@ -35,6 +35,8 @@ mod rootfs;
 mod runtime;
 #[cfg(feature = "compute-driver")]
 pub mod settings;
+#[cfg(feature = "compute-driver")]
+mod unix_socket_path;
 
 #[cfg(feature = "compute-driver")]
 pub use driver::{VmDriver, VmDriverConfig};

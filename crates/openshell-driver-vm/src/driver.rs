@@ -6857,7 +6857,7 @@ fn create_sandbox_socket_dir(
 ) -> Result<PathBuf, std::io::Error> {
     let leaf = sandbox_socket_leaf(sandbox_id)?;
     let dir = socket_root.join(&leaf);
-    openshell_core::unix_socket_path::check(&dir.join(VM_CONTROL_SOCKET))?;
+    crate::unix_socket_path::check(&dir.join(VM_CONTROL_SOCKET))?;
     match rustix::fs::mkdirat(
         root_fd,
         leaf.as_str(),

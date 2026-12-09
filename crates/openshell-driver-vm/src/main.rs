@@ -18,6 +18,7 @@ use tracing::info;
 
 mod listener;
 mod serve;
+mod unix_socket_path;
 use listener::{
     AuthenticatedUnixIncoming, prepare_compute_driver_socket, restrict_socket_permissions,
     shutdown_signal,
@@ -452,7 +453,7 @@ fn compute_driver_listen_mode(args: &Args) -> std::result::Result<ComputeDriverL
                     .to_string(),
             );
         }
-        openshell_core::unix_socket_path::check(&socket_path).map_err(|err| err.to_string())?;
+        unix_socket_path::check(&socket_path).map_err(|err| err.to_string())?;
         return Ok(ComputeDriverListenMode::Unix {
             socket_path,
             expected_peer_pid: args.expected_peer_pid,
@@ -842,7 +843,7 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let parent = dir.path().join("missing");
-        let socket_path = parent.join("a".repeat(openshell_core::unix_socket_path::MAX_LEN));
+        let socket_path = parent.join("a".repeat(crate::unix_socket_path::MAX_LEN));
         let socket_path = socket_path.to_str().unwrap();
         let args = Args::parse_from([
             "openshell-driver-vm",
