@@ -5,10 +5,10 @@ use std::io;
 use std::path::Path;
 
 /// Longest Unix socket pathname, excluding the terminating NUL.
-pub(crate) const MAX_LEN: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+pub const MAX_LEN: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
 
 /// Validate the pathname before callers create directories or remove sockets.
-pub(crate) fn check(path: &Path) -> io::Result<()> {
+pub fn check(path: &Path) -> io::Result<()> {
     let len = path.as_os_str().len();
     if len <= MAX_LEN {
         return Ok(());
