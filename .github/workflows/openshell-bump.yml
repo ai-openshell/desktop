@@ -1,0 +1,117 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Opens the pull request that moves the OpenShell pin to one ai-openshell/openshell commit
+# (hack/automation/open-openshell-bump-pr.sh). Run by hand; the pull request then runs the normal
+# checks, and a code owner reviews and merges it. Running it again for the same commit is safe: it
+# opens no second pull request. See CONTRIBUTING.md (OpenShell versions) for the setup.
+
+name: OpenShell Pin Bump
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full 40-character ai-openshell/openshell commit on main to pin; it needs a published test-inputs bundle
+        required: true
+        type: string
+      dry-run:
+        description: Make the commit and print the pull request, but push nothing and open nothing
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openshell-bump-${{ inputs.sha }}
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    name: Open the pin bump pull request
+    # The App's secrets are in the openshell-bump environment, which only main can deploy to, so
+    # a pushed branch can't change this workflow and mint a token.
+    if: ${{ github.ref == 'refs/heads/main' }}
+    environment: openshell-bump
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      # Checkout and the reads of ai-openshell/openshell; the App token does the writes.
+      contents: read
+      # GITHUB_TOKEN reads OpenShell's test-inputs package when OPENSHELL_ARTIFACTS_TOKEN is unset.
+      packages: read
+    steps:
+      - name: Check the input
+        env:
+          SHA: ${{ inputs.sha }}
+        run: |
+          if ! [[ $SHA =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sha must be a full 40-character lowercase commit SHA, got '$SHA'"
+            exit 2
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Before any App token exists: a missing bundle (exit 3) or a token that can't read it
+      # (exit 4) stops here.
+      - name: Check the test-inputs bundle
+        env:
+          SHA: ${{ inputs.sha }}
+          GHCR_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
+        run: |
+          status=0
+          hack/openshell-test-inputs.sh "$SHA" || status=$?
+          case $status in
+          0) ;;
+          3) echo "::error::ghcr.io/ai-openshell/openshell/test-inputs:$SHA does not exist; pick a commit with a Release Dev run on main" ;;
+          4) echo "::error::Could not authenticate to GHCR: OPENSHELL_ARTIFACTS_TOKEN needs read:packages, or the package must grant this repository access" ;;
+          *) echo "::error::Looking for the test-inputs bundle failed (exit $status)" ;;
+          esac
+          exit "$status"
+
+      # rust-toolchain.toml pins the toolchain; rustup installs it on first use. Only cargo update
+      # and cargo metadata run; nothing is built.
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # Contents and pull requests only: the App pushes the branch and opens the pull request. A
+      # push from the App, unlike one with GITHUB_TOKEN, runs the pull request's checks.
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.OPENSHELL_BUMP_CLIENT_ID }}
+          private-key: ${{ secrets.OPENSHELL_BUMP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Set the bot identity
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          id=$(gh api "users/${APP_SLUG}[bot]" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${id}+${APP_SLUG}[bot]@users.noreply.github.com"
+
+      # gh is Git's credential helper for this step only, so the App token is never written to
+      # .git/config. GITHUB_TOKEN reads ai-openshell/openshell.
+      - name: Open the pull request
+        env:
+          SHA: ${{ inputs.sha }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          GHCR_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
+          OPENSHELL_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config --global credential.https://github.com.helper ''
+          git config --global --add credential.https://github.com.helper '!gh auth git-credential'
+          args=("$SHA")
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          hack/automation/open-openshell-bump-pr.sh "${args[@]}"

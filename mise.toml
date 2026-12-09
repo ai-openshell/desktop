@@ -39,10 +39,19 @@ run = [
 description = "Print the OpenShell commit the drivers are pinned to, failing if the Cargo.toml and Cargo.lock pins disagree"
 run = "hack/openshell-rev.sh"
 
+[tasks."openshell:bump"]
+description = "Move the OpenShell pin to a commit in this checkout: mise run openshell:bump -- <sha> (hack/openshell-bump.sh)"
+run = "hack/openshell-bump.sh"
+
+[tasks."openshell:bump-pr"]
+description = "Open the pull request that moves the OpenShell pin: mise run openshell:bump-pr -- <sha> --dry-run (hack/automation/open-openshell-bump-pr.sh)"
+run = "hack/automation/open-openshell-bump-pr.sh"
+
 [tasks."workflows:check"]
-description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck)"
+description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck), and run the offline tests of the pin bump scripts"
 run = [
   "actionlint",
   "zizmor --offline --min-severity medium .github",
-  "shellcheck -x -S warning hack/*.sh hack/migration/*.sh",
+  "shellcheck -x -S warning hack/*.sh hack/migration/*.sh hack/automation/*.sh",
+  "hack/automation/openshell-bump-test.sh",
 ]
