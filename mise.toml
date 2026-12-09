@@ -39,6 +39,10 @@ run = [
 description = "Print the OpenShell commit the drivers are pinned to, failing if the Cargo.toml and Cargo.lock pins disagree"
 run = "hack/openshell-rev.sh"
 
+[tasks."verify:library-crypto"]
+description = "Verify the drivers keep their AWS-LC crypto backend in every build mode"
+run = "bash tasks/scripts/verify-library-crypto.sh"
+
 [tasks."workflows:check"]
 description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck)"
 run = [
