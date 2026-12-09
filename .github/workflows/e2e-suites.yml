@@ -58,11 +58,14 @@ jobs:
           # A drivers/<driver> row runs every package of its suite unless it names one. Only the
           # Podman userns package depends on the user-namespace mode the environment configures
           # (OPENSHELL_TEST_PODMAN_USERNS), so the non-default modes run just that package.
+          # The Docker image-update package needs an environment that enables image updates
+          # (persist_workspace), so it has its own environment and the lifecycle row is named.
           rows='[
             {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootless","installer":"rpm","family":"conformance","package":"conformance","gateway":"openshell","runner":"ubuntu-24.04"},
-            {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"drivers/docker","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"docker","environment":"ubuntu-docker-rootful","installer":"deb","family":"drivers/docker","package":"lifecycle","gateway":"openshell","runner":"ubuntu-24.04"},
+            {"driver":"docker","environment":"ubuntu-docker-rootful-image-update","installer":"deb","family":"drivers/docker","package":"image-update","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful-userns-default","installer":"rpm","family":"drivers/podman","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful-userns-auto","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
             {"driver":"podman","environment":"fedora-podman-rootful-userns-keep-id","installer":"rpm","family":"drivers/podman","package":"userns","gateway":"openshell","runner":"ubuntu-24.04"},
