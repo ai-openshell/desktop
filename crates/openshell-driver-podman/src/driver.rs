@@ -3110,6 +3110,7 @@ mod tests {
                     "sandbox-1",
                     "generation-1",
                     &encoded_launch_authentication(),
+                    None,
                 )
                 .await
         });
@@ -3155,6 +3156,7 @@ mod tests {
                     "sandbox-1",
                     "generation-1",
                     &encoded_launch_authentication(),
+                    None,
                 )
                 .await
                 .unwrap();
