@@ -21,6 +21,7 @@ set -euo pipefail
 
 : "${OPENSHELL_DEB:?}" "${OPENSHELL_VM_DRIVER_BIN:?}" "${OPENSHELL_VM_SUPERVISOR_BIN:?}"
 : "${OPENSHELL_CONFORMANCE_BIN:?}" "${OPENSHELL_DIR:?}" "${RESULTS_DIR:?}"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
 GATEWAY_NAME=openshell
 GATEWAY_PORT=17670
@@ -115,7 +116,9 @@ export OPENSHELL_TEST_PYTHON_IMAGE="$PYTHON_IMAGE"
 export NEXTEST_TEST_THREADS=1
 # Cold sandbox VMs take about 15 s after image preparation; allow for slower runners.
 export OPENSHELL_PROVISION_TIMEOUT=180
-OPENSHELL_TEST_UNSUPPORTED="$("${OPENSHELL_DIR}/tasks/scripts/suite-unsupported.sh" vm)"
+# The known failures are this repository's (tests/unsupported.yaml), not OpenShell's.
+OPENSHELL_TEST_UNSUPPORTED="$(OPENSHELL_UNSUPPORTED_FILE="${repo_root}/tests/unsupported.yaml" \
+  "${OPENSHELL_DIR}/tasks/scripts/suite-unsupported.sh" vm)"
 export OPENSHELL_TEST_UNSUPPORTED
 
 "$OPENSHELL_CONFORMANCE_BIN" ready
