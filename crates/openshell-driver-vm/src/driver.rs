@@ -30,7 +30,7 @@ use crate::runtime::VmBackend;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use bollard::Docker;
 use bollard::errors::Error as BollardError;
-use bollard::models::ContainerCreateBody;
+use bollard::models::{ContainerCreateBody, ImageInspect};
 use bollard::query_parameters::{CreateContainerOptionsBuilder, RemoveContainerOptionsBuilder};
 use flate2::read::MultiGzDecoder;
 use futures::{Stream, StreamExt, TryStreamExt};
@@ -3951,8 +3951,14 @@ impl VmDriver {
         image_ref: &str,
     ) -> Result<Option<(Docker, String)>, Status> {
         let required_local_image = is_openshell_local_build_image_ref(image_ref);
-        let engine = match connect_local_container_engine().await {
-            Some(engine) => engine,
+        let (engine, inspection) = match inspect_image_on_local_engine(
+            image_ref,
+            openshell_container_runtime::docker_socket::detect_socket,
+            openshell_container_runtime::podman_socket::detect_socket,
+        )
+        .await
+        {
+            Some(local_image) => local_image,
             None if required_local_image => {
                 return Err(Status::failed_precondition(format!(
                     "no container engine (Docker/Podman) available for locally built sandbox image '{image_ref}'"
@@ -3967,7 +3973,7 @@ impl VmDriver {
             }
         };
 
-        match engine.inspect_image(image_ref).await {
+        match inspection {
             Ok(inspect) => {
                 if let Some(message) = local_image_platform_mismatch(
                     image_ref,
@@ -5853,29 +5859,34 @@ fn parse_registry_reference(image_ref: &str) -> Result<Reference, Status> {
     })
 }
 
-/// Try the default Unix socket, then Docker's discovered socket, then Podman.
-async fn connect_local_container_engine() -> Option<Docker> {
-    connect_container_engine(
-        openshell_container_runtime::docker_socket::detect_socket,
-        openshell_container_runtime::podman_socket::detect_socket,
-    )
-    .await
-}
-
-async fn connect_container_engine(
+async fn inspect_image_on_local_engine(
+    image_ref: &str,
     docker_socket: impl FnOnce() -> Option<PathBuf> + Send + 'static,
     podman_socket: impl FnOnce() -> Option<PathBuf> + Send + 'static,
-) -> Option<Docker> {
+) -> Option<(Docker, Result<ImageInspect, BollardError>)> {
     if let Ok(docker) = Docker::connect_with_local_defaults()
         && docker.ping().await.is_ok()
     {
-        return Some(docker);
+        let inspection = docker.inspect_image(image_ref).await;
+        return Some((docker, inspection));
     }
 
-    if let Some(docker) = connect_engine_socket("Docker", docker_socket).await {
-        return Some(docker);
+    let docker_miss = if let Some(docker) = connect_engine_socket("Docker", docker_socket).await {
+        let inspection = docker.inspect_image(image_ref).await;
+        // A responsive discovered Docker socket can still lack an image already stored in Podman.
+        if !inspection.as_ref().is_err_and(is_docker_not_found_error) {
+            return Some((docker, inspection));
+        }
+        Some((docker, inspection))
+    } else {
+        None
+    };
+
+    if let Some(podman) = connect_engine_socket("Podman", podman_socket).await {
+        let inspection = podman.inspect_image(image_ref).await;
+        return Some((podman, inspection));
     }
-    connect_engine_socket("Podman", podman_socket).await
+    docker_miss
 }
 
 async fn connect_engine_socket(
@@ -8374,19 +8385,22 @@ mod tests {
         b"HTTP/1.1 200 OK\r\nLibpod-Api-Version: 5.0\r\nContent-Length: 6\r\nConnection: close\r\n\r\npodman";
     const FAILED_PING: &[u8] =
         b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    const IMAGE_NOT_FOUND: &[u8] =
+        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
-    fn serve_engine_pings(socket: &Path, responses: &'static [&'static [u8]]) -> Arc<AtomicUsize> {
+    fn serve_engine_requests(socket: &Path, responses: &[&[u8]]) -> Arc<AtomicUsize> {
         use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
         let listener = tokio::net::UnixListener::bind(socket).unwrap();
         let requests = Arc::new(AtomicUsize::new(0));
         let served = Arc::clone(&requests);
+        let responses: Vec<_> = responses.iter().map(|response| response.to_vec()).collect();
         tokio::spawn(async move {
             while let Ok((mut stream, _)) = listener.accept().await {
                 let mut buffer = [0_u8; 1024];
                 if stream.read(&mut buffer).await.unwrap() > 0 {
                     let index = served.fetch_add(1, Ordering::Relaxed);
-                    let response = responses[index.min(responses.len() - 1)];
+                    let response = &responses[index.min(responses.len() - 1)];
                     stream.write_all(response).await.unwrap();
                 }
             }
@@ -8412,32 +8426,71 @@ mod tests {
     }
 
     #[test]
-    fn container_engine_discovers_docker_before_podman() {
+    fn local_engine_discovers_docker_before_podman() {
         // Keep the socket paths under /tmp because macOS's TMPDIR can be too long for a Unix socket.
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let docker = dir.path().join("docker.sock");
         let podman = dir.path().join("podman.sock");
         with_engine_sockets(&docker, &podman, async {
             // Fail the default connection once so the VM must run real socket discovery.
-            let docker_pings = serve_engine_pings(&docker, &[FAILED_PING, DOCKER_PING]);
-            let podman_pings = serve_engine_pings(&podman, &[PODMAN_PING]);
-            let engine = connect_local_container_engine().await.unwrap();
+            let docker_requests = serve_engine_requests(&docker, &[FAILED_PING, DOCKER_PING]);
+            let podman_requests = serve_engine_requests(&podman, &[PODMAN_PING]);
+            let (engine, _) = inspect_image_on_local_engine(
+                "local:tag",
+                openshell_container_runtime::docker_socket::detect_socket,
+                openshell_container_runtime::podman_socket::detect_socket,
+            )
+            .await
+            .unwrap();
             assert_eq!(engine.ping().await.unwrap(), "docker");
-            assert!(docker_pings.load(Ordering::Relaxed) >= 3);
-            assert_eq!(podman_pings.load(Ordering::Relaxed), 0);
+            assert!(docker_requests.load(Ordering::Relaxed) >= 4);
+            assert_eq!(podman_requests.load(Ordering::Relaxed), 0);
         });
     }
 
     #[test]
-    fn container_engine_handles_socket_discovery_failures() {
+    fn local_engine_finds_podman_image_after_discovered_docker_miss() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let docker = dir.path().join("desktop.sock");
+        let podman = dir.path().join("podman.sock");
+        with_engine_sockets(&dir.path().join("absent.sock"), &podman, async {
+            let image = format!(
+                r#"{{"Id":"sha256:podman-image","Os":"linux","Architecture":"{}"}}"#,
+                linux_oci_arch()
+            );
+            let inspect = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{image}",
+                image.len()
+            );
+            serve_engine_requests(&docker, &[DOCKER_PING, IMAGE_NOT_FOUND]);
+            serve_engine_requests(&podman, &[PODMAN_PING, inspect.as_bytes(), PODMAN_PING]);
+
+            let podman = podman.clone();
+            let (engine, inspection) = inspect_image_on_local_engine(
+                "local:tag",
+                move || Some(docker),
+                move || Some(podman),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                inspection.unwrap().id.as_deref(),
+                Some("sha256:podman-image")
+            );
+            assert_eq!(engine.ping().await.unwrap(), "podman");
+        });
+    }
+
+    #[test]
+    fn local_engine_handles_socket_discovery_failures() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let podman = dir.path().join("podman.sock");
         with_engine_sockets(&dir.path().join("absent.sock"), &podman, async {
             let stale = dir.path().join("stale.sock");
             drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
             let docker = dir.path().join("desktop.sock");
-            serve_engine_pings(&docker, &[DOCKER_PING]);
-            serve_engine_pings(&podman, &[PODMAN_PING]);
+            serve_engine_requests(&docker, &[DOCKER_PING]);
+            serve_engine_requests(&podman, &[PODMAN_PING]);
 
             for (docker, expected) in [
                 (Some(docker), "docker"),
@@ -8445,13 +8498,17 @@ mod tests {
                 (Some(stale.clone()), "podman"),
             ] {
                 let podman = podman.clone();
-                let engine = connect_container_engine(move || docker, move || Some(podman))
-                    .await
-                    .unwrap();
+                let (engine, _) = inspect_image_on_local_engine(
+                    "local:tag",
+                    move || docker,
+                    move || Some(podman),
+                )
+                .await
+                .unwrap();
                 assert_eq!(engine.ping().await.unwrap(), expected);
             }
             assert!(
-                connect_container_engine(move || Some(stale), || None)
+                inspect_image_on_local_engine("local:tag", move || Some(stale), || None)
                     .await
                     .is_none()
             );
@@ -8464,10 +8521,13 @@ mod tests {
                 .finish();
             let _tracing = tracing::subscriber::set_default(subscriber);
             let podman = podman.clone();
-            let engine =
-                connect_container_engine(|| panic!("test probe panic"), move || Some(podman))
-                    .await
-                    .unwrap();
+            let (engine, _) = inspect_image_on_local_engine(
+                "local:tag",
+                || panic!("test probe panic"),
+                move || Some(podman),
+            )
+            .await
+            .unwrap();
             assert_eq!(engine.ping().await.unwrap(), "podman");
             let warnings = fs::read_to_string(log).unwrap();
             assert!(
