@@ -855,7 +855,7 @@ mod tests {
         assert!(err.contains(socket_path), "{err}");
         let err = crate::listener::prepare_compute_driver_socket(std::path::Path::new(socket_path))
             .unwrap_err();
-        assert!(err.contains("-byte limit"), "{err}");
+        assert!(err.contains("-byte limit"));
         assert!(!parent.exists());
     }
 
