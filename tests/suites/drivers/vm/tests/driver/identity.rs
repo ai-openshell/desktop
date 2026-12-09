@@ -52,7 +52,14 @@ async fn create(cx: &Context, suffix: &str, user: &str, group: &str) -> testkit:
     Ok(sandbox)
 }
 
-async fn observed_identity(sandbox: &Sandbox) -> testkit::Result<(u32, u32)> {
+fn expected_identity() -> testkit::Result<String> {
+    testkit::required_env(
+        "OPENSHELL_TEST_VM_SANDBOX_IDENTITY",
+        "the VM driver's configured workload UID:GID",
+    )
+}
+
+async fn expect_identity(sandbox: &Sandbox, expected: &str) -> testkit::Result {
     let output = sandbox
         .exec([
             "sh",
@@ -71,12 +78,12 @@ printf '%s\n' "$actual"
         .await?
         .success()?;
     let pair = output.stdout.trim();
-    let (uid, gid) = pair
-        .split_once(':')
-        .and_then(|(uid, gid)| Some((uid.parse().ok()?, gid.parse().ok()?)))
-        .ok_or_else(|| Error::msg(format!("expected numeric UID:GID, got {pair:?}")))?;
+    ensure!(
+        pair == expected,
+        "the workload ran as {pair}, expected {expected}"
+    );
     let status = sandbox.get_json().await?;
-    let message = format!("Resolved workload UID:GID is {pair}");
+    let message = format!("Resolved workload UID:GID is {expected}");
     ensure!(
         status["conditions"].as_array().is_some_and(|conditions| {
             conditions.iter().any(|condition| {
@@ -85,7 +92,7 @@ printf '%s\n' "$actual"
         }),
         "sandbox status did not report the observed identity {pair}: {status}"
     );
-    Ok((uid, gid))
+    Ok(())
 }
 
 /// The canonical process, exec, and gateway status agree on the workload
@@ -93,8 +100,9 @@ printf '%s\n' "$actual"
 #[testkit::test]
 async fn workload_identity_is_reported_and_survives_restart(cx: &mut Context) -> testkit::Result {
     cx.expect_compute_driver("vm").await?;
+    let expected = expected_identity()?;
     let sandbox = create(cx, "id", "", "").await?;
-    let before = observed_identity(&sandbox).await?;
+    expect_identity(&sandbox, &expected).await?;
     // A second file that the main command never creates distinguishes overlay
     // persistence from recreating the canonical fixture after a restart.
     sandbox
@@ -107,16 +115,12 @@ async fn workload_identity_is_reported_and_survives_restart(cx: &mut Context) ->
         .await?;
     sandbox.start().await?;
     sandbox.wait_ready().await?;
-    let after = observed_identity(&sandbox).await?;
-    ensure!(
-        before == after,
-        "identity changed from {before:?} to {after:?}"
-    );
+    expect_identity(&sandbox, &expected).await?;
     sandbox
         .exec(["stat", "-c", "%u:%g", "/sandbox/before-restart"])
         .await?
         .success()?
-        .expect_stdout(&format!("{}:{}\n", before.0, before.1))?;
+        .expect_stdout(&format!("{expected}\n"))?;
     Ok(())
 }
 
@@ -124,21 +128,17 @@ async fn workload_identity_is_reported_and_survives_restart(cx: &mut Context) ->
 #[testkit::test]
 async fn matching_workload_identity_selectors_are_accepted(cx: &mut Context) -> testkit::Result {
     cx.expect_compute_driver("vm").await?;
-    let baseline = create(cx, "base", "", "").await?;
-    let expected = observed_identity(&baseline).await?;
-    baseline.delete().await?;
-    let (uid, gid) = (expected.0.to_string(), expected.1.to_string());
+    let expected = expected_identity()?;
+    let (uid, gid) = expected
+        .split_once(':')
+        .ok_or_else(|| Error::msg(format!("expected VM sandbox UID:GID, got {expected:?}")))?;
     for (suffix, user, group) in [
-        ("uid", uid.as_str(), ""),
-        ("gid", "", gid.as_str()),
+        ("uid", uid, ""),
+        ("gid", "", gid),
         ("named", "sandbox", "sandbox"),
     ] {
         let sandbox = create(cx, suffix, user, group).await?;
-        let actual = observed_identity(&sandbox).await?;
-        ensure!(
-            actual == expected,
-            "selectors {user:?}:{group:?} resolved to {actual:?}, expected {expected:?}"
-        );
+        expect_identity(&sandbox, &expected).await?;
         sandbox.delete().await?;
     }
     Ok(())
@@ -148,11 +148,12 @@ async fn matching_workload_identity_selectors_are_accepted(cx: &mut Context) -> 
 #[testkit::test]
 async fn conflicting_workload_identity_selectors_are_rejected(cx: &mut Context) -> testkit::Result {
     cx.expect_compute_driver("vm").await?;
-    let baseline = create(cx, "base", "", "").await?;
-    let (uid, gid) = observed_identity(&baseline).await?;
-    baseline.delete().await?;
-    let wrong_uid = if uid == 10000 { "10001" } else { "10000" };
-    let wrong_gid = if gid == 10000 { "10001" } else { "10000" };
+    let expected = expected_identity()?;
+    let (uid, gid) = expected
+        .split_once(':')
+        .ok_or_else(|| Error::msg(format!("expected VM sandbox UID:GID, got {expected:?}")))?;
+    let wrong_uid = if uid == "10000" { "10001" } else { "10000" };
+    let wrong_gid = if gid == "10000" { "10001" } else { "10000" };
     for (suffix, user, group, field) in [
         ("uid", wrong_uid, "", "run_as_user"),
         ("gid", "", wrong_gid, "run_as_group"),
@@ -165,8 +166,8 @@ async fn conflicting_workload_identity_selectors_are_rejected(cx: &mut Context) 
             .failure()?
             .report_text();
         ensure!(
-            output.contains(field) && output.contains(&format!("{uid}:{gid}")),
-            "rejection must name {field} and the resolved identity {uid}:{gid}:\n{output}"
+            output.contains(field) && output.contains(&expected),
+            "rejection must name {field} and the resolved identity {expected}:\n{output}"
         );
     }
     Ok(())

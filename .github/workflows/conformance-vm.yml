@@ -15,7 +15,7 @@ on:
   workflow_call:
     inputs:
       openshell-rev:
-        description: ai-openshell/openshell commit that provides the unsupported-test list and the nextest profile; it must be the commit the inputs were built at
+        description: ai-openshell/openshell commit that provides the unsupported-test list, nextest profile and corporate-proxy fixture; it must be the commit the inputs were built at
         required: true
         type: string
       openshell-test-inputs:

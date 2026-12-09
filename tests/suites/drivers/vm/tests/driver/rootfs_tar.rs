@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+//! Rootfs import needs Docker on the test host to export the base image.
+
 use std::fs::{self, File};
 use std::process::Command;
 

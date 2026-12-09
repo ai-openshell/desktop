@@ -325,8 +325,8 @@ jobs:
       family: drivers
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
-  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
-  # takes the gateway and the CLI from the packaged deb in the integration inputs.
+  # Run OpenShell conformance and desktop's VM tests on the KVM runner, using
+  # the gateway and CLI from the packaged deb in the integration inputs.
   conformance-vm:
     name: VM suites
     needs: [pin, build-vm-driver-linux, prepare-inputs, build-suite-bundles]

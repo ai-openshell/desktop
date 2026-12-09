@@ -3,7 +3,7 @@
 
 [package]
 name = "vm"
-description = "Drivers suite: VM filesystem, identity, and host supervisor behavior"
+description = "Drivers suite: VM driver behavior"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"
