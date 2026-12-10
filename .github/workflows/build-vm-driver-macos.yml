@@ -3,7 +3,8 @@
 # Builds the macOS VM driver as OpenShell's build-vm-driver-macos.yml does: the VM runtime from the
 # flake (the hash-pinned vm-runtime release), the guest init built by build-vm-init.yml in
 # the same run (a Linux musl guest, cross-built), and openshell-sandbox and openshell-supervisor from the OpenShell Branch E2E run
-# given by openshell-run-id: nothing from OpenShell is built here.
+# given by openshell-run-id: nothing from OpenShell is built here. The run must be a successful
+# Branch E2E or Release Dev run of openshell-rev, checked before anything is downloaded.
 
 name: Build macOS VM Driver
 
@@ -12,6 +13,10 @@ on:
     inputs:
       openshell-run-id:
         description: ai-openshell/openshell Branch E2E run whose openshell-sandbox and the macOS openshell-supervisor artifacts to use
+        required: true
+        type: string
+      openshell-rev:
+        description: ai-openshell/openshell commit the run must have been built at
         required: true
         type: string
       cargo-version:
@@ -55,28 +60,35 @@ jobs:
           prepare-shell: "true"
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-      - name: Download openshell-sandbox
+      - name: Check the OpenShell run
         env:
           GH_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
           OPENSHELL_RUN_ID: ${{ inputs.openshell-run-id }}
-          ARCH: ${{ matrix.arch }}
+          OPENSHELL_REV: ${{ inputs.openshell-rev }}
         run: |
-          if [ -z "${OPENSHELL_RUN_ID}" ]; then
-            echo "::error::No OpenShell Branch E2E run id was given"
+          if [ -z "${OPENSHELL_RUN_ID}" ] || [ -z "${OPENSHELL_REV}" ]; then
+            echo "::error::An OpenShell run id and revision are required"
             exit 1
           fi
-          gh run download "${OPENSHELL_RUN_ID}" -R ai-openshell/openshell -n "openshell-sandbox-${ARCH}-unknown-linux-musl" -D sandbox
+          run=$(gh api "repos/ai-openshell/openshell/actions/runs/${OPENSHELL_RUN_ID}")
+          jq -e --arg rev "$OPENSHELL_REV" '
+            .repository.full_name == "ai-openshell/openshell"
+            and .conclusion == "success"
+            and .head_sha == $rev
+            and (.path | test("^\\.github/workflows/(branch-e2e|release-dev)\\.yml(@|$)"))
+          ' <<<"$run" >/dev/null || {
+            echo "::error::Run ${OPENSHELL_RUN_ID} is not a successful Branch E2E or Release Dev run of ai-openshell/openshell at ${OPENSHELL_REV}" >&2
+            jq -c '{repo: .repository.full_name, conclusion, head_sha, path}' <<<"$run" >&2
+            exit 1
+          }
 
-      - name: Download openshell-supervisor
+      - name: Download openshell-sandbox and openshell-supervisor
         env:
           GH_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
           OPENSHELL_RUN_ID: ${{ inputs.openshell-run-id }}
           ARCH: ${{ matrix.arch }}
         run: |
-          if [ -z "${OPENSHELL_RUN_ID}" ]; then
-            echo "::error::No OpenShell Branch E2E run id was given"
-            exit 1
-          fi
+          gh run download "${OPENSHELL_RUN_ID}" -R ai-openshell/openshell -n "openshell-sandbox-${ARCH}-unknown-linux-musl" -D sandbox
           gh run download "${OPENSHELL_RUN_ID}" -R ai-openshell/openshell -n "openshell-supervisor-${ARCH}-apple-darwin" -D supervisor
 
       - name: Download VM guest init

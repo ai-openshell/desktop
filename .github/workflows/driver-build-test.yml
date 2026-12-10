@@ -18,7 +18,7 @@ on:
         required: false
         type: string
       openshell-run-id:
-        description: ai-openshell/openshell Branch E2E run of openshell-rev, for the macOS VM driver build (macOS inputs are not in the test-inputs bundle)
+        description: Successful ai-openshell/openshell Branch E2E or Release Dev run at the resolved commit, to also build the macOS VM driver (its inputs are not in the test-inputs bundle); validated first
         required: false
         type: string
       openshell-test-inputs:
@@ -125,17 +125,22 @@ jobs:
       OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
   # The macOS VM driver needs the macOS supervisor, which is not in the test-inputs bundle, so it
-  # takes openshell-sandbox and openshell-supervisor from an OpenShell Branch E2E run. Its artifacts
-  # expire (5 days): dispatch Branch E2E on OpenShell main and set its run id (the Release Dev run
-  # of a main commit also works) here, or pass openshell-run-id through workflow_dispatch.
+  # takes openshell-sandbox and openshell-supervisor from an OpenShell run whose artifacts expire
+  # (5 days). It therefore runs only when a maintainer dispatches this workflow with
+  # openshell-run-id, and the run is checked (successful Branch E2E or Release Dev run at the
+  # resolved commit) before anything is downloaded. Pull requests and main do not depend on it.
+  # Once the macOS supervisor is in the per-commit bundle (openshell#6166) this joins the Linux
+  # lane's inputs and runs on every change.
   build-vm-driver-macos:
     name: Build macOS VM driver
-    needs: build-vm-init
+    if: github.event_name == 'workflow_dispatch' && inputs.openshell-run-id != ''
+    needs: [pin, build-vm-init]
     permissions:
       contents: read
     uses: ./.github/workflows/build-vm-driver-macos.yml
     with:
-      openshell-run-id: ${{ inputs.openshell-run-id || '47812193781' }}
+      openshell-run-id: ${{ inputs.openshell-run-id }}
+      openshell-rev: ${{ needs.pin.outputs.rev }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
       OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
@@ -359,7 +364,10 @@ jobs:
       - name: Fail unless every job succeeded
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          MACOS_VM: ${{ needs.build-vm-driver-macos.result }}
         run: |
+          # The macOS VM build is skipped unless it was dispatched with a run id.
+          [ "$MACOS_VM" = skipped ] && RESULTS="${RESULTS//skipped/}"
           for r in $RESULTS; do
             [ "$r" = success ] || { echo "a required job finished with: $r" >&2; exit 1; }
           done
