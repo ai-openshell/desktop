@@ -10,13 +10,13 @@
 
 use std::path::PathBuf;
 
+use crate::settings::{VmSettings, settings_with_environment};
+use crate::{VmDriver, VmDriverConfig, procguard};
 use clap::Parser;
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_driver_sdk::launch::{ConfigureRequest, Deferred, Launch, LaunchInfo};
 use openshell_driver_sdk::{GatewayContext, StartResult};
-use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
-use openshell_driver_vm::{VmDriver, VmDriverConfig, procguard};
 use tokio::net::UnixListener;
 use tonic::Status;
 use tracing::info;
@@ -48,13 +48,12 @@ struct ServeArgs {
 /// Run `serve` or `preflight` when that is the first argument, and return the
 /// process exit code. Any other invocation returns `None` and takes the
 /// standalone path.
-pub async fn dispatch() -> Option<i32> {
-    let args: Vec<String> = std::env::args().collect();
+pub async fn dispatch(args: &[String]) -> Option<i32> {
     match args.get(1)?.as_str() {
         "serve" => {
             let parsed = ServeArgs::parse_from(
                 std::iter::once("openshell-driver-vm serve".to_string())
-                    .chain(args.into_iter().skip(2)),
+                    .chain(args.iter().skip(2).cloned()),
             );
             Some(serve(parsed).await)
         }
@@ -79,7 +78,7 @@ fn preflight() -> i32 {
 
 async fn serve(args: ServeArgs) -> i32 {
     let tracing = openshell_otel::install_deferred_driver_tracing(
-        openshell_driver_vm::otel_tracing::TRACING,
+        crate::otel_tracing::TRACING,
         &args.log_level,
         openshell_core::color::stdout_ansi(),
     );
@@ -258,8 +257,8 @@ fn driver_config(
 
 #[cfg(test)]
 mod tests {
+    use crate::settings::settings_from_table;
     use openshell_driver_sdk::launch::NetworkTrust;
-    use openshell_driver_vm::settings::settings_from_table;
 
     use super::*;
 

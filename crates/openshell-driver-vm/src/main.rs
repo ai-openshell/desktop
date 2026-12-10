@@ -6,19 +6,13 @@ use miette::{IntoDiagnostic, Result};
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
-#[cfg(target_os = "macos")]
-use openshell_driver_vm::{VM_RUNTIME_DIR_ENV, configured_runtime_dir};
-use openshell_driver_vm::{
-    VmBackend, VmDriver, VmDriverConfig, VmLaunchConfig, VmMount, VsockPortMap, procguard, run_vm,
-};
+use openshell_driver_vm::{VmDriver, VmDriverConfig, procguard};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tokio::net::UnixListener;
 use tracing::info;
 
-mod listener;
-mod serve;
-use listener::{
+use openshell_driver_vm::listener::{
     AuthenticatedUnixIncoming, prepare_compute_driver_socket, restrict_socket_permissions,
     shutdown_signal,
 };
@@ -35,44 +29,6 @@ struct Args {
         default_value = "{}"
     )]
     admission_config_json: openshell_core::resource_admission::DriverAdmissionConfig,
-    #[arg(long, hide = true, default_value_t = false)]
-    internal_run_vm: bool,
-
-    #[arg(long, hide = true)]
-    internal_prepare_image: Option<PathBuf>,
-
-    #[arg(long = "vm-root-disk", hide = true, alias = "vm-rootfs")]
-    vm_root_disk: Option<PathBuf>,
-
-    #[arg(long = "vm-overlay-disk", hide = true)]
-    vm_overlay_disk: Option<PathBuf>,
-
-    #[arg(long = "vm-image-disk", hide = true)]
-    vm_image_disk: Option<PathBuf>,
-
-    #[arg(long = "vm-kernel-image", hide = true)]
-    vm_kernel_image: Option<PathBuf>,
-
-    #[arg(long, hide = true)]
-    vm_exec: Option<String>,
-
-    #[arg(long, hide = true, default_value = "/")]
-    vm_workdir: String,
-
-    #[arg(long, hide = true)]
-    vm_env: Vec<String>,
-
-    #[arg(long, hide = true)]
-    vm_console_output: Option<PathBuf>,
-
-    #[arg(long, hide = true, default_value_t = 2)]
-    vm_vcpus: u8,
-
-    #[arg(long, hide = true, default_value_t = 2048)]
-    vm_mem_mib: u32,
-
-    #[arg(long, hide = true, default_value_t = 1)]
-    vm_krun_log_level: u32,
 
     #[arg(long, env = "OPENSHELL_COMPUTE_DRIVER_BIND")]
     bind_address: Option<SocketAddr>,
@@ -270,49 +226,26 @@ struct Args {
 
     #[arg(long, env = "OPENSHELL_VM_ROOTFS_TAR_MAX_BYTES")]
     rootfs_tar_max_bytes: Option<u64>,
-
-    #[arg(long, hide = true)]
-    vm_backend: Option<String>,
-
-    #[arg(long, hide = true)]
-    vm_gpu_bdf: Option<String>,
-
-    #[arg(long, hide = true)]
-    vm_vsock_cid: Option<u32>,
-
-    #[arg(long, hide = true)]
-    vm_vsock_control_port: Option<u32>,
-
-    #[arg(long, hide = true)]
-    vm_vsock_control_socket: Option<PathBuf>,
-
-    #[arg(long, hide = true)]
-    vm_vsock_runtime_initiated: bool,
-
-    #[arg(long, hide = true)]
-    vm_mount: Vec<String>,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    if let Some(code) = serve::dispatch().await {
+fn main() -> Result<()> {
+    let raw_args: Vec<String> = std::env::args().collect();
+    // Workers start before any runtime exists.
+    if let Some(code) = openshell_driver_vm::worker::dispatch(&raw_args) {
+        std::process::exit(code);
+    }
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .into_diagnostic()?
+        .block_on(run(raw_args))
+}
+
+async fn run(raw_args: Vec<String>) -> Result<()> {
+    if let Some(code) = openshell_driver_vm::serve::dispatch(&raw_args).await {
         std::process::exit(code);
     }
     let args = Args::parse();
-    if let Some(request) = args.internal_prepare_image {
-        openshell_driver_vm::driver::run_image_preparation_worker(&request)
-            .await
-            .map_err(|error| miette::miette!("{error}"))?;
-        return Ok(());
-    }
-    if args.internal_run_vm {
-        // The VM launcher arms procguard after resolving its runtime so its
-        // libkrun worker cannot outlive the launcher.
-        maybe_reexec_internal_vm_with_runtime_env()?;
-        let config = build_vm_launch_config(&args).map_err(|err| miette::miette!("{err}"))?;
-        run_vm(&config).map_err(|err| miette::miette!("{err}"))?;
-        return Ok(());
-    }
 
     let _tracing = openshell_otel::install_driver_tracing(
         openshell_driver_vm::otel_tracing::TRACING,
@@ -472,158 +405,9 @@ fn compute_driver_listen_mode(args: &Args) -> std::result::Result<ComputeDriverL
     Ok(ComputeDriverListenMode::Tcp(bind_address))
 }
 
-fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, String> {
-    let root_disk = args
-        .vm_root_disk
-        .clone()
-        .ok_or_else(|| "--vm-root-disk is required in internal VM mode".to_string())?;
-    let overlay_disk = args
-        .vm_overlay_disk
-        .clone()
-        .ok_or_else(|| "--vm-overlay-disk is required in internal VM mode".to_string())?;
-    let image_disk = args.vm_image_disk.clone();
-    let exec_path = args
-        .vm_exec
-        .clone()
-        .ok_or_else(|| "--vm-exec is required in internal VM mode".to_string())?;
-    let console_output = args
-        .vm_console_output
-        .clone()
-        .ok_or_else(|| "--vm-console-output is required in internal VM mode".to_string())?;
-
-    let backend = match args.vm_backend.as_deref() {
-        Some("qemu") => VmBackend::Qemu,
-        Some("libkrun") | None => VmBackend::Libkrun,
-        Some(other) => return Err(format!("unknown VM backend: {other}")),
-    };
-
-    let mounts = args
-        .vm_mount
-        .iter()
-        .map(|m| parse_vm_mount_arg(m))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(VmLaunchConfig {
-        root_disk,
-        overlay_disk,
-        image_disk,
-        kernel_image: args.vm_kernel_image.clone(),
-        vcpus: args.vm_vcpus,
-        mem_mib: args.vm_mem_mib,
-        exec_path,
-        args: Vec::new(),
-        env: args.vm_env.clone(),
-        workdir: args.vm_workdir.clone(),
-        log_level: args.vm_krun_log_level,
-        console_output,
-        backend,
-        gpu_bdf: args.vm_gpu_bdf.clone(),
-        vsock_cid: args.vm_vsock_cid,
-        vsock_port_map: match (
-            args.vm_vsock_control_port,
-            args.vm_vsock_control_socket.clone(),
-        ) {
-            (Some(guest_port), Some(host_socket)) => Some(VsockPortMap {
-                guest_port,
-                host_socket,
-                host_initiated: !args.vm_vsock_runtime_initiated,
-            }),
-            (None, None) => None,
-            _ => {
-                return Err(
-                    "--vm-vsock-control-port and --vm-vsock-control-socket must be set together"
-                        .to_string(),
-                );
-            }
-        },
-        mounts,
-    })
-}
-
-fn parse_vm_mount_arg(arg: &str) -> std::result::Result<VmMount, String> {
-    // Split from the right: the driver generates the tag and mode, so a tab
-    // in the source can never shift them.
-    let mut parts = arg.rsplitn(3, '\t');
-    let mode = parts
-        .next()
-        .ok_or_else(|| format!("invalid --vm-mount format: {arg}"))?;
-    let tag = parts
-        .next()
-        .ok_or_else(|| format!("invalid --vm-mount format (missing tag): {arg}"))?;
-    let source = parts
-        .next()
-        .ok_or_else(|| format!("invalid --vm-mount format (missing source): {arg}"))?;
-    let read_only = match mode {
-        "ro" => true,
-        "rw" => false,
-        _ => {
-            return Err(format!(
-                "invalid --vm-mount mode '{mode}': expected 'ro' or 'rw'"
-            ));
-        }
-    };
-    Ok(VmMount {
-        host_path: PathBuf::from(source),
-        tag: tag.to_string(),
-        read_only,
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn maybe_reexec_internal_vm_with_runtime_env() -> Result<()> {
-    use std::os::unix::process::CommandExt as _;
-
-    const REEXEC_ENV: &str = "__OPENSHELL_DRIVER_VM_REEXEC";
-
-    if std::env::var_os(REEXEC_ENV).is_some() {
-        return Ok(());
-    }
-
-    let runtime_dir = configured_runtime_dir().map_err(|err| miette::miette!("{err}"))?;
-    let runtime_str = runtime_dir.to_string_lossy();
-    let needs_reexec = std::env::var_os("DYLD_LIBRARY_PATH")
-        .is_none_or(|value| !value.to_string_lossy().contains(runtime_str.as_ref()));
-    if !needs_reexec {
-        return Ok(());
-    }
-
-    let mut dyld_paths = vec![runtime_dir.clone()];
-    if let Some(existing) = std::env::var_os("DYLD_LIBRARY_PATH") {
-        dyld_paths.extend(std::env::split_paths(&existing));
-    }
-    let joined = std::env::join_paths(&dyld_paths)
-        .map_err(|err| miette::miette!("join DYLD_LIBRARY_PATH: {err}"))?;
-    let exe = std::env::current_exe().into_diagnostic()?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
-
-    // Use execvp() so the current process is *replaced* by the re-exec'd
-    // binary — no wrapper process sits between the compute driver and
-    // the actually-running VM launcher. That avoids two problems:
-    //   1. An extra process level that survives SIGKILL of the driver
-    //      (the wrapper was reparenting the re-exec'd child to init).
-    //   2. Signal forwarding: with a wrapper, a SIGTERM to the wrapper
-    //      doesn't reach the child unless we hand-roll forwarding.
-    // After exec, the child inherits our PID and our procguard arming.
-    let err = std::process::Command::new(exe)
-        .args(&args)
-        .env("DYLD_LIBRARY_PATH", &joined)
-        .env(VM_RUNTIME_DIR_ENV, runtime_dir)
-        .env(REEXEC_ENV, "1")
-        .exec();
-    // `exec()` only returns on failure.
-    Err(miette::miette!("failed to re-exec with runtime env: {err}"))
-}
-
-#[cfg(not(target_os = "macos"))]
-// Signature must match the macOS variant which can fail.
-#[allow(clippy::unnecessary_wraps)]
-fn maybe_reexec_internal_vm_with_runtime_env() -> Result<()> {
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{Args, ComputeDriverListenMode, compute_driver_listen_mode, parse_vm_mount_arg};
+    use super::{Args, ComputeDriverListenMode, compute_driver_listen_mode};
     use clap::Parser;
     use std::path::PathBuf;
 
@@ -855,39 +639,5 @@ mod tests {
                 expected_peer_pid: None,
             }
         );
-    }
-
-    #[test]
-    fn parse_vm_mount_arg_parses_readonly() {
-        let m = parse_vm_mount_arg("/host/src\tosfs0\tro").unwrap();
-        assert_eq!(m.host_path, PathBuf::from("/host/src"));
-        assert_eq!(m.tag, "osfs0");
-        assert!(m.read_only);
-    }
-
-    #[test]
-    fn parse_vm_mount_arg_parses_readwrite() {
-        let m = parse_vm_mount_arg("/host/src\tosfs1\trw").unwrap();
-        assert!(!m.read_only);
-    }
-
-    #[test]
-    fn parse_vm_mount_arg_keeps_tag_and_mode_when_source_has_tab() {
-        let m = parse_vm_mount_arg("/host/src\tvfs9\trw\tosfs0\tro").unwrap();
-        assert_eq!(m.host_path, PathBuf::from("/host/src\tvfs9\trw"));
-        assert_eq!(m.tag, "osfs0");
-        assert!(m.read_only);
-    }
-
-    #[test]
-    fn parse_vm_mount_arg_rejects_unknown_mode() {
-        let err = parse_vm_mount_arg("/host/src\tosfs0\treadonly").unwrap_err();
-        assert!(err.contains("expected 'ro' or 'rw'"));
-    }
-
-    #[test]
-    fn parse_vm_mount_arg_rejects_missing_fields() {
-        assert!(parse_vm_mount_arg("/host/src\tosfs0").is_err());
-        assert!(parse_vm_mount_arg("/host/src").is_err());
     }
 }

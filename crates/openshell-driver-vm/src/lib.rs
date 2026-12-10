@@ -26,6 +26,8 @@ mod layer_applier;
 #[cfg(feature = "compute-driver")]
 pub mod lifecycle;
 #[cfg(feature = "compute-driver")]
+pub mod listener;
+#[cfg(feature = "compute-driver")]
 pub mod otel_tracing;
 #[cfg(feature = "compute-driver")]
 pub mod procguard;
@@ -34,7 +36,11 @@ mod rootfs;
 #[cfg(feature = "compute-driver")]
 mod runtime;
 #[cfg(feature = "compute-driver")]
+pub mod serve;
+#[cfg(feature = "compute-driver")]
 pub mod settings;
+#[cfg(feature = "compute-driver")]
+pub mod worker;
 
 #[cfg(feature = "compute-driver")]
 pub use driver::{VmDriver, VmDriverConfig};
