@@ -71,6 +71,10 @@ jobs:
       - name: Install e2fsprogs
         run: sudo apt-get install -y --no-install-recommends e2fsprogs
 
+      # openshelld links OpenShell's gateway, which links the system libz3 for its policy prover.
+      - name: Install z3
+        run: sudo apt-get install -y --no-install-recommends libz3-dev
+
       - name: Format
         run: cargo fmt --all --check
 
