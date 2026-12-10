@@ -11,12 +11,12 @@
 
 use std::path::PathBuf;
 
+use crate::launch::{check_backend, settings_from_table};
+use crate::{ComputeDriverService, DockerComputeConfig, DockerComputeDriver};
 use clap::Parser;
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdatesServer;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
-use openshell_driver_docker::launch::{check_backend, settings_from_table};
-use openshell_driver_docker::{ComputeDriverService, DockerComputeConfig, DockerComputeDriver};
 use openshell_driver_sdk::launch::{ConfigureRequest, Deferred, Launch, LaunchInfo};
 use openshell_driver_sdk::{GatewayContext, StartResult};
 use tonic::Status;
@@ -40,19 +40,35 @@ struct ServeArgs {
 /// Run `serve` or `preflight` when that is the first argument and return the
 /// process exit code. Any other invocation returns `None` and takes the
 /// standalone path.
-pub async fn dispatch() -> Option<i32> {
-    let args: Vec<String> = std::env::args().collect();
+pub async fn dispatch(args: &[String]) -> Option<i32> {
     match args.get(1)?.as_str() {
         "serve" => {
             let parsed = ServeArgs::parse_from(
                 std::iter::once("openshell-driver-docker serve".to_string())
-                    .chain(args.into_iter().skip(2)),
+                    .chain(args.iter().skip(2).cloned()),
             );
             Some(serve(parsed).await)
         }
         "preflight" => Some(preflight()),
         _ => None,
     }
+}
+
+/// Resolve when the process receives SIGINT or SIGTERM.
+pub async fn shutdown_signal() {
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = terminate => {}
+    }
+    info!("Received shutdown signal, draining in-flight requests");
 }
 
 fn read_settings() -> Result<DockerComputeConfig, StartResult> {
@@ -70,7 +86,7 @@ fn preflight() -> i32 {
 
 async fn serve(args: ServeArgs) -> i32 {
     let tracing = openshell_otel::install_deferred_driver_tracing(
-        openshell_driver_docker::otel_tracing::TRACING,
+        crate::otel_tracing::TRACING,
         &args.log_level,
         openshell_core::color::stdout_ansi(),
     );
@@ -129,7 +145,7 @@ async fn run(
                 .expecting_peer_pid(args.expected_peer_pid),
             openshell_driver_sdk::stop_when_released(
                 shutdown,
-                crate::shutdown_signal(),
+                shutdown_signal(),
                 openshell_driver_sdk::EXTERNAL_STOP_GRACE,
             ),
         )

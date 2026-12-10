@@ -9,6 +9,7 @@ mod image_update;
 mod isolation;
 pub mod launch;
 pub mod otel_tracing;
+pub mod serve;
 mod workspace;
 
 use bollard::Docker;

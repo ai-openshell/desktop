@@ -10,10 +10,9 @@ use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdatesServer;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
+use openshell_driver_docker::serve::shutdown_signal;
 use openshell_driver_docker::{ComputeDriverService, DockerComputeConfig, DockerComputeDriver};
 use tracing::info;
-
-mod serve;
 
 #[derive(Debug, Parser)]
 #[command(name = "openshell-driver-docker", version = VERSION)]
@@ -57,7 +56,8 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    if let Some(code) = serve::dispatch().await {
+    let raw_args: Vec<String> = std::env::args().collect();
+    if let Some(code) = openshell_driver_docker::serve::dispatch(&raw_args).await {
         std::process::exit(code);
     }
     let args = Args::parse();
@@ -113,20 +113,4 @@ async fn main() -> Result<()> {
         )
         .await
         .into_diagnostic()
-}
-
-async fn shutdown_signal() {
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
-        }
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        () = terminate => {}
-    }
-    info!("Received shutdown signal, draining in-flight requests");
 }
