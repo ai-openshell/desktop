@@ -26,6 +26,9 @@ openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell
 openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
 openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
 openshell-crypto = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false, features = ["aws-lc"] }
+openshell-bootstrap = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
+openshell-gateway = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false, features = ["driver-launcher"] }
+openshell-server = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false }
 openshell-container-runtime = { path = "crates/openshell-container-runtime" }
 
 tokio = { version = "1.53.3", features = ["full"] }

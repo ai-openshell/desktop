@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "openshell-desktop"
+description = "The OpenShell desktop gateway: the gateway with local PKI bootstrap, launching the desktop compute drivers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "openshelld"
+path = "src/main.rs"
+
+[dependencies]
+miette = { workspace = true }
+openshell-bootstrap = { workspace = true }
+openshell-core = { workspace = true }
+openshell-gateway = { workspace = true }
+openshell-server = { workspace = true }
+tokio = { workspace = true }
+toml = { workspace = true }
+
+[features]
+default = ["telemetry"]
+telemetry = [
+    "openshell-core/telemetry",
+    "openshell-gateway/telemetry",
+    "openshell-server/telemetry",
+]
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true
