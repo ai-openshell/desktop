@@ -120,9 +120,30 @@ fn write_local_pki(paths: &LocalPkiPaths, bundle: &PkiBundle) -> Result<()> {
 }
 
 fn write_file(path: &Path, contents: &str, owner_only: bool) -> Result<()> {
-    std::fs::write(path, contents)
-        .into_diagnostic()
-        .wrap_err_with(|| format!("write {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        if owner_only {
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(path)
+            .into_diagnostic()
+            .wrap_err_with(|| format!("open {}", path.display()))?;
+        file.write_all(contents.as_bytes())
+            .into_diagnostic()
+            .wrap_err_with(|| format!("write {}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, contents)
+            .into_diagnostic()
+            .wrap_err_with(|| format!("write {}", path.display()))?;
+    }
     if owner_only {
         set_file_owner_only(path)?;
     }
@@ -130,7 +151,7 @@ fn write_file(path: &Path, contents: &str, owner_only: bool) -> Result<()> {
 }
 
 fn resolve_local_tls_dir() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("OPENSHELL_LOCAL_TLS_DIR") {
+    if let Some(path) = std::env::var_os("OPENSHELL_LOCAL_TLS_DIR").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(path));
     }
     Ok(openshell_core::paths::openshell_state_dir()?.join("tls"))
@@ -160,8 +181,8 @@ fn should_skip_bootstrap(raw_args: &[String]) -> bool {
     }
 
     if env_truthy("OPENSHELL_DISABLE_TLS")
-        || std::env::var_os("OPENSHELL_TLS_CERT").is_some()
-        || std::env::var_os("OPENSHELL_TLS_KEY").is_some()
+        || std::env::var_os("OPENSHELL_TLS_CERT").is_some_and(|v| !v.is_empty())
+        || std::env::var_os("OPENSHELL_TLS_KEY").is_some_and(|v| !v.is_empty())
     {
         return true;
     }
@@ -194,7 +215,7 @@ fn resolve_config_path(args: &[String]) -> Option<PathBuf> {
             return Some(PathBuf::from(value));
         }
     }
-    if let Some(path) = std::env::var_os("OPENSHELL_GATEWAY_CONFIG") {
+    if let Some(path) = std::env::var_os("OPENSHELL_GATEWAY_CONFIG").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(path));
     }
     openshell_core::paths::openshell_config_dir()
@@ -278,7 +299,7 @@ mod tests {
 
         let paths = LocalPkiPaths::resolve(&tls_dir);
         for file in paths.all_files() {
-            assert!(file.is_file(), "expected {}", file.display());
+            assert!(file.is_file());
         }
         let initial_ca = std::fs::read_to_string(&paths.ca).unwrap();
 
