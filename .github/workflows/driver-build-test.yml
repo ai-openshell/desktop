@@ -153,6 +153,13 @@ jobs:
           rm -f "$root/DEBIAN/md5sums"
           dpkg-deb --root-owner-group -b "$root" "${RUNNER_TEMP}/openshell.deb"
           mv "${RUNNER_TEMP}/openshell.deb" "$deb"
+          # The package must hold openshelld built from this commit, not the stock gateway.
+          dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/bin/openshell-gateway > "${RUNNER_TEMP}/openshell-gateway"
+          chmod +x "${RUNNER_TEMP}/openshell-gateway"
+          version=$("${RUNNER_TEMP}/openshell-gateway" --version)
+          echo "$version"
+          [[ "$version" == "openshelld "* && "$version" == *"(${GITHUB_SHA:0:9})"* ]] \
+            || { echo "::error::The deb's /usr/bin/openshell-gateway is not openshelld built from ${GITHUB_SHA:0:9}." >&2; exit 1; }
           dpkg-deb -c "$deb" | grep openshell-driver-
 
       # The same for the gateway rpm, which the Fedora Podman environments install. rpmrebuild
@@ -185,7 +192,7 @@ jobs:
             --volume "${out}:/out" \
             --volume "${DRIVERS}:/drivers:ro" \
             --volume "${RUNNER_TEMP}/change-files.sh:/change-files.sh:ro" \
-            --env "HOST_UID=$(id -u)" --env "HOST_GID=$(id -g)" \
+            --env "HOST_UID=$(id -u)" --env "HOST_GID=$(id -g)" --env GITHUB_SHA \
             quay.io/fedora/fedora:42 bash -euo pipefail -c '
               dnf -y -q install rpmrebuild rpm-build
               rpmrebuild --package --notest-install --directory /out \
@@ -198,6 +205,15 @@ jobs:
               done
               rpm2cpio "$rebuilt" | cpio --extract --to-stdout ./usr/bin/openshell-gateway 2>/dev/null \
                 | cmp - /drivers/openshelld
+              # The package must hold openshelld built from this commit, not the stock gateway.
+              rpm2cpio "$rebuilt" | cpio --extract --to-stdout ./usr/bin/openshell-gateway 2>/dev/null > /tmp/openshell-gateway
+              chmod +x /tmp/openshell-gateway
+              version=$(/tmp/openshell-gateway --version)
+              echo "$version"
+              case "$version" in
+                "openshelld "*"(${GITHUB_SHA:0:9})"*) ;;
+                *) echo "the rpm gateway is not openshelld built from ${GITHUB_SHA:0:9}" >&2; exit 1 ;;
+              esac
               chown -R "${HOST_UID}:${HOST_GID}" /out
             '
           rebuilt=$(find "$out" -name '*.rpm')

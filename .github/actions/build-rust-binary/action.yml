@@ -52,6 +52,8 @@ runs:
       shell: nix develop -c bash -euo pipefail {0}
       env:
         GIT_DIR: /nonexistent
+        # The build has no git metadata; openshelld reports the commit it was built from.
+        OPENSHELLD_COMMIT: ${{ github.sha }}
         INPUTS_PACKAGE: ${{ inputs.package }}
         INPUTS_BINARY: ${{ inputs.binary }}
         INPUTS_TRIPLE: ${{ inputs.triple }}

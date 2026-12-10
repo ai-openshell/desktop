@@ -67,7 +67,6 @@ jobs:
           cargo-version: ${{ inputs.cargo-version }}
 
   # The desktop gateway: the gateway with a local PKI bootstrap, which launches the drivers above.
-  # Its CLI is the gateway's, so --version reports openshell-gateway; skip the name check.
   gateway:
     name: openshelld (${{ matrix.triple }})
     strategy:
@@ -95,4 +94,3 @@ jobs:
           binary: openshelld
           triple: ${{ matrix.triple }}
           cargo-version: ${{ inputs.cargo-version }}
-          run-check: "false"
