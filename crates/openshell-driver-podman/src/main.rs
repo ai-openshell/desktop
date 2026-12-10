@@ -3,18 +3,16 @@
 
 use clap::Parser;
 use miette::{IntoDiagnostic, Result};
-use std::future::Future;
 use std::net::SocketAddr;
 use std::num::{NonZeroI64, NonZeroU64};
 use std::path::PathBuf;
 use tracing::info;
 
-mod serve;
-
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
 use openshell_core::{AppArmorProfile, ImagePullPolicy, VERSION};
 use openshell_driver_podman::config::{DEFAULT_NETWORK_NAME, DEFAULT_PODMAN_STOP_TIMEOUT_SECS};
+use openshell_driver_podman::serve::shutdown_signal;
 use openshell_driver_podman::{ComputeDriverService, PodmanComputeConfig, PodmanComputeDriver};
 
 #[derive(Parser)]
@@ -215,7 +213,8 @@ struct Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    if let Some(code) = serve::dispatch().await {
+    let raw_args: Vec<String> = std::env::args().collect();
+    if let Some(code) = openshell_driver_podman::serve::dispatch(&raw_args).await {
         std::process::exit(code);
     }
     let args = Args::parse();
@@ -314,52 +313,9 @@ async fn main() -> Result<()> {
     }
 }
 
-async fn select_shutdown_signal(
-    ctrl_c: impl Future<Output = ()>,
-    terminate: impl Future<Output = ()>,
-) {
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
-    }
-}
-
-async fn ctrl_c_signal() {
-    if let Err(error) = tokio::signal::ctrl_c().await {
-        tracing::warn!(%error, "Failed to install Ctrl-C signal handler");
-        std::future::pending::<()>().await;
-    }
-}
-
-#[cfg(unix)]
-async fn terminate_signal() {
-    let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-    else {
-        tracing::warn!("Failed to install SIGTERM signal handler");
-        std::future::pending::<()>().await;
-        return;
-    };
-    let _ = signal.recv().await;
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    select_shutdown_signal(ctrl_c_signal(), terminate_signal()).await;
-
-    #[cfg(not(unix))]
-    ctrl_c_signal().await;
-
-    info!("Received shutdown signal, draining in-flight requests");
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn shutdown_completes_when_termination_signal_arrives() {
-        select_shutdown_signal(std::future::pending(), std::future::ready(())).await;
-    }
 
     #[test]
     fn accepts_gateway_otlp_configuration() {

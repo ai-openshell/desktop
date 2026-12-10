@@ -10,14 +10,15 @@
 
 use std::path::PathBuf;
 
+use crate::config::settings_from_table;
+use crate::driver::check_backend;
+use crate::{ComputeDriverService, PodmanComputeConfig, PodmanComputeDriver};
 use clap::Parser;
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
-use openshell_driver_podman::config::settings_from_table;
-use openshell_driver_podman::driver::check_backend;
-use openshell_driver_podman::{ComputeDriverService, PodmanComputeConfig, PodmanComputeDriver};
 use openshell_driver_sdk::launch::{ConfigureRequest, Deferred, Launch, LaunchInfo};
 use openshell_driver_sdk::{GatewayContext, StartResult};
+use std::future::Future;
 use tonic::Status;
 use tracing::info;
 
@@ -39,19 +40,57 @@ struct ServeArgs {
 /// Run `serve` or `preflight` when that is the first argument and return the
 /// process exit code. Any other invocation returns `None` and takes the
 /// standalone path.
-pub async fn dispatch() -> Option<i32> {
-    let args: Vec<String> = std::env::args().collect();
+pub async fn dispatch(args: &[String]) -> Option<i32> {
     match args.get(1)?.as_str() {
         "serve" => {
             let parsed = ServeArgs::parse_from(
                 std::iter::once("openshell-driver-podman serve".to_string())
-                    .chain(args.into_iter().skip(2)),
+                    .chain(args.iter().skip(2).cloned()),
             );
             Some(serve(parsed).await)
         }
         "preflight" => Some(preflight()),
         _ => None,
     }
+}
+
+async fn select_shutdown_signal(
+    ctrl_c: impl Future<Output = ()>,
+    terminate: impl Future<Output = ()>,
+) {
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+}
+
+async fn ctrl_c_signal() {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::warn!(%error, "Failed to install Ctrl-C signal handler");
+        std::future::pending::<()>().await;
+    }
+}
+
+#[cfg(unix)]
+async fn terminate_signal() {
+    let Ok(mut signal) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    else {
+        tracing::warn!("Failed to install SIGTERM signal handler");
+        std::future::pending::<()>().await;
+        return;
+    };
+    let _ = signal.recv().await;
+}
+
+/// Resolve when the process receives SIGINT or SIGTERM.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    select_shutdown_signal(ctrl_c_signal(), terminate_signal()).await;
+
+    #[cfg(not(unix))]
+    ctrl_c_signal().await;
+
+    info!("Received shutdown signal, draining in-flight requests");
 }
 
 fn read_settings() -> Result<PodmanComputeConfig, StartResult> {
@@ -74,7 +113,7 @@ fn preflight() -> i32 {
 
 async fn serve(args: ServeArgs) -> i32 {
     let tracing = openshell_otel::install_deferred_driver_tracing(
-        openshell_driver_podman::otel_tracing::TRACING,
+        crate::otel_tracing::TRACING,
         &args.log_level,
         openshell_core::color::stdout_ansi(),
     );
@@ -125,7 +164,7 @@ async fn run(
                 .expecting_peer_pid(args.expected_peer_pid),
             openshell_driver_sdk::stop_when_released(
                 shutdown,
-                crate::shutdown_signal(),
+                shutdown_signal(),
                 openshell_driver_sdk::EXTERNAL_STOP_GRACE,
             ),
         )
