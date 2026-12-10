@@ -122,15 +122,17 @@ jobs:
 
       # The packaged gateway launches the drivers from /usr/libexec/openshell, so the drivers
       # under test replace the ones in OpenShell's deb, and the suites run on the plain `deb`
-      # installer. The artifacts hold the bare binaries built by build-binaries-linux.
-      - name: Download the drivers
+      # installer. openshelld replaces the packaged gateway, so the suites run against it and its
+      # launching of those drivers. The artifacts hold the bare binaries built by
+      # build-binaries-linux.
+      - name: Download the drivers and openshelld
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: openshell-driver-@(docker|podman)-x86_64-unknown-linux-gnu
+          pattern: "@(openshell-driver-docker|openshell-driver-podman|openshelld)-x86_64-unknown-linux-gnu"
           merge-multiple: true
           path: ${{ runner.temp }}/drivers
 
-      - name: Replace the drivers in the OpenShell deb
+      - name: Replace the gateway and the drivers in the OpenShell deb
         env:
           DRIVERS: ${{ runner.temp }}/drivers
         run: |
@@ -144,6 +146,9 @@ jobs:
             [ -f "$target" ] || { echo "::error::The OpenShell deb has no ${target#"$root"}; it predates the driver launch protocol." >&2; exit 1; }
             install -m 0755 "${DRIVERS}/openshell-driver-${driver}" "$target"
           done
+          # The package's unit runs /usr/bin/openshell-gateway, so openshelld takes its place.
+          [ -f "$root/usr/bin/openshell-gateway" ] || { echo "::error::The OpenShell deb has no /usr/bin/openshell-gateway." >&2; exit 1; }
+          install -m 0755 "${DRIVERS}/openshelld" "$root/usr/bin/openshell-gateway"
           # The package's checksums describe the replaced files.
           rm -f "$root/DEBIAN/md5sums"
           dpkg-deb --root-owner-group -b "$root" "${RUNNER_TEMP}/openshell.deb"
@@ -153,7 +158,7 @@ jobs:
       # The same for the gateway rpm, which the Fedora Podman environments install. rpmrebuild
       # rebuilds the package with the drivers replaced and everything else (metadata, scriptlets,
       # file attributes) kept; it runs in a Fedora container, as the runner has no rpm tooling.
-      - name: Replace the drivers in the OpenShell rpm
+      - name: Replace the gateway and the drivers in the OpenShell rpm
         env:
           DRIVERS: ${{ runner.temp }}/drivers
         run: |
@@ -171,6 +176,8 @@ jobs:
             [ -f "$target" ] || { echo "the rpm has no ${target#"$RPM_BUILD_ROOT"}; it predates the driver launch protocol" >&2; exit 1; }
             install -m 0755 "/drivers/openshell-driver-${driver}" "$target"
           done
+          [ -f "${RPM_BUILD_ROOT}/usr/bin/openshell-gateway" ] || { echo "the rpm has no /usr/bin/openshell-gateway" >&2; exit 1; }
+          install -m 0755 /drivers/openshelld "${RPM_BUILD_ROOT}/usr/bin/openshell-gateway"
           SCRIPT
           chmod +x "${RUNNER_TEMP}/change-files.sh"
           docker run --rm \
@@ -189,6 +196,8 @@ jobs:
                 rpm2cpio "$rebuilt" | cpio --extract --to-stdout "./usr/libexec/openshell/openshell-driver-${driver}" 2>/dev/null \
                   | cmp - "/drivers/openshell-driver-${driver}"
               done
+              rpm2cpio "$rebuilt" | cpio --extract --to-stdout ./usr/bin/openshell-gateway 2>/dev/null \
+                | cmp - /drivers/openshelld
               chown -R "${HOST_UID}:${HOST_GID}" /out
             '
           rebuilt=$(find "$out" -name '*.rpm')
