@@ -16,8 +16,8 @@
 #          `rev` of a full commit SHA, every Cargo.lock resolves OpenShell to that SHA, and all of
 #          them are the same commit.
 #
-# To move the pin, change every `rev` and run `cargo update` for the OpenShell packages in each
-# workspace (see CONTRIBUTING.md), then run this script.
+# To move the pin, run openshell-bump.sh <sha>, which changes every `rev`, runs `cargo update` for
+# the OpenShell packages in each workspace and then this script (see CONTRIBUTING.md).
 set -euo pipefail
 
 mode="${1:-print}"
