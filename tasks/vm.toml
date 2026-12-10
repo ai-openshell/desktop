@@ -24,6 +24,6 @@ run = "tasks/scripts/vm/vm-setup.sh"
 description = "Build the bundled openshell-sandbox supervisor for openshell-driver-vm"
 run = "tasks/scripts/vm/build-supervisor-bundle.sh"
 
-["vm:smoke:orphan-cleanup"]
-description = "Smoke test: start gateway+driver, create a sandbox, signal the gateway, assert no orphaned processes survive"
-run = "tasks/scripts/vm/smoke-orphan-cleanup.sh"
+# tasks/scripts/vm/smoke-orphan-cleanup.sh is deliberately not registered as a task: it kills
+# gateways and VM drivers by name and needs a real `openshell` CLI, which this repository does not
+# provide. Register it once it tracks and tears down only its own processes.
