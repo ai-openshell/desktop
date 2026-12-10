@@ -62,9 +62,11 @@
               depsHostHostPropagated = [ ];
               depsTargetTargetPropagated = [ ];
             };
-        # The drivers only need AWS-LC (through openshell-crypto); OpenShell's z3 is for its prover.
+        # AWS-LC comes in through openshell-crypto. z3 is OpenShell's prover, which the
+        # gateway in openshelld links.
         buildInputs = { pkgs, stdenv }: [
           (pkgs.callPackage ./nix/pkgs/aws-lc.nix { inherit stdenv; })
+          (pkgs.callPackage ./nix/pkgs/z3.nix { inherit stdenv; })
         ];
         inherit (import ./nix/toolchain) mkToolchain;
         toolchains = {
