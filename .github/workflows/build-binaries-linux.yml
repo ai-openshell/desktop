@@ -65,3 +65,34 @@ jobs:
           binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
           cargo-version: ${{ inputs.cargo-version }}
+
+  # The desktop gateway: the gateway with a local PKI bootstrap, which launches the drivers above.
+  # Its CLI is the gateway's, so --version reports openshell-gateway; skip the name check.
+  gateway:
+    name: openshelld (${{ matrix.triple }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - triple: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+          - triple: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.checkout-ref || github.sha }}
+      - uses: ./.github/actions/setup-nix
+        with:
+          prepare-shell: "true"
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - uses: ./.github/actions/build-rust-binary
+        with:
+          package: openshell-desktop
+          binary: openshelld
+          triple: ${{ matrix.triple }}
+          cargo-version: ${{ inputs.cargo-version }}
+          run-check: "false"
