@@ -68,8 +68,16 @@ jobs:
         run: |
           set -euo pipefail
           pinned=$(./hack/openshell-rev.sh)
-          echo "rev=${REV_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
-          echo "test-inputs=${TEST_INPUTS_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
+          # One commit for the checkout, the gateway, the test program and the bundle: the
+          # conformance exclusions and the nextest profile must come from the commit the bundle was
+          # built at. Either override sets both; two different ones are rejected.
+          if [ -n "$REV_OVERRIDE" ] && [ -n "$TEST_INPUTS_OVERRIDE" ] && [ "$REV_OVERRIDE" != "$TEST_INPUTS_OVERRIDE" ]; then
+            echo "::error::openshell-rev (${REV_OVERRIDE}) and openshell-test-inputs (${TEST_INPUTS_OVERRIDE}) differ; the inputs must be built at the commit that provides the suite." >&2
+            exit 1
+          fi
+          effective="${REV_OVERRIDE:-${TEST_INPUTS_OVERRIDE:-$pinned}}"
+          echo "rev=${effective}" >> "$GITHUB_OUTPUT"
+          echo "test-inputs=${effective}" >> "$GITHUB_OUTPUT"
 
   # The binaries of this repository, built as OpenShell builds its release binaries
   # (build-binaries-linux.yml): the Docker and Podman drivers for the guest.
@@ -326,10 +334,11 @@ jobs:
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
   # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
-  # takes the gateway and the CLI from the packaged deb in the integration inputs.
+  # installs the gateway and the CLI from the deb in OpenShell's bundle, as published, so it does not
+  # wait for the container drivers or the repackaged deb and rpm.
   conformance-vm:
     name: VM conformance
-    needs: [pin, build-vm-driver-linux, prepare-inputs]
+    needs: [pin, build-vm-driver-linux]
     permissions:
       contents: read
       packages: read

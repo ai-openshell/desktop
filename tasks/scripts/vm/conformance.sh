@@ -10,16 +10,16 @@
 # until tmachine can describe the host it runs on.
 #
 # Inputs (environment):
-#   OPENSHELL_DEB                 OpenShell's gateway deb
+#   OPENSHELL_DEB                 OpenShell's gateway deb, as published
 #   OPENSHELL_VM_DRIVER_BIN       the VM driver under test
-#   OPENSHELL_VM_SUPERVISOR_BIN   the host supervisor, installed next to the driver
 #   OPENSHELL_CONFORMANCE_BIN     OpenShell's prebuilt openshell-conformance program
-#   OPENSHELL_DIR                 a checkout of ai-openshell/openshell at the commit of the inputs
+#   OPENSHELL_DIR                 a checkout of ai-openshell/openshell at the commit of the inputs; its
+#                                 e2e/support/conformance.sh runs the suite
 #   RESULTS_DIR                   where the JUnit report goes
 
 set -euo pipefail
 
-: "${OPENSHELL_DEB:?}" "${OPENSHELL_VM_DRIVER_BIN:?}" "${OPENSHELL_VM_SUPERVISOR_BIN:?}"
+: "${OPENSHELL_DEB:?}" "${OPENSHELL_VM_DRIVER_BIN:?}"
 : "${OPENSHELL_CONFORMANCE_BIN:?}" "${OPENSHELL_DIR:?}" "${RESULTS_DIR:?}"
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
@@ -56,12 +56,10 @@ trap diagnostics EXIT
 
 echo "==> Installing OpenShell's package and the VM driver"
 sudo apt-get install -y --no-install-recommends "$OPENSHELL_DEB"
-# The gateway launches the driver from driver_dir, and the driver prefers a native supervisor next
-# to it.
+# The gateway launches the driver from driver_dir. The driver carries its host supervisor.
 driver_dir=/usr/local/libexec/openshell
 sudo install -d "$driver_dir"
 sudo install -m 0755 "$OPENSHELL_VM_DRIVER_BIN" "${driver_dir}/openshell-driver-vm"
-sudo install -m 0755 "$OPENSHELL_VM_SUPERVISOR_BIN" "${driver_dir}/openshell-supervisor"
 
 echo "==> Starting the user service manager"
 sudo loginctl enable-linger "$USER"
@@ -121,17 +119,10 @@ OPENSHELL_TEST_UNSUPPORTED="$(OPENSHELL_UNSUPPORTED_FILE="${repo_root}/tests/uns
   "${OPENSHELL_DIR}/tasks/scripts/suite-unsupported.sh" vm)"
 export OPENSHELL_TEST_UNSUPPORTED
 
-"$OPENSHELL_CONFORMANCE_BIN" ready
-work="$(mktemp -d)"
-"$OPENSHELL_CONFORMANCE_BIN" nextest-metadata "$work"
-status=0
-cargo-nextest nextest run \
-  --cargo-metadata "${work}/cargo-metadata.json" \
-  --binaries-metadata "${work}/binaries-metadata.json" \
-  --config-file "${OPENSHELL_DIR}/tests/runner/src/program-nextest.toml" \
-  --profile openshell --no-tests fail || status=$?
-mkdir -p "$RESULTS_DIR"
-if [ -f "${work}/target/nextest/openshell/junit.xml" ]; then
-  mv "${work}/target/nextest/openshell/junit.xml" "${RESULTS_DIR}/conformance-vm.xml"
-fi
-exit "$status"
+# OpenShell's own helper owns the suite invocation: the nextest profile and the JUnit handling.
+# It reads OPENSHELL_BIN, OPENSHELL_CONFORMANCE_BIN, OPENSHELL_TEST_UNSUPPORTED and the report path.
+export OPENSHELL_CONFORMANCE_BIN
+export OPENSHELL_CONFORMANCE_JUNIT="${RESULTS_DIR}/conformance-vm.xml"
+# shellcheck source=/dev/null
+. "${OPENSHELL_DIR}/e2e/support/conformance.sh"
+e2e_run_openshell_conformance VM
