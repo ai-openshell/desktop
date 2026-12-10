@@ -9,6 +9,14 @@
 #[tokio::main]
 async fn main() -> miette::Result<()> {
     let raw_args: Vec<String> = std::env::args().collect();
+    // The gateway's CLI would report itself as `openshell-gateway`.
+    if matches!(
+        raw_args.get(1).map(String::as_str),
+        Some("--version" | "-V")
+    ) {
+        println!("{}", openshell_desktop::version_string());
+        return Ok(());
+    }
     openshell_desktop::bootstrap::ensure_local_pki_if_needed(&raw_args)?;
     openshell_server::cli::run_cli_with_compute_drivers(
         openshell_gateway::install_default_compute_drivers(),
