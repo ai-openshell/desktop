@@ -120,11 +120,10 @@ jobs:
           cp -a "$bundle/tmachine-inputs/." artifacts/
           cp "$bundle"/conformance/openshell-conformance-x86_64-unknown-linux-musl/* artifacts/prebuilt-conformance/
 
-      # The packaged gateway launches the drivers from /usr/libexec/openshell, and openshelld is
-      # the drivers too: it serves the driver it is called as. So openshelld replaces the packaged
-      # gateway and is also installed under each driver's file name, and the suites run on the
-      # plain `deb` installer against that one file. The artifact holds the bare binary built by
-      # build-binaries-linux.
+      # openshelld is the gateway and the drivers: it launches itself as `openshelld driver <name>`
+      # (the multicall launch in the pinned OpenShell). So openshelld replaces the packaged
+      # gateway, and the suites run on the plain `deb` installer against that one file. The
+      # artifact holds the bare binary built by build-binaries-linux.
       - name: Download openshelld
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -141,12 +140,9 @@ jobs:
           root="${RUNNER_TEMP}/deb-root"
           rm -rf "$root"
           dpkg-deb -R "$deb" "$root"
-          for driver in docker podman; do
-            target="$root/usr/libexec/openshell/openshell-driver-${driver}"
-            [ -f "$target" ] || { echo "::error::The OpenShell deb has no ${target#"$root"}; it predates the driver launch protocol." >&2; exit 1; }
-            # A link to the gateway file: the launcher runs it under this name.
-            ln -sf ../../bin/openshell-gateway "$target"
-          done
+          # The gateway launches itself as its drivers. Remove the packaged driver files so the
+          # suites cannot pass on a stale one.
+          rm -f "$root"/usr/libexec/openshell/openshell-driver-*
           # The package's unit runs /usr/bin/openshell-gateway, so openshelld takes its place.
           [ -f "$root/usr/bin/openshell-gateway" ] || { echo "::error::The OpenShell deb has no /usr/bin/openshell-gateway." >&2; exit 1; }
           install -m 0755 "${DRIVERS}/openshelld" "$root/usr/bin/openshell-gateway"
@@ -161,7 +157,10 @@ jobs:
           echo "$version"
           [[ "$version" == "openshelld "* && "$version" == *"(${GITHUB_SHA:0:9})"* ]] \
             || { echo "::error::The deb's /usr/bin/openshell-gateway is not openshelld built from ${GITHUB_SHA:0:9}." >&2; exit 1; }
-          dpkg-deb -c "$deb" | grep openshell-driver-
+          if dpkg-deb -c "$deb" | grep -q openshell-driver-; then
+            echo "::error::The deb still holds a separate driver file." >&2
+            exit 1
+          fi
 
       # The same for the gateway rpm, which the Fedora Podman environments install. rpmrebuild
       # rebuilds the package with the drivers replaced and everything else (metadata, scriptlets,
@@ -179,12 +178,8 @@ jobs:
           #!/bin/sh
           # rpmrebuild runs this with the package's files under $RPM_BUILD_ROOT.
           set -eu
-          for driver in docker podman; do
-            target="${RPM_BUILD_ROOT}/usr/libexec/openshell/openshell-driver-${driver}"
-            [ -f "$target" ] || { echo "the rpm has no ${target#"$RPM_BUILD_ROOT"}; it predates the driver launch protocol" >&2; exit 1; }
-            # A copy of the gateway file: the launcher runs it under this name.
-            install -m 0755 /drivers/openshelld "$target"
-          done
+          # The packaged drivers stay in the package (rpmrebuild's file list names them); the
+          # gateway launches itself ahead of any file in libexec, so they are not used.
           [ -f "${RPM_BUILD_ROOT}/usr/bin/openshell-gateway" ] || { echo "the rpm has no /usr/bin/openshell-gateway" >&2; exit 1; }
           install -m 0755 /drivers/openshelld "${RPM_BUILD_ROOT}/usr/bin/openshell-gateway"
           SCRIPT
@@ -201,10 +196,6 @@ jobs:
                 --change-files=/change-files.sh /in/openshell-gateway.rpm
               rebuilt=$(find /out -name "*.rpm")
               [ "$(echo "$rebuilt" | wc -l)" -eq 1 ]
-              for driver in docker podman; do
-                rpm2cpio "$rebuilt" | cpio --extract --to-stdout "./usr/libexec/openshell/openshell-driver-${driver}" 2>/dev/null \
-                  | cmp - /drivers/openshelld
-              done
               rpm2cpio "$rebuilt" | cpio --extract --to-stdout ./usr/bin/openshell-gateway 2>/dev/null \
                 | cmp - /drivers/openshelld
               # The package must hold openshelld built from this commit, not the stock gateway.
