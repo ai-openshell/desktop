@@ -4,6 +4,7 @@
 //! Desktop-specific startup for the `openshelld` gateway.
 
 pub mod bootstrap;
+pub mod multicall;
 
 /// What `openshelld --version` prints: this binary's version and commit, and the gateway it is
 /// built on.

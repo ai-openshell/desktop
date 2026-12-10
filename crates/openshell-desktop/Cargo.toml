@@ -18,17 +18,27 @@ path = "src/main.rs"
 miette = { workspace = true }
 openshell-bootstrap = { workspace = true }
 openshell-core = { workspace = true }
+openshell-driver-docker = { path = "../openshell-driver-docker", optional = true }
+openshell-driver-podman = { path = "../openshell-driver-podman", optional = true }
+openshell-driver-vm = { path = "../openshell-driver-vm", optional = true, default-features = false, features = ["compute-driver"] }
 openshell-gateway = { workspace = true }
 openshell-server = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
 
 [features]
-default = ["telemetry"]
+# `openshelld` is also the compute drivers: the gateway launches it under the name of each driver
+# and it serves that driver. A feature leaves one driver out. The VM driver embeds the libkrun
+# runtime and guest artifacts at build time (see openshell-driver-vm's build script).
+default = ["telemetry", "docker", "podman", "vm"]
+docker = ["dep:openshell-driver-docker"]
+podman = ["dep:openshell-driver-podman"]
+vm = ["dep:openshell-driver-vm"]
 telemetry = [
     "openshell-core/telemetry",
     "openshell-gateway/telemetry",
     "openshell-server/telemetry",
+    "openshell-driver-vm?/telemetry",
 ]
 
 [dev-dependencies]
