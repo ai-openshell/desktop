@@ -278,7 +278,7 @@ mod tests {
 
         let paths = LocalPkiPaths::resolve(&tls_dir);
         for file in paths.all_files() {
-            assert!(file.is_file(), "expected {}", file.display());
+            assert!(file.is_file(), "a generated PKI file is missing");
         }
         let initial_ca = std::fs::read_to_string(&paths.ca).unwrap();
 
