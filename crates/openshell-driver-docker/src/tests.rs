@@ -2668,6 +2668,55 @@ fn docker_nonlocal_volume_with_bind_option_is_not_bind_backed() {
 }
 
 #[test]
+fn only_an_engine_private_volume_passes_the_retained_mount_check() {
+    let private = inspected_volume("local", HashMap::new());
+    assert!(workload_reference::is_engine_private_volume(
+        &private,
+        &private.name
+    ));
+    assert!(!workload_reference::is_engine_private_volume(
+        &private, "other"
+    ));
+
+    // No bind flag, yet the volume mounts the export that it names.
+    let exported = inspected_volume(
+        "local",
+        HashMap::from([
+            ("type".to_string(), "nfs".to_string()),
+            ("o".to_string(), "addr=127.0.0.1,rw".to_string()),
+            ("device".to_string(), ":/exports/openshell".to_string()),
+        ]),
+    );
+    assert!(!workload_reference::is_engine_private_volume(
+        &exported,
+        &exported.name
+    ));
+
+    let foreign = inspected_volume("custom", HashMap::new());
+    assert!(!workload_reference::is_engine_private_volume(
+        &foreign,
+        &foreign.name
+    ));
+}
+
+#[test]
+fn the_locality_probe_dials_the_socket_that_the_docker_client_dials() {
+    for (configured, dialed) in [
+        ("/var/run/docker.sock", "/var/run/docker.sock"),
+        ("unix:///var/run/docker.sock", "/var/run/docker.sock"),
+        // The client drops the first scheme it finds, not only a leading one.
+        ("/run/unix://docker.sock", "/run/docker.sock"),
+        ("unix:///run/unix://docker.sock", "/run/unix://docker.sock"),
+    ] {
+        assert_eq!(
+            engine_socket_path(configured),
+            PathBuf::from(dialed),
+            "{configured}"
+        );
+    }
+}
+
+#[test]
 fn managed_container_label_filters_include_gateway_namespace() {
     let filters =
         managed_container_label_filters("tenant-a", [format!("{LABEL_SANDBOX_ID}=sbx-123")]);

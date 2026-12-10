@@ -7,7 +7,9 @@ use std::collections::HashSet;
 use std::io;
 
 use bollard::query_parameters::ListContainersOptionsBuilder;
-use openshell_container_runtime::workload_reference::{Engine, retained_mount_volume};
+use openshell_container_runtime::workload_reference::{
+    Engine, local_volume_option_names_storage, retained_mount_volume,
+};
 use openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferences;
 use openshell_core::proto::compute::v1::{
     ResolveWorkloadReferenceRequest, ResolveWorkloadReferenceResponse,
@@ -34,6 +36,20 @@ pub fn matches_provisioned_workload(
             .resource_claims
             .get("docker.container_id")
             .is_some_and(|id| id == container_id)
+}
+
+/// Whether a named volume is storage that the engine itself keeps.
+///
+/// The driver creates its volumes without options, so a `local` volume that
+/// names its own storage was not made by it.
+pub fn is_engine_private_volume(volume: &bollard::models::Volume, name: &str) -> bool {
+    volume.name == name
+        && volume.driver == "local"
+        && !docker_volume_is_bind_backed(volume)
+        && !volume
+            .options
+            .keys()
+            .any(|option| local_volume_option_names_storage(option))
 }
 
 impl DockerComputeDriver {
@@ -83,10 +99,7 @@ impl DockerComputeDriver {
                 .inspect_volume(name)
                 .await
                 .map_err(io::Error::other)?;
-            if volume.name != name
-                || volume.driver != "local"
-                || docker_volume_is_bind_backed(&volume)
-            {
+            if !is_engine_private_volume(&volume, name) {
                 return Err(io::Error::other(
                     "a retained workload has an unverified volume",
                 ));
