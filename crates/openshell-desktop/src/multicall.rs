@@ -34,6 +34,14 @@ impl Driver {
         }
     }
 
+    /// The driver whose short name is `name` (`docker`, `podman` or `vm`).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Docker, Self::Podman, Self::Vm]
+            .into_iter()
+            .find(|driver| driver.binary_name().strip_prefix("openshell-driver-") == Some(name))
+    }
+
     /// The driver `argv[0]` names, if it names one.
     #[must_use]
     pub fn from_arg0(arg0: &str) -> Option<Self> {
@@ -51,6 +59,18 @@ impl Driver {
 /// `serve` and `preflight`, and `--version`; anything else is a usage error rather than a fall
 /// through to the gateway.
 pub async fn run_driver(args: &[String]) -> Option<i32> {
+    // `openshelld driver <name> <command>` is the same as running the file `openshell-driver-<name>`
+    // with `<command>`: the form a launcher uses when it can run a program with arguments.
+    let renamed;
+    let args = if args.get(1).map(String::as_str) == Some("driver") {
+        let driver = Driver::from_name(args.get(2)?)?;
+        renamed = std::iter::once(driver.binary_name().to_string())
+            .chain(args.iter().skip(3).cloned())
+            .collect::<Vec<_>>();
+        &renamed[..]
+    } else {
+        args
+    };
     let driver = Driver::from_arg0(args.first()?)?;
     if matches!(args.get(1).map(String::as_str), Some("--version" | "-V")) {
         println!("{}", crate::version_string());
@@ -129,6 +149,14 @@ mod tests {
     }
 
     #[test]
+    fn a_driver_has_a_short_name() {
+        assert_eq!(Driver::from_name("docker"), Some(Driver::Docker));
+        assert_eq!(Driver::from_name("vm"), Some(Driver::Vm));
+        assert_eq!(Driver::from_name("openshell-driver-docker"), None);
+        assert_eq!(Driver::from_name("kubernetes"), None);
+    }
+
+    #[test]
     fn binary_names_are_the_ones_the_gateway_resolves() {
         for driver in [Driver::Docker, Driver::Podman, Driver::Vm] {
             assert_eq!(Driver::from_arg0(driver.binary_name()), Some(driver));
@@ -147,6 +175,14 @@ mod tests {
     async fn a_driver_rejects_commands_it_is_not_given() {
         let args = ["openshell-driver-docker".to_string(), "--bogus".to_string()];
         assert_eq!(run_driver(&args).await, Some(2));
+    }
+
+    #[tokio::test]
+    async fn the_driver_command_is_the_same_as_the_driver_name() {
+        let args = ["openshelld", "driver", "docker", "--bogus"].map(String::from);
+        assert_eq!(run_driver(&args).await, Some(2));
+        let args = ["openshelld", "driver", "kubernetes", "serve"].map(String::from);
+        assert_eq!(run_driver(&args).await, None);
     }
 
     #[test]
