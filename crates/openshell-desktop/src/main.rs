@@ -35,6 +35,10 @@ async fn run(raw_args: Vec<String>) -> miette::Result<()> {
         println!("{}", openshell_desktop::version_string());
         return Ok(());
     }
+    // The gateway launches the drivers as `<this file> driver <name>`, so one file carries them.
+    if let Ok(executable) = std::env::current_exe() {
+        openshell_gateway::set_multicall_executable(executable);
+    }
     openshell_desktop::bootstrap::ensure_local_pki_if_needed(&raw_args)?;
     openshell_server::cli::run_cli_with_compute_drivers(
         openshell_gateway::install_default_compute_drivers(),
