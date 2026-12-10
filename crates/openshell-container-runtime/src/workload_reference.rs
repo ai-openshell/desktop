@@ -27,6 +27,16 @@ pub fn retained_mount_volume<'a>(
     ))
 }
 
+/// Whether an option of the engine's `local` volume driver names the volume's storage.
+///
+/// With `type` and `device` the driver mounts what they name, such as an NFS
+/// export or a block device, and needs no `bind` flag in `o` to do it. Such a
+/// volume lives outside the engine's own volume directory.
+#[must_use]
+pub fn local_volume_option_names_storage(option: &str) -> bool {
+    option.eq_ignore_ascii_case("type") || option.eq_ignore_ascii_case("device")
+}
+
 /// Engine whose native container ID is bound to the sandbox generation.
 #[derive(Clone, Copy, Debug)]
 pub enum Engine {
@@ -50,7 +60,7 @@ impl Engine {
         if !trusted_engine_owner(responder.uid, rustix::process::geteuid()) {
             return false;
         }
-        let pid = responder.pid.as_raw_pid();
+        let pid = responder.pid;
         let (Ok(peer), Ok(own)) = (
             tokio::fs::read_to_string(format!("/proc/{pid}/status")).await,
             tokio::fs::read_to_string("/proc/self/status").await,
@@ -68,7 +78,7 @@ impl Engine {
             line.strip_prefix("Name:")
                 .is_some_and(|name| name.trim() == expected)
         }) && in_procfs_pid_namespace(&own, std::process::id())
-            && u32::try_from(pid).is_ok_and(|pid| in_procfs_pid_namespace(&peer, pid))
+            && in_procfs_pid_namespace(&peer, pid)
     }
 
     /// Process references require a Linux engine and Linux procfs.
@@ -165,10 +175,8 @@ fn trusted_engine_owner(engine: rustix::process::Uid, driver: rustix::process::U
 /// With socket activation the listener's `SO_PEERCRED` identifies systemd,
 /// while `SCM_CREDENTIALS` identifies the process that handled the request.
 #[cfg(target_os = "linux")]
-async fn engine_responder(socket: &Path) -> io::Result<rustix::net::UCred> {
-    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recvmsg};
-    use std::io::IoSliceMut;
-    use std::mem::MaybeUninit;
+async fn engine_responder(socket: &Path) -> io::Result<Responder> {
+    use std::os::fd::AsFd as _;
     use tokio::io::{AsyncWriteExt as _, Interest};
     let mut stream = tokio::net::UnixStream::connect(socket).await?;
     rustix::net::sockopt::set_socket_passcred(&stream, true)?;
@@ -176,36 +184,116 @@ async fn engine_responder(socket: &Path) -> io::Result<rustix::net::UCred> {
         .write_all(b"GET /_ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .await?;
     stream
-        .async_io(Interest::READABLE, || {
-            let mut first = [0u8; 1];
-            let mut ancillary = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmCredentials(1))];
-            let mut control = RecvAncillaryBuffer::new(&mut ancillary);
-            let received = recvmsg(
-                &stream,
-                &mut [IoSliceMut::new(&mut first)],
-                &mut control,
-                RecvFlags::DONTWAIT,
-            )?;
-            if received.bytes != 1 || first[0] != b'H' {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "engine did not answer the HTTP ping",
-                ));
-            }
-            control
-                .drain()
-                .find_map(|message| match message {
-                    RecvAncillaryMessage::ScmCredentials(cred) => Some(cred),
-                    _ => None,
-                })
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "engine response has no sender credentials",
-                    )
-                })
-        })
+        .async_io(Interest::READABLE, || receive_responder(stream.as_fd()))
         .await
+}
+
+/// Process that wrote the engine's response, as the kernel reported it.
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct Responder {
+    pid: u32,
+    uid: rustix::process::Uid,
+}
+
+/// Receive the first response byte with the sender credentials that the kernel
+/// attached to it.
+///
+/// The credentials are read as plain integers. The kernel reports PID 0 for a
+/// sender that this PID namespace cannot see, and a decoder that models a PID
+/// as non-zero has no valid value for that report.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+// libc types the control length as `size_t` on glibc and as `socklen_t` on musl.
+#[allow(clippy::useless_conversion)]
+fn receive_responder(socket: std::os::fd::BorrowedFd<'_>) -> io::Result<Responder> {
+    use nix::libc;
+    use std::os::fd::AsRawFd as _;
+
+    // `struct ucred` is three 32-bit fields on every Linux target.
+    const UCRED_BYTES: u32 = 12;
+    const _: () = assert!(size_of::<libc::ucred>() == UCRED_BYTES as usize);
+
+    let invalid = |reason: &'static str| io::Error::new(io::ErrorKind::InvalidData, reason);
+    let mut first = [0u8; 1];
+    let mut data = libc::iovec {
+        iov_base: first.as_mut_ptr().cast(),
+        iov_len: first.len(),
+    };
+    // `u64` storage aligns the buffer for `cmsghdr`.
+    let mut control = [0u64; 8];
+    // SAFETY: `CMSG_SPACE` only does arithmetic on its argument.
+    let space = usize::try_from(unsafe { libc::CMSG_SPACE(UCRED_BYTES) })
+        .ok()
+        .filter(|space| *space <= size_of_val(&control))
+        .ok_or_else(|| invalid("unexpected control message layout"))?;
+    // SAFETY: an all-zero `msghdr` is valid: null pointers and zero lengths.
+    let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+    message.msg_iov = &raw mut data;
+    message.msg_iovlen = 1;
+    message.msg_control = control.as_mut_ptr().cast();
+    // Room for the credentials alone, so the kernel discards a descriptor that
+    // a peer attaches and does not install it in this process.
+    message.msg_controllen = space.try_into().map_err(io::Error::other)?;
+    let received = loop {
+        // SAFETY: `message` points at `first` and `control`, which are live and
+        // writable for the lengths set above. A failed call leaves `message`
+        // as it was, so the next pass can use it again.
+        let received =
+            unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, libc::MSG_DONTWAIT) };
+        if received >= 0 {
+            break received;
+        }
+        let error = io::Error::last_os_error();
+        // A signal that interrupts the call read nothing, so the call runs
+        // again. A socket that is not ready yet reports `WouldBlock`, which
+        // the caller's readiness loop retries.
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    };
+    if received != 1 || first[0] != b'H' {
+        return Err(invalid("engine did not answer the HTTP ping"));
+    }
+    // SAFETY: `message` still describes `control`. A header that is not null
+    // lies inside the control bytes that the kernel wrote there.
+    let header = unsafe { libc::CMSG_FIRSTHDR(&raw const message) };
+    if header.is_null() || message.msg_flags & libc::MSG_CTRUNC != 0 {
+        return Err(invalid("engine response has no sender credentials"));
+    }
+    // SAFETY: `header` is not null and points at a `cmsghdr` inside `control`.
+    let (level, kind) = unsafe { ((*header).cmsg_level, (*header).cmsg_type) };
+    if level != libc::SOL_SOCKET || kind != libc::SCM_CREDENTIALS {
+        return Err(invalid("engine response has no sender credentials"));
+    }
+    // SAFETY: `header` is the first header in `control`, whose initialized
+    // storage holds at least a header and a `ucred`, so the read stays inside
+    // it. `read_unaligned` assumes nothing about the payload's alignment, and
+    // every bit pattern is a valid `ucred`.
+    let credentials = unsafe {
+        libc::CMSG_DATA(header)
+            .cast::<libc::ucred>()
+            .read_unaligned()
+    };
+    responder_from(credentials)
+}
+
+/// Refuse a responder that the kernel could not name in this PID namespace.
+#[cfg(target_os = "linux")]
+fn responder_from(credentials: nix::libc::ucred) -> io::Result<Responder> {
+    let pid = u32::try_from(credentials.pid)
+        .ok()
+        .filter(|pid| *pid != 0)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "engine responder is outside this PID namespace",
+            )
+        })?;
+    Ok(Responder {
+        pid,
+        uid: rustix::process::Uid::from_raw(credentials.uid),
+    })
 }
 
 #[cfg(test)]
@@ -250,17 +338,43 @@ mod tests {
                 .stdout(Stdio::from(output))
                 .spawn()
                 .unwrap();
-            let pid = i32::try_from(child.id().unwrap()).unwrap();
+            let pid = child.id().unwrap();
             assert!(child.wait().await.unwrap().success());
             pid
         });
         let responder = engine_responder(&socket).await.unwrap();
-        assert_eq!(responder.pid.as_raw_pid(), server.await.unwrap());
-        assert_ne!(
-            u32::try_from(responder.pid.as_raw_pid()).unwrap(),
-            std::process::id()
-        );
+        assert_eq!(responder.pid, server.await.unwrap());
+        assert_ne!(responder.pid, std::process::id());
         assert_eq!(responder.uid, rustix::process::getuid());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_responder_outside_this_pid_namespace_is_refused() {
+        use nix::libc::ucred;
+        let named = |pid| {
+            super::responder_from(ucred {
+                pid,
+                uid: 0,
+                gid: 0,
+            })
+        };
+        // The kernel reports PID 0 for a sender it cannot name here.
+        assert!(named(0).is_err());
+        assert!(named(-1).is_err());
+        assert_eq!(named(42).unwrap().pid, 42);
+    }
+
+    #[test]
+    fn local_volume_options_that_name_storage_are_recognized() {
+        use super::local_volume_option_names_storage;
+        for option in ["type", "device", "Device"] {
+            assert!(local_volume_option_names_storage(option));
+        }
+        // The engine's own volumes carry at most mount flags.
+        for option in ["o", "size", "devices"] {
+            assert!(!local_volume_option_names_storage(option));
+        }
     }
 
     #[cfg(target_os = "linux")]

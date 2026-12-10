@@ -7,7 +7,9 @@ use crate::client::{ContainerInspect, PodmanClient};
 use crate::container::{LABEL_MANAGED, LABEL_MANAGED_FILTER, LABEL_SANDBOX_ID};
 use crate::driver::podman_volume_is_bind_backed;
 use crate::isolation::{LABEL_ROLE, WORKLOAD_FILTER};
-use openshell_container_runtime::workload_reference::{Engine, retained_mount_volume};
+use openshell_container_runtime::workload_reference::{
+    Engine, local_volume_option_names_storage, retained_mount_volume,
+};
 use openshell_core::ComputeDriverError;
 use openshell_core::proto::compute::v1::ResolveWorkloadReferenceResponse;
 use serde::{Deserialize, Serialize};
@@ -94,7 +96,15 @@ pub async fn check_retained_workload_mounts(client: &PodmanClient) -> io::Result
             .inspect_volume(&name)
             .await
             .map_err(io::Error::other)?;
-        if volume.name != name || volume.driver != "local" || podman_volume_is_bind_backed(&volume)
+        // The driver creates its volumes with ownership flags in `o` alone, so
+        // a volume that names its own storage was not made by it.
+        if volume.name != name
+            || volume.driver != "local"
+            || podman_volume_is_bind_backed(&volume)
+            || volume
+                .options
+                .keys()
+                .any(|option| local_volume_option_names_storage(option))
         {
             return Err(io::Error::other(
                 "a retained workload has an unverified volume",
@@ -547,25 +557,49 @@ mod tests {
 
     #[tokio::test]
     async fn retained_workload_mounts_are_checked_after_host_binds_are_disabled() {
-        let (socket, _, stub) = spawn_podman_stub(
-            "retained-mount",
-            vec![
-                StubResponse::new(StatusCode::OK, r#"[{"Id":"old","State":"exited"}]"#),
-                StubResponse::new(
-                    StatusCode::OK,
-                    r#"{"Id":"old","Name":"workload","State":{"Status":"exited","Running":false},"Mounts":[{"Type":"volume","RW":true,"Name":"retained"}]}"#,
-                ),
-                StubResponse::new(
-                    StatusCode::OK,
-                    r#"{"Name":"retained","Driver":"local","Options":{"o":"rbind"}}"#,
-                ),
-            ],
-        );
-        assert!(
-            check_retained_workload_mounts(&PodmanClient::new(socket))
-                .await
-                .is_err()
-        );
-        stub.await.unwrap();
+        for (stub_name, volume, verified) in [
+            (
+                "retained-owned",
+                r#"{"Name":"retained","Driver":"local","Options":{"o":"uid=1000,gid=1000"}}"#,
+                true,
+            ),
+            (
+                "retained-bind",
+                r#"{"Name":"retained","Driver":"local","Options":{"o":"rbind"}}"#,
+                false,
+            ),
+            // No bind flag, yet the volume mounts the export that it names.
+            (
+                "retained-export",
+                r#"{"Name":"retained","Driver":"local","Options":{"type":"nfs","device":":/export","o":"addr=127.0.0.1"}}"#,
+                false,
+            ),
+        ] {
+            let (socket, requests, stub) = spawn_podman_stub(
+                stub_name,
+                vec![
+                    StubResponse::new(StatusCode::OK, r#"[{"Id":"old","State":"exited"}]"#),
+                    StubResponse::new(
+                        StatusCode::OK,
+                        r#"{"Id":"old","Name":"workload","State":{"Status":"exited","Running":false},"Mounts":[{"Type":"volume","RW":true,"Name":"retained"}]}"#,
+                    ),
+                    StubResponse::new(StatusCode::OK, volume),
+                ],
+            );
+            assert_eq!(
+                check_retained_workload_mounts(&PodmanClient::new(socket))
+                    .await
+                    .is_ok(),
+                verified,
+                "{stub_name}"
+            );
+            stub.await.unwrap();
+            // A retained workload is usually stopped, so the scan must ask for
+            // stopped containers too.
+            assert!(
+                requests.lock().unwrap()[0].contains("all=true"),
+                "{stub_name}"
+            );
+        }
     }
 }
