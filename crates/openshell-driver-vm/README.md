@@ -14,6 +14,8 @@ binaries.
 
 The driver embeds libkrun, libkrunfw, the guest OCI unpacker, the portable guest sandbox, and the custom kernel runtime. Each sandbox boots from a cached immutable bootstrap ext4 root disk plus a per-sandbox writable overlay disk. When the requested sandbox image differs from the bootstrap image, the driver prepares a read-only image ext4 disk inside a bootstrap VM and mounts that unpacked rootfs as the sandbox lowerdir.
 
+Guest init sets up missing `/dev/fd` and standard-stream links after attempting to mount procfs and devtmpfs. It preserves links to the matching `/proc/self/fd` paths and standard-stream links through absolute or relative `dev/fd` references such as `/dev/fd/0` and `fd/0`. These links refer to the process that opens them. Conflicting entries stop boot. If a missing link cannot be created, such as when `/dev` is read-only, guest init logs a warning and continues. Bash process substitution still needs a working `/dev/fd` when it reads the init manifest.
+
 ## How it fits together
 
 Caller driver config is disabled by default, including upload workflows
