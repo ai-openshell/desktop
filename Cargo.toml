@@ -13,22 +13,24 @@ license = "Apache-2.0"
 repository = "https://github.com/NVIDIA/OpenShell"
 
 [workspace.dependencies]
-# OpenShell platform crates, pinned to one commit of ai-openshell/openshell: the main commit that merged PR 5695.
+# OpenShell platform crates, pinned to one commit of ai-openshell/openshell: the head of
+# ai-openshell/openshell PR 6458 (multicall driver launch), on top of the main commit that merged PR 6364.
+# Until that merges this is not a main commit, so there is no test-inputs bundle for it.
 # It has the driver launch protocol and SDK (PR 5914), which the drivers here build on, and the
 # openshell-container-runtime crate (PR 6023).
-openshell-core = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false }
-openshell-isolation-interface = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-sandbox-backend = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-otel = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-driver-sdk = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-driver-launch = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-crypto = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false, features = ["aws-lc"] }
-openshell-bootstrap = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-gateway = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false, features = ["driver-launcher"] }
-openshell-server = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false }
+openshell-core = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e", default-features = false }
+openshell-isolation-interface = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-sandbox-backend = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-otel = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-driver-sdk = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-driver-launch = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-crypto = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e", default-features = false, features = ["aws-lc"] }
+openshell-bootstrap = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e" }
+openshell-gateway = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e", default-features = false, features = ["driver-launcher"] }
+openshell-server = { git = "https://github.com/ai-openshell/openshell", rev = "8cd2bc7993e0257bbb23fed7deac2d6cccee4a1e", default-features = false }
 openshell-container-runtime = { path = "crates/openshell-container-runtime" }
 
 tokio = { version = "1.53.3", features = ["full"] }
