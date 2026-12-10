@@ -276,6 +276,13 @@ development override.
 
 ## Logs and debugging
 
+The driver sets `OPENSHELL_SUPERVISOR_LOG_DIRECTORY` to
+`<state-dir>/<sandbox-id>/logs` for the host supervisor. A supervisor build that
+supports structured history writes there instead of requiring access to the
+host's `/var/log`. These files stay outside the guest filesystem and follow the
+lifetime of the sandbox's driver-state directory. This does not add durable
+shipping or recovery after that directory is removed.
+
 Raise log verbosity for both processes:
 
 ```shell
