@@ -33,10 +33,15 @@ runs:
       run: |
         set -euo pipefail
         ref="ghcr.io/ai-openshell/openshell/test-inputs:${TEST_INPUTS}"
-        echo "${GH_TOKEN}" | oras login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+        # The login lives in a registry config of its own, removed when this step exits, so the
+        # token is never in the runner's default Docker or ORAS configuration where later steps
+        # (which run downloaded artifacts) could read it.
+        registry_config="$(mktemp -d)/config.json"
+        trap 'rm -rf "$(dirname "$registry_config")"' EXIT
+        echo "${GH_TOKEN}" | oras login ghcr.io --registry-config "$registry_config" -u "${GITHUB_ACTOR}" --password-stdin
         rm -rf "$BUNDLE"
         mkdir -p "$BUNDLE"
-        oras pull "$ref" --output "$BUNDLE" || {
+        oras pull "$ref" --registry-config "$registry_config" --output "$BUNDLE" || {
           echo "::error::Could not pull ${ref}. Is there a Release Dev or Branch E2E run of that commit, and can the token read the package?"
           exit 1
         }
