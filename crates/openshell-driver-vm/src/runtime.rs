@@ -10,9 +10,11 @@ use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use crate::{embedded_runtime, ffi, procguard, rootfs};
+use crate::{procguard, rootfs};
 
 pub const VM_RUNTIME_DIR_ENV: &str = "OPENSHELL_VM_RUNTIME_DIR";
+/// Path of the guest kernel image libkrun boots.
+pub const VM_KERNEL_IMAGE_ENV: &str = "OPENSHELL_VM_KERNEL_IMAGE";
 const KRUN_INIT_PID1_ENV: &str = "KRUN_INIT_PID1=1";
 
 /// PID of the VM worker process (libkrun fork or QEMU). Zero when not running.
@@ -328,12 +330,11 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     check_kvm_access()?;
 
-    let runtime_dir = configured_runtime_dir()?;
-    validate_runtime_dir(&runtime_dir)?;
-    configure_runtime_loader_env(&runtime_dir)?;
+    let kernel_image = configured_kernel_image()?;
     raise_nofile_limit();
 
-    let vm = VmContext::create(&runtime_dir, config.log_level)?;
+    let vm = VmContext::create(config.log_level)?;
+    vm.set_kernel(&kernel_image)?;
     vm.set_vm_config(config.vcpus, config.mem_mib)?;
     vm.set_disks(
         &config.root_disk,
@@ -421,64 +422,15 @@ fn libkrun_guest_env(config: &VmLaunchConfig) -> Vec<String> {
     env
 }
 
-pub fn validate_runtime_dir(dir: &Path) -> Result<(), String> {
-    if !dir.is_dir() {
-        return Err(format!(
-            "VM runtime not found at {}. Run `mise run vm:setup` or set {VM_RUNTIME_DIR_ENV}",
-            dir.display()
-        ));
-    }
-
-    embedded_runtime::validate_runtime_dir(dir)
-}
-
-pub fn configured_runtime_dir() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os(VM_RUNTIME_DIR_ENV) {
-        return Ok(PathBuf::from(path));
-    }
-    embedded_runtime::ensure_runtime_extracted()
-}
-
 fn qemu_runtime_dir() -> Result<PathBuf, String> {
-    configured_runtime_dir().map_err(|_| {
-        "QEMU backend requires OPENSHELL_VM_RUNTIME_DIR to be set (pointing to a directory \
-         containing vmlinux). Set the env var or run `mise run vm:setup`."
-            .to_string()
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn configure_runtime_loader_env(runtime_dir: &Path) -> Result<(), String> {
-    let existing = std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH");
-    let mut paths = vec![runtime_dir.to_path_buf()];
-    if let Some(existing) = existing {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    let joined =
-        std::env::join_paths(paths).map_err(|e| format!("join DYLD_FALLBACK_LIBRARY_PATH: {e}"))?;
-    unsafe {
-        std::env::set_var("DYLD_FALLBACK_LIBRARY_PATH", joined);
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn configure_runtime_loader_env(runtime_dir: &Path) -> Result<(), String> {
-    let existing = std::env::var_os("LD_LIBRARY_PATH");
-    let mut paths = vec![runtime_dir.to_path_buf()];
-    if let Some(existing) = existing {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    let joined = std::env::join_paths(paths).map_err(|e| format!("join LD_LIBRARY_PATH: {e}"))?;
-    unsafe {
-        std::env::set_var("LD_LIBRARY_PATH", joined);
-    }
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn configure_runtime_loader_env(_runtime_dir: &Path) -> Result<(), String> {
-    Ok(())
+    std::env::var_os(VM_RUNTIME_DIR_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            format!(
+                "QEMU backend requires {VM_RUNTIME_DIR_ENV} to be set (pointing to a directory \
+                 containing vmlinux)"
+            )
+        })
 }
 
 fn raise_nofile_limit() {
@@ -494,51 +446,76 @@ fn raise_nofile_limit() {
     }
 }
 
-fn clamp_log_level(level: u32) -> u32 {
-    match level {
-        0 => ffi::KRUN_LOG_LEVEL_OFF,
-        1 => ffi::KRUN_LOG_LEVEL_ERROR,
-        2 => ffi::KRUN_LOG_LEVEL_WARN,
-        3 => ffi::KRUN_LOG_LEVEL_INFO,
-        4 => ffi::KRUN_LOG_LEVEL_DEBUG,
-        _ => ffi::KRUN_LOG_LEVEL_TRACE,
+// Values from libkrun.h; the crate keeps its own copies private.
+const KRUN_LOG_TARGET_DEFAULT: i32 = -1;
+const KRUN_LOG_LEVEL_TRACE: u32 = 5;
+const KRUN_LOG_STYLE_AUTO: u32 = 0;
+const KRUN_LOG_OPTION_NO_ENV: u32 = 1;
+// x86_64 takes the gzip-compressed ELF inside a bzImage, arm64 the raw Image.
+#[cfg(target_arch = "x86_64")]
+const KRUN_KERNEL_FORMAT: u32 = 4;
+#[cfg(target_arch = "aarch64")]
+const KRUN_KERNEL_FORMAT: u32 = 0;
+
+pub fn configured_kernel_image() -> Result<PathBuf, String> {
+    let path = std::env::var_os(VM_KERNEL_IMAGE_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{VM_KERNEL_IMAGE_ENV} must point at the guest kernel image"))?;
+    if !path.is_file() {
+        return Err(format!("guest kernel image not found: {}", path.display()));
     }
+    Ok(path)
 }
 
 struct VmContext {
-    krun: &'static ffi::LibKrun,
     ctx_id: u32,
 }
 
 impl VmContext {
-    fn create(runtime_dir: &Path, log_level: u32) -> Result<Self, String> {
-        let krun = ffi::libkrun(runtime_dir)?;
+    fn create(log_level: u32) -> Result<Self, String> {
         check(
             unsafe {
-                (krun.krun_init_log)(
-                    ffi::KRUN_LOG_TARGET_DEFAULT,
-                    clamp_log_level(log_level),
-                    ffi::KRUN_LOG_STYLE_AUTO,
-                    ffi::KRUN_LOG_OPTION_NO_ENV,
+                krun::krun_init_log(
+                    KRUN_LOG_TARGET_DEFAULT,
+                    log_level.min(KRUN_LOG_LEVEL_TRACE),
+                    KRUN_LOG_STYLE_AUTO,
+                    KRUN_LOG_OPTION_NO_ENV,
                 )
             },
             "krun_init_log",
         )?;
 
-        let ctx_id = unsafe { (krun.krun_create_ctx)() };
+        let ctx_id = krun::krun_create_ctx();
         if ctx_id < 0 {
             return Err(format!("krun_create_ctx failed with error code {ctx_id}"));
         }
 
         Ok(Self {
-            krun,
             ctx_id: ctx_id.cast_unsigned(),
         })
     }
 
+    fn set_kernel(&self, kernel_image: &Path) -> Result<(), String> {
+        let kernel_c = path_to_cstring(kernel_image)?;
+        // A null initramfs and cmdline keep libkrun's own boot flow: its init
+        // on a virtiofs root, then the switch to the block root.
+        check(
+            unsafe {
+                krun::krun_set_kernel(
+                    self.ctx_id,
+                    kernel_c.as_ptr(),
+                    KRUN_KERNEL_FORMAT,
+                    ptr::null(),
+                    ptr::null(),
+                )
+            },
+            "krun_set_kernel",
+        )
+    }
+
     fn set_vm_config(&self, vcpus: u8, mem_mib: u32) -> Result<(), String> {
         check(
-            unsafe { (self.krun.krun_set_vm_config)(self.ctx_id, vcpus, mem_mib) },
+            krun::krun_set_vm_config(self.ctx_id, vcpus, mem_mib),
             "krun_set_vm_config",
         )
     }
@@ -553,12 +530,7 @@ impl VmContext {
         let block_id_c = CString::new("root").map_err(|e| format!("invalid block id: {e}"))?;
         check(
             unsafe {
-                (self.krun.krun_add_disk)(
-                    self.ctx_id,
-                    block_id_c.as_ptr(),
-                    root_disk_c.as_ptr(),
-                    true,
-                )
+                krun::krun_add_disk(self.ctx_id, block_id_c.as_ptr(), root_disk_c.as_ptr(), true)
             },
             "krun_add_disk",
         )?;
@@ -568,7 +540,7 @@ impl VmContext {
             CString::new("overlay").map_err(|e| format!("invalid block id: {e}"))?;
         check(
             unsafe {
-                (self.krun.krun_add_disk)(
+                krun::krun_add_disk(
                     self.ctx_id,
                     overlay_block_id_c.as_ptr(),
                     overlay_disk_c.as_ptr(),
@@ -584,7 +556,7 @@ impl VmContext {
                 CString::new("image").map_err(|e| format!("invalid image block id: {e}"))?;
             check(
                 unsafe {
-                    (self.krun.krun_add_disk)(
+                    krun::krun_add_disk(
                         self.ctx_id,
                         image_block_id_c.as_ptr(),
                         image_disk_c.as_ptr(),
@@ -603,7 +575,7 @@ impl VmContext {
             CString::new("ro").map_err(|e| format!("invalid root disk options: {e}"))?;
         check(
             unsafe {
-                (self.krun.krun_set_root_disk_remount)(
+                krun::krun_set_root_disk_remount(
                     self.ctx_id,
                     device_c.as_ptr(),
                     fstype_c.as_ptr(),
@@ -617,21 +589,21 @@ impl VmContext {
     fn set_workdir(&self, workdir: &str) -> Result<(), String> {
         let workdir_c = CString::new(workdir).map_err(|e| format!("invalid workdir: {e}"))?;
         check(
-            unsafe { (self.krun.krun_set_workdir)(self.ctx_id, workdir_c.as_ptr()) },
+            unsafe { krun::krun_set_workdir(self.ctx_id, workdir_c.as_ptr()) },
             "krun_set_workdir",
         )
     }
 
     fn disable_implicit_vsock(&self) -> Result<(), String> {
         check(
-            unsafe { (self.krun.krun_disable_implicit_vsock)(self.ctx_id) },
+            krun::krun_disable_implicit_vsock(self.ctx_id),
             "krun_disable_implicit_vsock",
         )
     }
 
     fn add_vsock(&self, tsi_features: u32) -> Result<(), String> {
         check(
-            unsafe { (self.krun.krun_add_vsock)(self.ctx_id, tsi_features) },
+            krun::krun_add_vsock(self.ctx_id, tsi_features),
             "krun_add_vsock",
         )
     }
@@ -640,7 +612,7 @@ impl VmContext {
         let socket_c = path_to_cstring(&port_map.host_socket)?;
         check(
             unsafe {
-                (self.krun.krun_add_vsock_port2)(
+                krun::krun_add_vsock_port2(
                     self.ctx_id,
                     port_map.guest_port,
                     socket_c.as_ptr(),
@@ -654,7 +626,7 @@ impl VmContext {
     fn set_console_output(&self, path: &Path) -> Result<(), String> {
         let console_c = path_to_cstring(path)?;
         check(
-            unsafe { (self.krun.krun_set_console_output)(self.ctx_id, console_c.as_ptr()) },
+            unsafe { krun::krun_set_console_output(self.ctx_id, console_c.as_ptr()) },
             "krun_set_console_output",
         )
     }
@@ -668,7 +640,7 @@ impl VmContext {
 
         check(
             unsafe {
-                (self.krun.krun_set_exec)(
+                krun::krun_set_exec(
                     self.ctx_id,
                     exec_c.as_ptr(),
                     argv_ptrs.as_ptr(),
@@ -687,12 +659,9 @@ impl VmContext {
         const SEMANTICS_SIMPLIFIED: u32 = 1;
         let tag_c = CString::new(tag).map_err(|e| format!("invalid virtiofs tag: {e}"))?;
         let path_c = path_to_cstring(host_path)?;
-        let add_virtiofs4 = *self.krun.krun_add_virtiofs4.as_ref().map_err(|err| {
-            format!("VM bind mounts need a libkrun runtime with virtiofs support: {err}")
-        })?;
         check(
             unsafe {
-                add_virtiofs4(
+                krun::krun_add_virtiofs4(
                     self.ctx_id,
                     tag_c.as_ptr(),
                     path_c.as_ptr(),
@@ -706,13 +675,13 @@ impl VmContext {
     }
 
     fn start_enter(&self) -> i32 {
-        unsafe { (self.krun.krun_start_enter)(self.ctx_id) }
+        krun::krun_start_enter(self.ctx_id)
     }
 }
 
 impl Drop for VmContext {
     fn drop(&mut self) {
-        let ret = unsafe { (self.krun.krun_free_ctx)(self.ctx_id) };
+        let ret = krun::krun_free_ctx(self.ctx_id);
         if ret < 0 {
             eprintln!(
                 "warning: krun_free_ctx({}) failed with code {ret}",
