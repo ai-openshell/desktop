@@ -2,7 +2,7 @@
 
 # Builds the macOS binaries of this repository the way OpenShell's build-binaries-macos.yml builds
 # its release binaries: release profile, cargo-auditable, in the flake's development shell. Only
-# openshelld is built, with its default drivers linked in.
+# openshelld is built, with the container drivers linked in.
 
 name: Build macOS Binaries
 
@@ -50,8 +50,6 @@ jobs:
           package: ${{ matrix.package }}
           binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
-          # Default features, as shipped. Without OPENSHELL_VM_RUNTIME_COMPRESSED_DIR the VM driver
-          # embeds stubs instead of libkrun and the VM runtimes, so it does not boot VMs here.
-          # --version names the gateway's package, not "openshelld", so skip the name check.
+          extra-cargo-flags: --no-default-features --features driver-docker,driver-podman
           run-check: "false"
           cargo-version: ${{ inputs.cargo-version }}
