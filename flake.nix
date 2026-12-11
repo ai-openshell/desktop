@@ -22,6 +22,9 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The guest kernel the VM driver boots. It keeps its own nixpkgs so the kernel is the one
+    # that repository builds and tests.
+    sandbox-kernels.url = "github:ai-openshell/sandbox-kernels/feat/kernel-options";
   };
 
   outputs =
@@ -29,6 +32,7 @@
       flake-utils,
       nixpkgs,
       rust-overlay,
+      sandbox-kernels,
       ...
     }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
@@ -97,7 +101,20 @@
 
         devShells.default = pkgs.mkShellNoCC {
           packages = [ rustToolchain ] ++ devShellPackages;
-          env = pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (builtins.attrValues toolchains);
+          env =
+            pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (builtins.attrValues toolchains)
+            // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+              let
+                guestToolchain = toolchains."${pkgs.stdenv.hostPlatform.parsed.cpu.name}-musl";
+              in
+              {
+                OPENSHELL_VM_KERNEL_IMAGE = "${
+                  sandbox-kernels.packages.${system}.linux-lts
+                }/${sandbox-kernels.packages.${system}.linux-lts.target}";
+                # libkrun compiles its guest init as a static binary.
+                CC_LINUX = "${guestToolchain}/bin/${guestToolchain.target}-cc";
+              }
+            );
         };
       }
     );
