@@ -64,6 +64,21 @@ Setup of the workflow, once, by a repository admin:
    `OPENSHELL_ARTIFACTS_TOKEN` secret has `read:packages`.
 4. A first run with `dry-run` checked.
 
+The secrets belong to the environment, not the repository: `gh secret list --env openshell-bump`
+must list both names (an environment secret is empty in a run that doesn't name the environment,
+and repository secrets are not read for it). A missing one fails the run at "Check the App is
+configured". Set them without echoing the values, and limit the environment to `main`:
+
+```sh
+gh secret set OPENSHELL_BUMP_CLIENT_ID --env openshell-bump -R ai-openshell/desktop
+gh secret set OPENSHELL_BUMP_PRIVATE_KEY --env openshell-bump -R ai-openshell/desktop < app.pem
+gh api -X PUT repos/ai-openshell/desktop/environments/openshell-bump \
+  -F deployment_branch_policy[protected_branches]=false \
+  -F deployment_branch_policy[custom_branch_policies]=true
+gh api -X POST repos/ai-openshell/desktop/environments/openshell-bump/deployment-branch-policies \
+  -f name=main -f type=branch
+```
+
 A manual run of Driver Build and Test can override the commit (`openshell-rev`) and the bundle
 (`openshell-test-inputs`) to try another gateway, tmachine and test runner without moving the pin.
 The override doesn't reach the suites, which still build against the testkit at the pinned commit;

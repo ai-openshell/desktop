@@ -28,7 +28,7 @@ concurrency:
 jobs:
   bump:
     name: Open the pin bump pull request
-    # The App's secrets are in the openshell-bump environment, which only main can deploy to.
+    # The App's secrets are in the openshell-bump environment, which is limited to main.
     if: ${{ github.ref == 'refs/heads/main' }}
     environment: openshell-bump
     runs-on: ubuntu-24.04
@@ -48,6 +48,20 @@ jobs:
       # rust-toolchain.toml pins the toolchain; only cargo metadata runs.
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
+
+      # An unset secret otherwise surfaces as an empty input in the next step.
+      - name: Check the App is configured
+        env:
+          CLIENT_ID: ${{ secrets.OPENSHELL_BUMP_CLIENT_ID }}
+          PRIVATE_KEY: ${{ secrets.OPENSHELL_BUMP_PRIVATE_KEY }}
+        run: |
+          missing=
+          if [ -z "$CLIENT_ID" ]; then missing="$missing OPENSHELL_BUMP_CLIENT_ID"; fi
+          if [ -z "$PRIVATE_KEY" ]; then missing="$missing OPENSHELL_BUMP_PRIVATE_KEY"; fi
+          if [ -n "$missing" ]; then
+            echo "::error::Not set in the openshell-bump environment:${missing}. See CONTRIBUTING.md (OpenShell versions) for the setup."
+            exit 1
+          fi
 
       # A push by the App, unlike one with GITHUB_TOKEN, runs the pull request's checks.
       - id: app-token
