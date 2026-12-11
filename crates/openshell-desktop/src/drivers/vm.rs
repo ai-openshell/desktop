@@ -7,7 +7,9 @@ use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServ
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
-use openshell_driver_vm::{VmDriver, VmDriverConfig, validate_kernel_path};
+use openshell_driver_vm::{
+    VmDriver, VmDriverConfig, validate_kernel_path, validate_sandbox_bin_path,
+};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
@@ -42,6 +44,9 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         Err(error) => return DriverDetection::InvalidConfig(error.to_string()),
     };
     if let Err(reason) = validate_kernel_path(settings.kernel_path.as_deref()) {
+        return DriverDetection::Unavailable(reason);
+    }
+    if let Err(reason) = validate_sandbox_bin_path(settings.sandbox_bin_path.as_deref()) {
         return DriverDetection::Unavailable(reason);
     }
 
@@ -202,6 +207,7 @@ impl VmFactory {
             default_image: settings.default_image,
             bootstrap_image: settings.bootstrap_image,
             kernel_path: settings.kernel_path,
+            sandbox_bin_path: settings.sandbox_bin_path,
             bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
             log_level: context.gateway_log_level().to_string(),
             krun_log_level: settings.krun_log_level,
@@ -271,5 +277,35 @@ mod tests {
             };
             assert!(reason.contains("kernel_path"), "{reason}");
         }
+    }
+
+    #[test]
+    fn the_driver_is_unavailable_when_the_sandbox_binary_is_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let kernel = dir.path().join("bzImage");
+        std::fs::write(&kernel, b"kernel").unwrap();
+        let script = dir.path().join("openshell-sandbox");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+        let mut table = toml::map::Map::new();
+        table.insert(
+            "kernel_path".to_string(),
+            kernel.to_str().unwrap().into(),
+        );
+        table.insert(
+            "sandbox_bin_path".to_string(),
+            script.to_str().unwrap().into(),
+        );
+
+        let detection = detect(&DriverDetectionContext {
+            table: &table,
+            driver_dir: None,
+            gateway_log_level: "info",
+        });
+
+        let DriverDetection::Unavailable(reason) = detection else {
+            panic!("a non-ELF sandbox binary must make the driver unavailable");
+        };
+        assert!(reason.contains("sandbox_bin_path"), "{reason}");
+        assert!(reason.contains("not a Linux ELF executable"), "{reason}");
     }
 }

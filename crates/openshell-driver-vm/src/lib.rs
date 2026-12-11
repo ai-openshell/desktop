@@ -32,6 +32,8 @@ mod rootfs;
 #[cfg(feature = "compute-driver")]
 mod runtime;
 #[cfg(feature = "compute-driver")]
+mod sandbox_binary;
+#[cfg(feature = "compute-driver")]
 pub mod settings;
 #[cfg(feature = "compute-driver")]
 mod shared;
@@ -49,3 +51,5 @@ pub use runtime::{
     VM_RUNTIME_DIR_ENV, VmBackend, VmLaunchConfig, VmMount, VsockPortMap, run_vm,
     validate_kernel_path,
 };
+#[cfg(feature = "compute-driver")]
+pub use sandbox_binary::validate_sandbox_bin_path;

@@ -30,6 +30,7 @@ use crate::rootfs::{
     set_rootfs_image_file_mode, validate_host_supervisor, write_rootfs_image_file,
 };
 use crate::runtime::VmBackend;
+use crate::sandbox_binary::{load_sandbox_binary, validate_sandbox_bin_path};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use bollard::Docker;
 use bollard::errors::Error as BollardError;
@@ -359,6 +360,11 @@ pub struct VmDriverConfig {
     pub default_image: String,
     pub bootstrap_image: String,
     pub kernel_path: Option<PathBuf>,
+    /// Host path to the static Linux `openshell-sandbox` binary installed in
+    /// every guest. Required: the driver embeds no sandbox binary. Image
+    /// preparation workers read it, so the path is part of their request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_bin_path: Option<PathBuf>,
     /// Per-image byte limit for host extraction of registry bootstrap layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
@@ -445,6 +451,7 @@ impl std::fmt::Debug for VmDriverConfig {
             .field("default_image", &self.default_image)
             .field("bootstrap_image", &self.bootstrap_image)
             .field("kernel_path", &self.kernel_path)
+            .field("sandbox_bin_path", &self.sandbox_bin_path)
             .field(
                 "bootstrap_extraction_max_bytes",
                 &self.bootstrap_extraction_max_bytes,
@@ -524,6 +531,7 @@ impl Default for VmDriverConfig {
             default_image: String::new(),
             bootstrap_image: String::new(),
             kernel_path: None,
+            sandbox_bin_path: None,
             bootstrap_extraction_max_bytes: None,
             log_level: "info".to_string(),
             krun_log_level: 1,
@@ -1238,6 +1246,7 @@ impl VmDriver {
         validate_openshell_endpoint(&config.grpc_endpoint)?;
         let _ = config.tls_paths()?;
         initialize_additional_ca_snapshot(&mut config)?;
+        validate_sandbox_bin_path(config.sandbox_bin_path.as_deref())?;
         config.state_dir = absolute_state_dir(&config.state_dir)?;
         let kernel = if let Some(path) = config.kernel_path.clone() {
             Some(
@@ -3829,6 +3838,9 @@ impl VmDriver {
         image_ref: &str,
     ) -> Result<String, Status> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
+        // Read once, so the cache key and the rootfs come from the same bytes.
+        let sandbox_binary = load_sandbox_binary(self.config.sandbox_bin_path.as_deref())
+            .map_err(Status::failed_precondition)?;
         if let Some((engine, image_identity)) =
             self.resolve_local_container_image(image_ref).await?
         {
@@ -3838,6 +3850,7 @@ impl VmDriver {
                     image_ref,
                     &engine,
                     &image_identity,
+                    &sandbox_binary,
                 )
                 .await;
             return span_status.finish(result);
@@ -3849,6 +3862,7 @@ impl VmDriver {
                 image_ref,
                 &registry_client(),
                 &registry_auth(image_ref)?,
+                &sandbox_binary,
             )
             .await,
         )
@@ -3897,6 +3911,7 @@ impl VmDriver {
         image_ref: &str,
         client: &OciClient,
         auth: &RegistryAuth,
+        sandbox_binary: &[u8],
     ) -> Result<String, Status> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
         info!(image_ref = %image_ref, "vm driver: ensuring cached root disk image (registry)");
@@ -3908,7 +3923,7 @@ impl VmDriver {
         // network round trip, and keeps booting while the registry is down.
         // Tags still resolve through the registry below.
         if let Some(digest) = reference.digest() {
-            let image_identity = bootstrap_image_cache_identity(digest);
+            let image_identity = bootstrap_image_cache_identity(digest, sandbox_binary);
             let image_path = image_cache_rootfs_image(&self.config.state_dir, &image_identity);
             if tokio::fs::metadata(&image_path).await.is_ok() {
                 info!(
@@ -3967,7 +3982,7 @@ impl VmDriver {
             image_identity = %source_image_identity,
             "vm driver: manifest digest resolved"
         );
-        let image_identity = bootstrap_image_cache_identity(&source_image_identity);
+        let image_identity = bootstrap_image_cache_identity(&source_image_identity, sandbox_binary);
         let image_path = image_cache_rootfs_image(&self.config.state_dir, &image_identity);
 
         if tokio::fs::metadata(&image_path).await.is_ok() {
@@ -4041,6 +4056,7 @@ impl VmDriver {
             auth,
             image_ref,
             &image_identity,
+            sandbox_binary,
         )
         .await?;
         self.publish_pulled_event(sandbox_id, image_ref, &image_path)
@@ -4127,8 +4143,9 @@ impl VmDriver {
         image_ref: &str,
         docker: &Docker,
         image_identity: &str,
+        sandbox_binary: &[u8],
     ) -> Result<String, Status> {
-        let cache_identity = bootstrap_image_cache_identity(image_identity);
+        let cache_identity = bootstrap_image_cache_identity(image_identity, sandbox_binary);
         let image_path = image_cache_rootfs_image(&self.config.state_dir, &cache_identity);
 
         self.publish_platform_event(
@@ -4196,8 +4213,14 @@ impl VmDriver {
             return Ok(cache_identity);
         }
 
-        self.build_cached_local_image_rootfs_image(sandbox_id, docker, image_ref, &cache_identity)
-            .await?;
+        self.build_cached_local_image_rootfs_image(
+            sandbox_id,
+            docker,
+            image_ref,
+            &cache_identity,
+            sandbox_binary,
+        )
+        .await?;
         self.publish_pulled_event(sandbox_id, image_ref, &image_path)
             .await;
         Ok(cache_identity)
@@ -4851,6 +4874,7 @@ impl VmDriver {
         docker: &Docker,
         image_ref: &str,
         image_identity: &str,
+        sandbox_binary: &[u8],
     ) -> Result<(), Status> {
         let cache_dir = image_cache_dir(&self.config.state_dir, image_identity);
         let image_path = image_cache_rootfs_image(&self.config.state_dir, image_identity);
@@ -4902,6 +4926,7 @@ impl VmDriver {
         let image_identity_owned = image_identity.to_string();
         let exported_rootfs_for_build = exported_rootfs.clone();
         let prepared_rootfs_for_build = prepared_rootfs.clone();
+        let sandbox_binary = sandbox_binary.to_vec();
         let (sandbox_uid, sandbox_gid) = configured_sandbox_identity(&self.config)
             .map_or((None, None), |(uid, gid)| (Some(uid), Some(gid)));
         self.publish_vm_progress(
@@ -4923,6 +4948,7 @@ impl VmDriver {
             prepare_sandbox_rootfs_from_image_root(
                 &prepared_rootfs_for_build,
                 &image_identity_owned,
+                &sandbox_binary,
                 sandbox_uid,
                 sandbox_gid,
             )
@@ -4967,7 +4993,7 @@ impl VmDriver {
         Ok(())
     }
 
-    #[allow(clippy::similar_names)]
+    #[allow(clippy::similar_names, clippy::too_many_arguments)]
     async fn build_cached_registry_image_rootfs_image(
         &self,
         sandbox_id: &str,
@@ -4976,6 +5002,7 @@ impl VmDriver {
         auth: &RegistryAuth,
         image_ref: &str,
         image_identity: &str,
+        sandbox_binary: &[u8],
     ) -> Result<(), Status> {
         let cache_dir = image_cache_dir(&self.config.state_dir, image_identity);
         let image_path = image_cache_rootfs_image(&self.config.state_dir, image_identity);
@@ -5035,6 +5062,7 @@ impl VmDriver {
         let image_ref_owned = image_ref.to_string();
         let image_identity_owned = image_identity.to_string();
         let prepared_rootfs_for_build = prepared_rootfs.clone();
+        let sandbox_binary = sandbox_binary.to_vec();
         let (sandbox_uid, sandbox_gid) = configured_sandbox_identity(&self.config)
             .map_or((None, None), |(uid, gid)| (Some(uid), Some(gid)));
         self.publish_vm_progress(
@@ -5055,6 +5083,7 @@ impl VmDriver {
             prepare_sandbox_rootfs_from_image_root(
                 &prepared_rootfs_for_build,
                 &image_identity_owned,
+                &sandbox_binary,
                 sandbox_uid,
                 sandbox_gid,
             )
@@ -7403,14 +7432,14 @@ fn write_oci_layout_for_manifest(
     Ok(())
 }
 
-fn bootstrap_image_cache_identity(image_identity: &str) -> String {
+fn bootstrap_image_cache_identity(image_identity: &str, sandbox_binary: &[u8]) -> String {
     // Bound new cache/staging filenames even for long source digests such as
     // SHA-512. Persisted identities still use the unchanged path lookup.
     let image_identity = compute_bytes_sha256_hex(image_identity.as_bytes());
     format!(
         "{BOOTSTRAP_IMAGE_CACHE_LAYOUT_VERSION}:openshell-{}:guest-{}:{image_identity}",
         openshell_core::VERSION,
-        sandbox_guest_runtime_identity()
+        sandbox_guest_runtime_identity(sandbox_binary)
     )
 }
 
@@ -11928,6 +11957,34 @@ mod tests {
         assert!(error.contains("sandbox image cannot be used"));
     }
 
+    #[tokio::test]
+    async fn vm_driver_startup_requires_a_usable_sandbox_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("openshell-sandbox");
+        fs::write(&script, b"#!/bin/sh\n").unwrap();
+        let startup_error = |sandbox_bin_path: Option<PathBuf>| async {
+            VmDriver::new(VmDriverConfig {
+                grpc_endpoint: "http://127.0.0.1:8080".to_string(),
+                bootstrap_image: "bootstrap:latest".to_string(),
+                state_dir: dir.path().join("state"),
+                sandbox_bin_path,
+                ..Default::default()
+            })
+            .await
+            .err()
+            .expect("driver startup must reject an unusable sandbox binary")
+        };
+
+        let error = startup_error(None).await;
+        assert!(error.contains("sandbox_bin_path is required"), "{error}");
+        let error = startup_error(Some(script)).await;
+        assert!(error.contains("not a Linux ELF executable"), "{error}");
+        assert!(
+            !dir.path().join("state").exists(),
+            "startup must fail before creating driver state"
+        );
+    }
+
     #[test]
     fn bootstrap_image_config_requires_a_trusted_image() {
         let error = VmDriverConfig::default()
@@ -13180,14 +13237,26 @@ mod tests {
     }
 
     #[test]
+    fn bootstrap_image_cache_identity_changes_with_the_sandbox_binary() {
+        assert_eq!(
+            bootstrap_image_cache_identity("sha256:bootstrap-image", b"one"),
+            bootstrap_image_cache_identity("sha256:bootstrap-image", b"one")
+        );
+        assert_ne!(
+            bootstrap_image_cache_identity("sha256:bootstrap-image", b"one"),
+            bootstrap_image_cache_identity("sha256:bootstrap-image", b"two")
+        );
+    }
+
+    #[test]
     fn bootstrap_image_cache_identity_includes_rootfs_layout_version_and_guest_runtime() {
-        let identity = bootstrap_image_cache_identity("sha256:bootstrap-image");
+        let identity = bootstrap_image_cache_identity("sha256:bootstrap-image", b"sandbox");
         assert!(identity.starts_with(&format!(
             "sandbox-bootstrap-rootfs-ext4-v6:openshell-{}:guest-",
             openshell_core::VERSION
         )));
         assert!(identity.ends_with(&compute_bytes_sha256_hex(b"sha256:bootstrap-image")));
-        assert!(identity.contains(&sandbox_guest_runtime_identity()));
+        assert!(identity.contains(&sandbox_guest_runtime_identity(b"sandbox")));
     }
 
     #[test]

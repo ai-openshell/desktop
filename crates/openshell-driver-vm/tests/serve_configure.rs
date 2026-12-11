@@ -26,6 +26,8 @@ fn driver(args: &[&str], table: &str) -> Command {
     let mut command = Command::new(BIN);
     command
         .args(args)
+        // The table is the only source of `sandbox_bin_path` in these tests.
+        .env_remove("OPENSHELL_SANDBOX_BIN_PATH")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -74,7 +76,11 @@ async fn connect(path: &Path) -> Option<Channel> {
 async fn serve(table: &str) -> Serving {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("run").join("driver.sock");
-    let table = table.replace("@STATE@", &dir.path().join("state").display().to_string());
+    let sandbox = dir.path().join("openshell-sandbox");
+    std::fs::write(&sandbox, b"\x7fELFsandbox").unwrap();
+    let table = table
+        .replace("@STATE@", &dir.path().join("state").display().to_string())
+        .replace("@SANDBOX@", &sandbox.display().to_string());
     let pid = std::process::id().to_string();
     let mut child = driver(
         &[
@@ -114,7 +120,7 @@ async fn serve(table: &str) -> Serving {
     }
 }
 
-const TABLE: &str = "state_dir = \"@STATE@\"\ndefault_image = \"example.test/sandbox:1\"\n";
+const TABLE: &str = "state_dir = \"@STATE@\"\ndefault_image = \"example.test/sandbox:1\"\nsandbox_bin_path = \"@SANDBOX@\"\n";
 
 fn configure(version: u32, port: u32) -> ConfigureRequest {
     ConfigureRequest {
@@ -183,6 +189,22 @@ async fn a_failed_configure_leaves_the_driver_running_for_a_retry() {
         .await
         .unwrap_err();
     assert_eq!(again.code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+async fn configure_fails_without_a_sandbox_binary() {
+    let serving =
+        serve("state_dir = \"@STATE@\"\ndefault_image = \"example.test/sandbox:1\"\n").await;
+
+    let status = DriverLaunchClient::new(serving.channel.clone())
+        .configure(configure(PROTOCOL_VERSION, 8080))
+        .await
+        .unwrap_err();
+
+    assert!(
+        status.message().contains("sandbox_bin_path is required"),
+        "{status}"
+    );
 }
 
 #[test]
