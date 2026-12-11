@@ -75,8 +75,9 @@ echo "==> Installing the CLI"
 sudo install -m 0755 "$OPENSHELL_CLI_BIN" /usr/local/bin/openshell
 
 echo "==> Configuring the gateway"
-# openshelld generates its own mTLS and JWT material under tls_dir on a fresh machine and installs
-# the client bundle the CLI discovers; the sandboxes need the CA it generates.
+# The VM host supervisor dials loopback but verifies the configured host alias.
+# Include that name in the server certificate as well as the default SANs.
+"$OPENSHELLD_BIN" generate-certs --output-dir "$tls_dir" --server-san "$HOST_ALIAS"
 mkdir -p "${config_dir}/gateway.d"
 # Configure a gateway-managed VM driver and host bind mounts.
 cat > "${config_dir}/gateway.d/90-vm.toml" <<TOML
@@ -87,7 +88,7 @@ version = 2
 guest_tls_ca = "${tls_dir}/ca.crt"
 
 [openshell.drivers.vm]
-grpc_endpoint = "https://host.openshell.internal:${GATEWAY_PORT}"
+grpc_endpoint = "https://${HOST_ALIAS}:${GATEWAY_PORT}"
 state_dir = "${state_dir}"
 enable_bind_mounts = true
 sandbox_uid = ${uid}
