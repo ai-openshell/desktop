@@ -34,6 +34,7 @@ const ATTEMPTS_DIR: &str = "preparations";
 const REQUEST_FILE: &str = "request.json";
 const LEASE_MARKER: &[u8] = b"openshell-image-preparation-v1\n";
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
+const INHERITED_LEASE_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,7 +197,7 @@ impl Attempt {
         // finish before signaling, preserving its real status and reserving
         // its PID until any remaining descendants have been stopped.
         wait_for_worker_exit(self.child.as_ref().and_then(Child::id)).await?;
-        self.kill_group()?;
+        self.kill_exited_group().await?;
         self.child
             .as_mut()
             .ok_or_else(|| io::Error::other("preparation worker is missing"))?
@@ -214,9 +215,10 @@ impl Attempt {
             // exposes its terminal status. Keep immediate cancellation first,
             // then retry the same guarded signal only after observing exit.
             Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
-                wait_for_worker_exit(self.child.as_ref().and_then(Child::id))
-                    .await
-                    .and_then(|()| self.kill_group())
+                match wait_for_worker_exit(self.child.as_ref().and_then(Child::id)).await {
+                    Ok(()) => self.kill_exited_group().await,
+                    Err(error) => Err(error),
+                }
             }
             result => result,
         };
@@ -250,6 +252,21 @@ impl Attempt {
                         "reclaim image preparation staging: {error}"
                     )));
                 }
+            }
+        }
+    }
+
+    async fn kill_exited_group(&mut self) -> io::Result<()> {
+        let deadline = tokio::time::Instant::now() + INHERITED_LEASE_GRACE;
+        loop {
+            match self.kill_group() {
+                Err(error)
+                    if inherited_lease_may_close(&error)
+                        && tokio::time::Instant::now() < deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                result => return result,
             }
         }
     }
@@ -295,6 +312,10 @@ impl Attempt {
         self.lease = Some(lease);
         Ok(true)
     }
+}
+
+fn inherited_lease_may_close(error: &io::Error) -> bool {
+    cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EPERM)
 }
 
 /// Observe termination without releasing the PID or process-group identity.
@@ -776,6 +797,35 @@ mod tests {
         attempt.cleanup().await.expect("reclaim completed attempt");
         assert!(!directory.exists());
         assert!(attempt.child.as_ref().unwrap().id().is_none());
+    }
+
+    #[tokio::test]
+    async fn completed_worker_status_survives_a_briefly_inherited_lease() {
+        let temp = tempfile::tempdir().unwrap();
+        let cache = super::super::image_cache_root_dir(temp.path());
+        let launcher = temp.path().join("worker");
+        fs::write(&launcher, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+        let mut attempt = Attempt::create(&cache).unwrap();
+        let directory = attempt.directory.clone();
+        let _stdout = attempt.spawn(&launcher, request(temp.path())).unwrap();
+        wait_for_worker_exit_without_reaping(&attempt).await;
+
+        let inherited = attempt.lease.as_ref().unwrap().try_clone().unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(inherited);
+        });
+        assert!(
+            attempt
+                .wait()
+                .await
+                .expect("completed worker status")
+                .success()
+        );
+        release.await.unwrap();
+        attempt.cleanup().await.expect("reclaim completed attempt");
+        assert!(!directory.exists());
     }
 
     #[tokio::test]
