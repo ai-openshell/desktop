@@ -33,6 +33,11 @@ struct Args {
     #[arg(long, env = openshell_core::config::SANDBOX_RUNTIME_IMAGE_ENV)]
     sandbox_runtime_image: Option<String>,
 
+    /// Host path to the `openshell-sandbox` binary. Overrides
+    /// `sandbox_bin_path` in the driver TOML.
+    #[arg(long, env = "OPENSHELL_SANDBOX_BIN_PATH")]
+    sandbox_bin_path: Option<PathBuf>,
+
     /// OCI image containing the `openshell-supervisor` control binary.
     #[arg(long, env = openshell_core::config::SUPERVISOR_IMAGE_ENV)]
     supervisor_image: Option<String>,
@@ -88,6 +93,7 @@ async fn main() -> Result<()> {
     if let Some(image) = args.sandbox_runtime_image {
         docker_config.sandbox_runtime_image = Some(image);
     }
+    docker_config.override_sandbox_bin_path(args.sandbox_bin_path);
     if let Some(image) = args.supervisor_image {
         docker_config.supervisor_image = Some(image);
     }

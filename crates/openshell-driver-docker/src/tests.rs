@@ -4297,6 +4297,52 @@ fn docker_guest_tls_paths_allows_plain_http_without_tls_flags() {
 }
 
 #[test]
+fn the_sandbox_bin_path_override_wins_over_the_table() {
+    let mut config = DockerComputeConfig {
+        sandbox_bin_path: Some("/table/openshell-sandbox".into()),
+        ..Default::default()
+    };
+
+    config.override_sandbox_bin_path(None);
+    config.override_sandbox_bin_path(Some(PathBuf::new()));
+    assert_eq!(
+        config.sandbox_bin_path,
+        Some("/table/openshell-sandbox".into()),
+        "an absent or empty override keeps the table's value"
+    );
+
+    config.override_sandbox_bin_path(Some("/flag/openshell-sandbox".into()));
+    assert_eq!(
+        config.sandbox_bin_path,
+        Some("/flag/openshell-sandbox".into())
+    );
+}
+
+#[tokio::test]
+async fn load_sandbox_binary_returns_the_bytes_of_a_linux_elf_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("openshell-sandbox");
+    fs::write(&path, b"\x7fELFsandbox").unwrap();
+
+    assert_eq!(load_sandbox_binary(&path).await.unwrap(), b"\x7fELFsandbox");
+}
+
+#[tokio::test]
+async fn load_sandbox_binary_rejects_a_missing_or_non_elf_file() {
+    let dir = TempDir::new().unwrap();
+    let script = dir.path().join("openshell-sandbox");
+    fs::write(&script, b"#!/bin/sh\n").unwrap();
+
+    let error = load_sandbox_binary(&script).await.unwrap_err().to_string();
+    assert!(error.contains("not a Linux ELF executable"), "{error}");
+    let error = load_sandbox_binary(&dir.path().join("absent"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("absent"), "{error}");
+}
+
+#[test]
 fn default_docker_supervisor_image_uses_quay_repo() {
     let image = openshell_core::config::default_supervisor_image();
     assert!(

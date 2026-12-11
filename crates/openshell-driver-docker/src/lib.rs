@@ -228,11 +228,13 @@ pub struct DockerComputeConfig {
     /// Image containing the trusted `openshell-sandbox` binary.
     pub sandbox_runtime_image: Option<String>,
 
-    /// Optional host path to the trusted `openshell-sandbox` binary.
+    /// Optional host path to the trusted `openshell-sandbox` binary. When set,
+    /// the driver uses this file instead of extracting the binary from
+    /// `sandbox_runtime_image`.
     ///
-    /// This preserves the original `supervisor_bin` configuration name while
-    /// the split runtime transitions to the explicit sandbox image setting.
-    pub supervisor_bin: Option<PathBuf>,
+    /// `supervisor_bin` is the deprecated name of this key.
+    #[serde(alias = "supervisor_bin")]
+    pub sandbox_bin_path: Option<PathBuf>,
 
     /// Image containing the trusted `openshell-supervisor` binary.
     pub supervisor_image: Option<String>,
@@ -309,6 +311,14 @@ impl DockerComputeConfig {
         Ok(())
     }
 
+    /// Apply the `--sandbox-bin-path` flag or `OPENSHELL_SANDBOX_BIN_PATH`. It
+    /// wins over the table, like the image overrides.
+    pub fn override_sandbox_bin_path(&mut self, value: Option<PathBuf>) {
+        if let Some(path) = value.filter(|path| !path.as_os_str().is_empty()) {
+            self.sandbox_bin_path = Some(path);
+        }
+    }
+
     /// The checks that need neither the gateway nor Docker: everything about
     /// the operator's table.
     pub fn validate_table(&self) -> CoreResult<()> {
@@ -351,7 +361,7 @@ impl Default for DockerComputeConfig {
             supervisor_otlp: openshell_core::sandbox_env::SupervisorOtlp::default(),
             supervisor_gateway_name: None,
             sandbox_runtime_image: None,
-            supervisor_bin: None,
+            sandbox_bin_path: None,
             supervisor_image: None,
             guest_tls_ca: None,
             guest_tls_cert: None,
@@ -1034,14 +1044,8 @@ impl DockerComputeDriver {
             };
             (supervisor_image_id, host_gateway_ip)
         };
-        let sandbox_binary = if let Some(path) = docker_config.supervisor_bin.as_deref() {
-            validate_linux_elf_binary(path).map_err(Error::config)?;
-            Arc::new(tokio::fs::read(path).await.map_err(|error| {
-                Error::config(format!(
-                    "failed to read trusted sandbox binary '{}': {error}",
-                    path.display()
-                ))
-            })?)
+        let sandbox_binary = if let Some(path) = docker_config.sandbox_bin_path.as_deref() {
+            Arc::new(load_sandbox_binary(path).await?)
         } else {
             let sandbox_runtime_image = docker_config
                 .sandbox_runtime_image
@@ -7552,6 +7556,17 @@ async fn ensure_runtime_image(docker: &Docker, image: &str, role: &str) -> CoreR
     inspect.id.filter(|id| !id.is_empty()).ok_or_else(|| {
         Error::config(format!(
             "Docker {role} image '{image}' has no immutable image ID"
+        ))
+    })
+}
+
+/// Read the trusted sandbox binary from the operator's `sandbox_bin_path`.
+async fn load_sandbox_binary(path: &Path) -> CoreResult<Vec<u8>> {
+    validate_linux_elf_binary(path).map_err(Error::config)?;
+    tokio::fs::read(path).await.map_err(|error| {
+        Error::config(format!(
+            "failed to read trusted sandbox binary '{}': {error}",
+            path.display()
         ))
     })
 }
