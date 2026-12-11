@@ -3843,6 +3843,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "clap",
+ "http",
  "hyper-util",
  "miette",
  "openshell-bootstrap",
@@ -3855,12 +3856,14 @@ dependencies = [
  "openshell-isolation-interface",
  "openshell-ocsf",
  "openshell-otel",
+ "openshell-otel-test-support",
  "openshell-sandbox-backend",
  "openshell-server",
  "openshell-supervisor",
  "openshell-supervisor-network",
  "openshell-supervisor-process",
  "opentelemetry",
+ "opentelemetry_sdk",
  "serde_json",
  "temp-env",
  "tempfile",
@@ -3869,7 +3872,9 @@ dependencies = [
  "toml",
  "tonic",
  "tower",
+ "tower-http 0.6.11",
  "tracing",
+ "tracing-opentelemetry",
  "tracing-subscriber",
 ]
 
