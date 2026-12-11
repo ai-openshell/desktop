@@ -15,7 +15,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::driver::{DEFAULT_SANDBOX_UID, PREPARED_IMAGE_ROOTFS_DIR};
 
-const SANDBOX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openshell-sandbox.zst"));
 const SUPERVISOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openshell-supervisor.zst"));
 const VM_INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openshell-vm-init.zst"));
 const UMOCI: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/umoci.zst"));
@@ -36,13 +35,15 @@ pub const fn sandbox_guest_init_path() -> &'static str {
     SANDBOX_GUEST_INIT_PATH
 }
 
-/// Identity of every embedded artifact materialized into a bootstrap rootfs.
+/// Identity of every artifact materialized into a bootstrap rootfs: the
+/// operator's sandbox binary and the embedded guest helpers.
 ///
-/// Including this in the image-cache key makes local, uncommitted guest-sandbox
-/// changes invalidate the cache even when the `OpenShell` version is unchanged.
-pub fn sandbox_guest_runtime_identity() -> String {
+/// Including this in the image-cache key makes a different sandbox binary or
+/// local, uncommitted guest-helper changes invalidate the cache even when the
+/// `OpenShell` version is unchanged.
+pub fn sandbox_guest_runtime_identity(sandbox_binary: &[u8]) -> String {
     let mut hasher = Sha256::new();
-    hasher.update(SANDBOX);
+    hasher.update(sandbox_binary);
     hasher.update(VM_INIT);
     hasher.update(UMOCI);
     hasher.update(include_bytes!("../scripts/openshell-vm-sandbox-init.sh"));
@@ -175,10 +176,11 @@ fn install_host_supervisor_atomically(path: &Path, bytes: &[u8]) -> Result<(), S
 pub fn prepare_sandbox_rootfs_from_image_root(
     rootfs: &Path,
     image_identity: &str,
+    sandbox_binary: &[u8],
     sandbox_uid: Option<u32>,
     sandbox_gid: Option<u32>,
 ) -> Result<(), String> {
-    prepare_sandbox_rootfs(rootfs, sandbox_uid, sandbox_gid)?;
+    prepare_sandbox_rootfs(rootfs, sandbox_binary, sandbox_uid, sandbox_gid)?;
     validate_sandbox_rootfs(rootfs)?;
     fs::write(
         rootfs.join(ROOTFS_VARIANT_MARKER),
@@ -543,6 +545,7 @@ fn append_symlink_to_archive(
 #[allow(clippy::similar_names)]
 fn prepare_sandbox_rootfs(
     rootfs: &Path,
+    sandbox_binary: &[u8],
     sandbox_uid: Option<u32>,
     sandbox_gid: Option<u32>,
 ) -> Result<(), String> {
@@ -567,7 +570,7 @@ fn prepare_sandbox_rootfs(
             .map_err(|e| format!("chmod {}: {e}", init_path.display()))?;
     }
 
-    ensure_supervisor_binary(rootfs)?;
+    install_sandbox_binary(rootfs, sandbox_binary)?;
     ensure_vm_init_binary(rootfs)?;
     ensure_umoci_binary(rootfs)?;
 
@@ -1112,24 +1115,12 @@ fn replace_or_append_line(
     fs::write(path, output).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-fn ensure_supervisor_binary(rootfs: &Path) -> Result<(), String> {
+fn install_sandbox_binary(rootfs: &Path, sandbox_binary: &[u8]) -> Result<(), String> {
     let path = rootfs.join(SANDBOX_SUPERVISOR_PATH.trim_start_matches('/'));
-    if SUPERVISOR.is_empty() {
-        if !path.exists() {
-            return Err(
-                "sandbox supervisor not embedded. Build openshell-driver-vm with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR set and run `mise run vm:setup && mise run vm:supervisor` first"
-                    .to_string(),
-            );
-        }
-    } else {
-        if let Some(parent) = path.parent() {
-            create_guest_dir_all(parent)?;
-        }
-
-        let sandbox = zstd::decode_all(Cursor::new(SANDBOX))
-            .map_err(|e| format!("decompress sandbox: {e}"))?;
-        fs::write(&path, sandbox).map_err(|e| format!("write {}: {e}", path.display()))?;
+    if let Some(parent) = path.parent() {
+        create_guest_dir_all(parent)?;
     }
+    fs::write(&path, sandbox_binary).map_err(|e| format!("write {}: {e}", path.display()))?;
 
     #[cfg(unix)]
     {
@@ -1300,7 +1291,8 @@ mod tests {
 
         // Use a non-standard UID so the test doesn't collide with the default.
         let uid = 20001;
-        prepare_sandbox_rootfs(&rootfs, Some(uid), Some(uid)).expect("prepare sandbox rootfs");
+        prepare_sandbox_rootfs(&rootfs, b"sandbox", Some(uid), Some(uid))
+            .expect("prepare sandbox rootfs");
         validate_sandbox_rootfs(&rootfs).expect("validate sandbox rootfs");
 
         assert!(rootfs.join("srv/openshell-vm-sandbox-init.sh").is_file());
@@ -1639,6 +1631,44 @@ mod tests {
     }
 
     #[test]
+    fn prepare_sandbox_rootfs_installs_the_given_sandbox_binary() {
+        let dir = unique_temp_dir();
+        let rootfs = dir.join("rootfs");
+        fs::create_dir_all(rootfs.join("opt/openshell/bin")).expect("create openshell bin");
+        // The image ships its own sandbox binary; the configured one replaces it.
+        write_fake_runtime_binaries(&rootfs);
+
+        prepare_sandbox_rootfs(&rootfs, b"\x7fELFconfigured", Some(10001), Some(10001))
+            .expect("prepare sandbox rootfs");
+
+        let installed = rootfs.join("opt/openshell/bin/openshell-sandbox");
+        assert_eq!(
+            fs::read(&installed).expect("read sandbox binary"),
+            b"\x7fELFconfigured"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&installed).expect("stat").permissions().mode();
+            assert_eq!(mode & 0o777, 0o755);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guest_runtime_identity_follows_the_sandbox_binary() {
+        assert_eq!(
+            sandbox_guest_runtime_identity(b"one"),
+            sandbox_guest_runtime_identity(b"one")
+        );
+        assert_ne!(
+            sandbox_guest_runtime_identity(b"one"),
+            sandbox_guest_runtime_identity(b"two")
+        );
+    }
+
+    #[test]
     fn prepare_sandbox_rootfs_preserves_image_workdir_contents_in_rootfs() {
         let dir = unique_temp_dir();
         let rootfs = dir.join("rootfs");
@@ -1648,7 +1678,8 @@ mod tests {
         fs::create_dir_all(rootfs.join("sandbox")).expect("create sandbox workdir");
         fs::write(rootfs.join("sandbox/app.py"), "print('hello')\n").expect("write app");
 
-        prepare_sandbox_rootfs(&rootfs, Some(10001), Some(10001)).expect("prepare sandbox rootfs");
+        prepare_sandbox_rootfs(&rootfs, b"sandbox", Some(10001), Some(10001))
+            .expect("prepare sandbox rootfs");
 
         assert!(rootfs.join("sandbox").is_dir());
         assert_eq!(

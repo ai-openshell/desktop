@@ -42,6 +42,10 @@ pub struct VmSettings {
     pub grpc_endpoint: String,
     /// Bootstrap image used to boot and prepare VM sandbox target images.
     pub bootstrap_image: String,
+    /// Host path to the static Linux `openshell-sandbox` binary installed in
+    /// every guest. The driver needs it to start, but the table parses
+    /// without it so the gateway can report the driver as unavailable.
+    pub sandbox_bin_path: Option<PathBuf>,
     /// Per-image byte limit for host extraction of registry bootstrap layers.
     pub bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
     /// libkrun log level used by the VM driver helper.
@@ -125,6 +129,15 @@ impl VmSettings {
                 "rootfs_tar_staging_dir must not be empty when set".to_string(),
             ));
         }
+        if self
+            .sandbox_bin_path
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(ConfigError(
+                "sandbox_bin_path must not be empty when set".to_string(),
+            ));
+        }
         if self.rootfs_tar_max_bytes == Some(0) {
             return Err(ConfigError(
                 "rootfs_tar_max_bytes must be greater than zero when set".to_string(),
@@ -165,6 +178,7 @@ impl Default for VmSettings {
             default_image: openshell_core::image::default_sandbox_image(),
             grpc_endpoint: String::new(),
             bootstrap_image: String::new(),
+            sandbox_bin_path: None,
             bootstrap_extraction_max_bytes: None,
             krun_log_level: 1,
             vcpus: 2,
@@ -212,6 +226,7 @@ pub fn settings_with_environment(
 
 impl VmSettings {
     /// Fill settings the table left unset from their environment variables.
+    /// `OPENSHELL_SANDBOX_BIN_PATH` is the exception: it overrides the table.
     ///
     /// For `enable_bind_mounts`, `provider_spiffe_allow_guest_tcp` and
     /// `nat64_prefixes`, a `false` or an empty list in the table cannot be told
@@ -237,6 +252,11 @@ impl VmSettings {
             && let Some(value) = get("OPENSHELL_VM_BOOTSTRAP_IMAGE")
         {
             self.bootstrap_image = value;
+        }
+        // The one variable that wins over the table, as it does in the Docker
+        // and Podman drivers.
+        if let Some(value) = get("OPENSHELL_SANDBOX_BIN_PATH") {
+            self.sandbox_bin_path = Some(value.into());
         }
         if self.bootstrap_extraction_max_bytes.is_none()
             && let Some(value) = get("OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES")
@@ -486,6 +506,33 @@ mod tests {
             settings.upstream_proxy.https_proxy.as_deref(),
             Some("http://table.test:1")
         );
+    }
+
+    #[test]
+    fn sandbox_bin_path_is_an_operator_key_and_must_not_be_empty() {
+        let settings =
+            settings_from_table("sandbox_bin_path = \"/opt/openshell-sandbox\"").unwrap();
+        assert_eq!(
+            settings.sandbox_bin_path,
+            Some("/opt/openshell-sandbox".into())
+        );
+        assert_eq!(settings_from_table("").unwrap().sandbox_bin_path, None);
+
+        let error = settings_from_table("sandbox_bin_path = \"\"").unwrap_err();
+        assert!(error.0.contains("sandbox_bin_path"), "{error}");
+    }
+
+    #[test]
+    fn the_sandbox_bin_path_environment_variable_wins_over_the_table() {
+        let variable = [("OPENSHELL_SANDBOX_BIN_PATH", "/env/openshell-sandbox")];
+        for table in ["", "sandbox_bin_path = \"/table/openshell-sandbox\""] {
+            let settings = settings_with_environment(table, &env(&variable)).unwrap();
+            assert_eq!(
+                settings.sandbox_bin_path,
+                Some("/env/openshell-sandbox".into()),
+                "table: {table:?}"
+            );
+        }
     }
 
     #[test]

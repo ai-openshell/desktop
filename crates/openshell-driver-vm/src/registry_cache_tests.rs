@@ -6,6 +6,9 @@ use oci_client::client::ClientProtocol;
 use oci_client::manifest::OCI_IMAGE_INDEX_MEDIA_TYPE;
 use tokio::io::AsyncReadExt as _;
 
+/// Stands in for the bytes read from the operator's `sandbox_bin_path`.
+const SANDBOX_BINARY: &[u8] = b"\x7fELFsandbox";
+
 /// A loopback registry with independent HEAD identity and GET contents. Blob
 /// requests without fixture contents fail before reaching a VM or formatter.
 struct Registry {
@@ -204,6 +207,7 @@ async fn ensure_image(
                 image_ref,
                 client,
                 &RegistryAuth::Anonymous,
+                SANDBOX_BINARY,
             )
             .await
     } else {
@@ -239,7 +243,7 @@ async fn rejects_unbound_manifest(bootstrap: bool) {
     let root = tempfile::tempdir().unwrap();
     let driver = driver(root.path());
     let identity = if bootstrap {
-        bootstrap_image_cache_identity(&trusted_digest)
+        bootstrap_image_cache_identity(&trusted_digest, SANDBOX_BINARY)
     } else {
         prepared_image_cache_identity(&trusted_digest, &driver.config)
     };
@@ -248,7 +252,7 @@ async fn rejects_unbound_manifest(bootstrap: bool) {
         format!(
             "sandbox-bootstrap-rootfs-ext4-v5:openshell-{}:guest-{}:{trusted_digest}",
             openshell_core::VERSION,
-            sandbox_guest_runtime_identity(),
+            sandbox_guest_runtime_identity(SANDBOX_BINARY),
         )
     } else {
         format!(
@@ -479,7 +483,7 @@ async fn registry_cache_preserves_caller_digest_when_head_uses_another_algorithm
     let client = client();
     for bootstrap in [false, true] {
         let identity = if bootstrap {
-            bootstrap_image_cache_identity(&digest)
+            bootstrap_image_cache_identity(&digest, SANDBOX_BINARY)
         } else {
             prepared_image_cache_identity(&digest, &driver.config)
         };
@@ -537,7 +541,7 @@ async fn bootstrap_registry_cache_hit_for_a_digest_pin_makes_no_registry_request
     );
 
     // Cached: the same pin boots from the cache with no request at all.
-    let identity = bootstrap_image_cache_identity(&digest);
+    let identity = bootstrap_image_cache_identity(&digest, SANDBOX_BINARY);
     let path = image_cache_rootfs_image(root.path(), &identity);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, b"cached disk").unwrap();

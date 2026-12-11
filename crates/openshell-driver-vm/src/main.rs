@@ -115,6 +115,11 @@ struct Args {
     #[arg(long, env = "OPENSHELL_VM_BOOTSTRAP_IMAGE", default_value = "")]
     bootstrap_image: String,
 
+    /// Host path to the static Linux `openshell-sandbox` binary installed in
+    /// every guest. Required to run the driver.
+    #[arg(long, env = "OPENSHELL_SANDBOX_BIN_PATH")]
+    sandbox_bin_path: Option<PathBuf>,
+
     #[arg(long, env = "OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES")]
     bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
 
@@ -354,6 +359,10 @@ async fn main() -> Result<()> {
         launcher_bin: None,
         default_image: args.default_image.clone(),
         bootstrap_image: args.bootstrap_image.clone(),
+        sandbox_bin_path: args
+            .sandbox_bin_path
+            .clone()
+            .filter(|path| !path.as_os_str().is_empty()),
         bootstrap_extraction_max_bytes: args.bootstrap_extraction_max_bytes,
         log_level: args.log_level.clone(),
         krun_log_level: args.krun_log_level,
