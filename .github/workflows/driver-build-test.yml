@@ -268,11 +268,11 @@ jobs:
       family: drivers
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
-  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
-  # runs the openshelld built above and takes the CLI from OpenShell's bundle.
+  # Conformance and the VM driver suite use the openshelld built above on the
+  # KVM runner and take the CLI from OpenShell's bundle.
   conformance-vm:
-    name: VM conformance
-    needs: [pin, build-binaries-linux]
+    name: VM suites
+    needs: [pin, build-binaries-linux, build-suite-bundles]
     permissions:
       contents: read
       packages: read

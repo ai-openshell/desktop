@@ -1,20 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs OpenShell's conformance suite against the VM driver built in this run, on the runner itself
-# (it has KVM): tasks/scripts/vm/conformance.sh runs the openshelld built here (the gateway with the
-# VM driver linked in) and runs the prebuilt openshell-conformance program against it. Nothing from
-# OpenShell is built here: the CLI and the program come from its published test-inputs bundle.
+# Runs conformance and the VM driver suite on the KVM runner against the
+# openshelld built here, with the VM driver linked in. The OpenShell CLI and
+# conformance program come from OpenShell's published test-inputs bundle.
 #
 # Interim: the other drivers run their suites in a tmachine guest (e2e-suites.yml). The VM driver
 # needs KVM itself, so it runs on the host until tmachine can describe the machine it runs on.
 
-name: VM Conformance
+name: VM Suites
 
 on:
   workflow_call:
     inputs:
       openshell-rev:
-        description: ai-openshell/openshell commit that provides the unsupported-test list and the nextest profile; it must be the commit the inputs were built at
+        description: ai-openshell/openshell commit that provides the conformance helper, nextest profile and corporate-proxy fixture; it must be the commit the inputs were built at
         required: true
         type: string
       openshell-test-inputs:
@@ -33,15 +32,19 @@ permissions:
 
 jobs:
   conformance:
-    name: VM driver conformance
+    name: VM driver suites (${{ matrix.variant }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [standard, corporate-proxy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # tests/suites/unsupported.yaml and the nextest profile, from the commit the inputs were built at.
+      # Helpers and the nextest profile, from the commit the inputs were built at.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ai-openshell/openshell
@@ -63,7 +66,7 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends e2fsprogs openssh-client socat zstd
+          sudo apt-get install -y --no-install-recommends e2fsprogs openssh-client openssl python3 socat zstd
           # tasks/scripts/suite-unsupported.sh needs mikefarah yq, which the runner image has.
           yq --version | grep -q mikefarah
 
@@ -85,20 +88,28 @@ jobs:
           name: openshelld-x86_64-unknown-linux-gnu
           path: ${{ runner.temp }}/openshelld
 
-      - name: Install OpenShell and run the conformance suite
+      - name: Download the driver suite bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: driver-suite-bundles-x86_64-unknown-linux-musl
+          path: ${{ runner.temp }}/suite-bundles
+
+      - name: Start openshelld and run the VM suites
         shell: bash
         env:
           BUNDLE: ${{ runner.temp }}/openshell-test-inputs
           OPENSHELLD: ${{ runner.temp }}/openshelld
           OPENSHELL_DIR: ${{ github.workspace }}/openshell
           RESULTS_DIR: ${{ github.workspace }}/results
+          VM_SUITE_VARIANT: ${{ matrix.variant }}
+          VM_SUITE_ARCHIVE: ${{ runner.temp }}/suite-bundles/drivers-vm/tests.tar.zst
         run: |
           set -euo pipefail
           export OPENSHELL_CLI_BIN="${BUNDLE}/tmachine-inputs/binaries/x86_64-unknown-linux-musl/openshell"
           export OPENSHELLD_BIN="${OPENSHELLD}/openshelld"
           export OPENSHELL_CONFORMANCE_BIN="${BUNDLE}/conformance/openshell-conformance-x86_64-unknown-linux-musl/openshell-conformance"
           chmod +x "$OPENSHELLD_BIN" "$OPENSHELL_CLI_BIN" "$OPENSHELL_CONFORMANCE_BIN"
-                    "$OPENSHELL_CONFORMANCE_BIN" list > /dev/null
+          "$OPENSHELL_CONFORMANCE_BIN" list > /dev/null
           # The script changes the machine, and cargo-nextest comes from the Nix development shell.
           nix develop "${GITHUB_WORKSPACE}" -c tasks/scripts/vm/conformance.sh
 
@@ -106,7 +117,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: e2e-results-vm-conformance
+          name: e2e-results-vm-${{ matrix.variant }}
           path: results
           if-no-files-found: ignore
           retention-days: 7
