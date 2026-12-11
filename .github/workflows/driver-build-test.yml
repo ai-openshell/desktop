@@ -38,7 +38,7 @@ jobs:
   # checks is the same in every workspace and lockfile). A manual run can override the commit that
   # provides tmachine, the gateway and the conformance suite, and the commit whose published
   # test-inputs bundle (ghcr.io/ai-openshell/openshell/test-inputs:<sha>) is reused. The bundle holds
-  # tmachine inputs, the gateway packages and the prebuilt openshell-conformance; it is published
+  # tmachine inputs, the gateway binary and the prebuilt openshell-conformance; it is published
   # for OpenShell's Release Dev runs on main and for Branch E2E runs, and does not expire.
   # The script checks the pins before it prints one, so this job fails on a disagreement even
   # though ci.yml checks it too: the lanes below must never start from an inconsistent pin.
@@ -68,7 +68,7 @@ jobs:
           echo "test-inputs=${TEST_INPUTS_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
 
   # The binaries of this repository, built as OpenShell builds its release binaries
-  # (build-binaries-linux.yml): the Docker and Podman drivers for the guest.
+  # (build-binaries-linux.yml): openshelld for the guest.
   build-binaries-linux:
     name: Build Linux binaries
     permissions:
@@ -77,7 +77,7 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-  # The drivers that run on a macOS host.
+  # openshelld for a macOS host.
   build-binaries-macos:
     name: Build macOS binaries
     permissions:
@@ -86,9 +86,9 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-  # Stages the inputs the way OpenShell's prepare-integration job does: its packaged gateway and
-  # CLI, runtime images and test workload image, its prebuilt openshell-conformance, with the
-  # drivers built here put into its deb and rpm, uploaded as one artifact. Nothing from OpenShell is
+  # Stages the inputs the way OpenShell's prepare-integration job does: its CLI,
+  # runtime images and test workload image, its prebuilt openshell-conformance, with openshelld
+  # from here as the gateway, uploaded as one artifact. Nothing from OpenShell is
   # built here; the inputs come from its published test-inputs bundle.
   prepare-inputs:
     name: Prepare integration inputs
@@ -120,79 +120,28 @@ jobs:
           cp -a "$bundle/tmachine-inputs/." artifacts/
           cp "$bundle"/conformance/openshell-conformance-x86_64-unknown-linux-musl/* artifacts/prebuilt-conformance/
 
-      # The packaged gateway launches the drivers from /usr/libexec/openshell, so the drivers
-      # under test replace the ones in OpenShell's deb, and the suites run on the plain `deb`
-      # installer. The artifacts hold the bare binaries built by build-binaries-linux.
-      - name: Download the drivers
+      # The suites run on tmachine's `binaries` installer, which installs the gateway from
+      # artifacts/binaries/<target>/openshell-gateway. openshelld takes its place: it is the
+      # gateway with the Docker and Podman drivers linked in.
+      - name: Download openshelld
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: openshell-driver-@(docker|podman)-x86_64-unknown-linux-gnu
-          merge-multiple: true
-          path: ${{ runner.temp }}/drivers
+          name: openshelld-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/openshelld
 
-      - name: Replace the drivers in the OpenShell deb
+      - name: Install openshelld as the gateway
         env:
-          DRIVERS: ${{ runner.temp }}/drivers
+          OPENSHELLD: ${{ runner.temp }}/openshelld/openshelld
         run: |
           set -euo pipefail
-          deb=artifacts/packages/openshell.deb
-          root="${RUNNER_TEMP}/deb-root"
-          rm -rf "$root"
-          dpkg-deb -R "$deb" "$root"
+          target=x86_64-unknown-linux-gnu
+          install -D -m 0755 "$OPENSHELLD" "artifacts/binaries/${target}/openshell-gateway"
+          # The installer's driver role still requires a file at artifacts/drivers/<target>/
+          # openshell-driver-<driver> and copies it beside the gateway. openshelld runs the drivers
+          # in-process, so it fills that place until the installer stops asking for the file.
           for driver in docker podman; do
-            target="$root/usr/libexec/openshell/openshell-driver-${driver}"
-            [ -f "$target" ] || { echo "::error::The OpenShell deb has no ${target#"$root"}; it predates the driver launch protocol." >&2; exit 1; }
-            install -m 0755 "${DRIVERS}/openshell-driver-${driver}" "$target"
+            install -D -m 0755 "$OPENSHELLD" "artifacts/drivers/${target}/openshell-driver-${driver}"
           done
-          # The package's checksums describe the replaced files.
-          rm -f "$root/DEBIAN/md5sums"
-          dpkg-deb --root-owner-group -b "$root" "${RUNNER_TEMP}/openshell.deb"
-          mv "${RUNNER_TEMP}/openshell.deb" "$deb"
-          dpkg-deb -c "$deb" | grep openshell-driver-
-
-      # The same for the gateway rpm, which the Fedora Podman environments install. rpmrebuild
-      # rebuilds the package with the drivers replaced and everything else (metadata, scriptlets,
-      # file attributes) kept; it runs in a Fedora container, as the runner has no rpm tooling.
-      - name: Replace the drivers in the OpenShell rpm
-        env:
-          DRIVERS: ${{ runner.temp }}/drivers
-        run: |
-          set -euo pipefail
-          rpm_dir="${GITHUB_WORKSPACE}/artifacts/packages/rpm"
-          out="${RUNNER_TEMP}/rpm-out"
-          rm -rf "$out"
-          mkdir -p "$out"
-          cat > "${RUNNER_TEMP}/change-files.sh" <<'SCRIPT'
-          #!/bin/sh
-          # rpmrebuild runs this with the package's files under $RPM_BUILD_ROOT.
-          set -eu
-          for driver in docker podman; do
-            target="${RPM_BUILD_ROOT}/usr/libexec/openshell/openshell-driver-${driver}"
-            [ -f "$target" ] || { echo "the rpm has no ${target#"$RPM_BUILD_ROOT"}; it predates the driver launch protocol" >&2; exit 1; }
-            install -m 0755 "/drivers/openshell-driver-${driver}" "$target"
-          done
-          SCRIPT
-          chmod +x "${RUNNER_TEMP}/change-files.sh"
-          docker run --rm \
-            --volume "${rpm_dir}:/in:ro" \
-            --volume "${out}:/out" \
-            --volume "${DRIVERS}:/drivers:ro" \
-            --volume "${RUNNER_TEMP}/change-files.sh:/change-files.sh:ro" \
-            --env "HOST_UID=$(id -u)" --env "HOST_GID=$(id -g)" \
-            quay.io/fedora/fedora:42 bash -euo pipefail -c '
-              dnf -y -q install rpmrebuild rpm-build
-              rpmrebuild --package --notest-install --directory /out \
-                --change-files=/change-files.sh /in/openshell-gateway.rpm
-              rebuilt=$(find /out -name "*.rpm")
-              [ "$(echo "$rebuilt" | wc -l)" -eq 1 ]
-              for driver in docker podman; do
-                rpm2cpio "$rebuilt" | cpio --extract --to-stdout "./usr/libexec/openshell/openshell-driver-${driver}" 2>/dev/null \
-                  | cmp - "/drivers/openshell-driver-${driver}"
-              done
-              chown -R "${HOST_UID}:${HOST_GID}" /out
-            '
-          rebuilt=$(find "$out" -name '*.rpm')
-          mv "$rebuilt" "${rpm_dir}/openshell-gateway.rpm"
 
       - name: Upload the integration inputs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

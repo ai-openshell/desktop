@@ -2,7 +2,7 @@
 
 # Builds the Linux binaries of this repository the way OpenShell's build-binaries-linux.yml builds
 # its release binaries: release profile, cargo-auditable, in the flake's development shell with the
-# cross toolchains. The drivers are built natively for x86_64 and aarch64.
+# cross toolchains. openshelld is built natively for x86_64 and aarch64.
 
 name: Build Linux Binaries
 
@@ -25,27 +25,19 @@ permissions:
   contents: read
 
 jobs:
-  # The external drivers, linked for the guest like OpenShell's other external drivers (gnu).
-  drivers:
+  # openshelld: the gateway with the Docker and Podman drivers linked in, for the guest (gnu).
+  openshelld:
     name: ${{ matrix.binary }} (${{ matrix.triple }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - package: openshell-driver-docker
-            binary: openshell-driver-docker
+          - package: openshell-desktop
+            binary: openshelld
             triple: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
-          - package: openshell-driver-docker
-            binary: openshell-driver-docker
-            triple: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
-          - package: openshell-driver-podman
-            binary: openshell-driver-podman
-            triple: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
-          - package: openshell-driver-podman
-            binary: openshell-driver-podman
+          - package: openshell-desktop
+            binary: openshelld
             triple: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
@@ -64,4 +56,8 @@ jobs:
           package: ${{ matrix.package }}
           binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
+          # The guest suites need only the container drivers, not the VM driver's libkrun.
+          extra-cargo-flags: --no-default-features --features driver-docker,driver-podman
+          # openshelld's version output is the gateway's, not "openshelld <version>".
+          run-check: "false"
           cargo-version: ${{ inputs.cargo-version }}
