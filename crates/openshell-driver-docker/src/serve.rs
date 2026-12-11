@@ -58,7 +58,11 @@ pub async fn dispatch() -> Option<i32> {
 fn read_settings() -> Result<DockerComputeConfig, StartResult> {
     let table = openshell_driver_sdk::read_stdin_table()
         .map_err(|error| StartResult::invalid_config(format!("read driver table: {error}")))?;
-    settings_from_table(&table).map_err(StartResult::invalid_config)
+    let mut config = settings_from_table(&table).map_err(StartResult::invalid_config)?;
+    config.override_sandbox_bin_path(
+        std::env::var_os("OPENSHELL_SANDBOX_BIN_PATH").map(PathBuf::from),
+    );
+    Ok(config)
 }
 
 fn preflight() -> i32 {
