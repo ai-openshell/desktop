@@ -138,9 +138,11 @@ jobs:
           install -D -m 0755 "$OPENSHELLD" "artifacts/binaries/${target}/openshell-gateway"
           # The installer's driver role still requires a file at artifacts/drivers/<target>/
           # openshell-driver-<driver> and copies it beside the gateway. openshelld runs the drivers
-          # in-process, so it fills that place until the installer stops asking for the file.
+          # in-process, so empty files meet the check; the gateway fails to launch one, which
+          # shows if it ever uses them. Drop this once the installer stops asking for the files.
+          mkdir -p "artifacts/drivers/${target}"
           for driver in docker podman; do
-            install -D -m 0755 "$OPENSHELLD" "artifacts/drivers/${target}/openshell-driver-${driver}"
+            install -m 0755 /dev/null "artifacts/drivers/${target}/openshell-driver-${driver}"
           done
 
       - name: Upload the integration inputs
