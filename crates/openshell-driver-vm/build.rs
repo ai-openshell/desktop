@@ -3,7 +3,7 @@
 
 //! Build script for openshell-driver-vm.
 //!
-//! This crate embeds the sandbox, host supervisor, and minimal libkrun runtime
+//! This crate embeds the host supervisor and minimal libkrun runtime
 //! artifacts it needs to boot VMs without a separate VM runtime binary.
 
 use std::path::{Path, PathBuf};
@@ -23,7 +23,6 @@ fn main() {
             "libkrunfw.so.5.zst",
             "libkrun.dylib.zst",
             "libkrunfw.5.dylib.zst",
-            "openshell-sandbox.zst",
             "openshell-supervisor.zst",
             "openshell-vm-init.zst",
             "umoci.zst",
@@ -46,7 +45,6 @@ fn main() {
                 &[
                     "libkrun",
                     "libkrunfw",
-                    "openshell-sandbox.zst",
                     "openshell-supervisor.zst",
                     "openshell-vm-init.zst",
                     "umoci.zst",
@@ -66,7 +64,6 @@ fn main() {
             &[
                 &format!("{libkrun_name}.zst"),
                 &format!("{libkrunfw_name}.zst"),
-                "openshell-sandbox.zst",
                 "openshell-supervisor.zst",
                 "openshell-vm-init.zst",
                 "umoci.zst",
@@ -86,10 +83,6 @@ fn main() {
         (
             format!("{libkrunfw_name}.zst"),
             format!("{libkrunfw_name}.zst"),
-        ),
-        (
-            "openshell-sandbox.zst".to_string(),
-            "openshell-sandbox.zst".to_string(),
         ),
         (
             "openshell-supervisor.zst".to_string(),

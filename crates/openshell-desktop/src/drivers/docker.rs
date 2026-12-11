@@ -34,7 +34,11 @@ fn parse_table(table: &toml::map::Map<String, toml::Value>) -> Result<DockerComp
     crate::drivers::strip_gateway_owned_keys(&mut table);
     let rendered = toml::to_string(&table)
         .map_err(|error| Error::config(format!("invalid docker driver table: {error}")))?;
-    settings_from_table(&rendered).map_err(Error::config)
+    let mut config = settings_from_table(&rendered).map_err(Error::config)?;
+    config.override_sandbox_bin_path(
+        std::env::var_os("OPENSHELL_SANDBOX_BIN_PATH").map(std::path::PathBuf::from),
+    );
+    Ok(config)
 }
 
 fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {

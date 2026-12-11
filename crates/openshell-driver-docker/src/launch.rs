@@ -111,6 +111,26 @@ mod tests {
         assert!(settings_from_table("grpc_endpoint = \"ftp://gw:1\"").is_err());
     }
 
+    #[test]
+    fn sandbox_bin_path_and_its_deprecated_alias_set_the_same_field() {
+        for key in ["sandbox_bin_path", "supervisor_bin"] {
+            let config =
+                settings_from_table(&format!("{key} = \"/opt/openshell-sandbox\"")).unwrap();
+            assert_eq!(
+                config.sandbox_bin_path,
+                Some("/opt/openshell-sandbox".into()),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_bin_path_and_its_alias_together_are_rejected() {
+        let error =
+            settings_from_table("sandbox_bin_path = \"/a\"\nsupervisor_bin = \"/b\"").unwrap_err();
+        assert!(error.contains("sandbox_bin_path"), "{error}");
+    }
+
     #[tokio::test]
     async fn an_unreachable_socket_is_reported_not_created() {
         let config = settings_from_table("socket_path = \"/nonexistent/docker.sock\"").unwrap();

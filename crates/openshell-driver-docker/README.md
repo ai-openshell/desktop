@@ -256,6 +256,14 @@ dynamically linked glibc `/openshell-supervisor` binary that runs in the
 supervisor companion container. Release and gateway image builds bake
 matching image tags into the binary.
 
+Set `sandbox_bin_path` to use an `openshell-sandbox` binary from the host
+instead: the driver validates that the file is a Linux ELF executable, reads
+it once at startup, and does not pull `sandbox_runtime_image`. A changed file
+takes effect after a driver restart. The standalone driver also accepts
+`--sandbox-bin-path`. `OPENSHELL_SANDBOX_BIN_PATH` and the flag override the
+table. `supervisor_bin` is the deprecated name of
+this key and is still accepted; setting both is an error.
+
 ## Gateway session and TLS
 
 `OPENSHELL_ENDPOINT` and gateway authentication material are injected only into

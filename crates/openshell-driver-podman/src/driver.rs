@@ -161,6 +161,9 @@ pub struct PodmanComputeDriver {
     /// artifact inside it is bind-mounted into supervisors and re-verified
     /// on every create/start.
     network_trust_staging: Option<Arc<tempfile::TempDir>>,
+    /// The driver's cached copy of the operator's `sandbox_bin_path` binary.
+    /// When set, sandboxes mount it and `sandbox_runtime_image` is not used.
+    sandbox_bin: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for PodmanComputeDriver {
@@ -606,6 +609,11 @@ impl PodmanComputeDriver {
         // and invalid resource, proxy, SPIFFE, AppArmor, or userns settings
         // fail before the runtime is contacted.
         config.validate_configuration()?;
+        let sandbox_bin = config
+            .sandbox_bin_path
+            .as_deref()
+            .map(stage_configured_sandbox_bin)
+            .transpose()?;
 
         let client = PodmanClient::new(socket_path);
 
@@ -708,6 +716,7 @@ impl PodmanComputeDriver {
             lifecycle_event_fences: LifecycleEventFences::default(),
             network_trust,
             network_trust_staging,
+            sandbox_bin,
         };
         let reconciler = driver.clone();
         tokio::spawn(async move {
@@ -1128,20 +1137,22 @@ impl PodmanComputeDriver {
                 // The sandbox runtime is shipped in a standalone OCI image.
                 // The driver extracts and verifies its binary before bind-mounting
                 // it into the workload container.
-                let sandbox_runtime_pull_policy =
-                    runtime_image_pull_policy(&self.config.sandbox_runtime_image);
-                info!(
-                    image = %self.config.sandbox_runtime_image,
-                    policy = sandbox_runtime_pull_policy,
-                    "Ensuring sandbox runtime image"
-                );
-                self.client
-                    .pull_image(
-                        &self.config.sandbox_runtime_image,
-                        sandbox_runtime_pull_policy,
-                    )
-                    .await
-                    .map_err(ComputeDriverError::from)?;
+                if self.sandbox_bin.is_none() {
+                    let sandbox_runtime_pull_policy =
+                        runtime_image_pull_policy(&self.config.sandbox_runtime_image);
+                    info!(
+                        image = %self.config.sandbox_runtime_image,
+                        policy = sandbox_runtime_pull_policy,
+                        "Ensuring sandbox runtime image"
+                    );
+                    self.client
+                        .pull_image(
+                            &self.config.sandbox_runtime_image,
+                            sandbox_runtime_pull_policy,
+                        )
+                        .await
+                        .map_err(ComputeDriverError::from)?;
+                }
 
                 let supervisor_pull_policy =
                     runtime_image_pull_policy(&self.config.supervisor_image);
@@ -1229,15 +1240,17 @@ impl PodmanComputeDriver {
         let channel_volume = crate::isolation::channel_volume_name(&sandbox.id);
         let control_volume = crate::isolation::control_volume_name(&sandbox.id);
         let mut runtime_config = self.config.clone();
-        runtime_config.sandbox_runtime_image = self
-            .client
-            .inspect_image(&self.config.sandbox_runtime_image)
-            .await?
-            .id;
-        if runtime_config.sandbox_runtime_image.is_empty() {
-            return Err(ComputeDriverError::Precondition(
-                "sandbox runtime image inspection returned no immutable image ID".into(),
-            ));
+        if self.sandbox_bin.is_none() {
+            runtime_config.sandbox_runtime_image = self
+                .client
+                .inspect_image(&self.config.sandbox_runtime_image)
+                .await?
+                .id;
+            if runtime_config.sandbox_runtime_image.is_empty() {
+                return Err(ComputeDriverError::Precondition(
+                    "sandbox runtime image inspection returned no immutable image ID".into(),
+                ));
+            }
         }
         runtime_config.supervisor_image = self
             .client
@@ -1417,16 +1430,19 @@ impl PodmanComputeDriver {
                     }
                 };
                 // Podman's image-volume support varies across libpod/runtime
-                // combinations. Always use the verified extraction cache so
+                // combinations. Always mount a verified host copy (the staged
+                // `sandbox_bin_path` binary, else the extraction cache) so
                 // workload startup does not depend on type=image mounts.
-                let supervisor_bin_path =
-                    match extract_sandbox_bin(&self.client, &runtime_config).await {
+                let supervisor_bin_path = match &self.sandbox_bin {
+                    Some(staged) => Some(staged.clone()),
+                    None => match extract_sandbox_bin(&self.client, &runtime_config).await {
                         Ok(path) => Some(path),
                         Err(e) => {
                             cleanup_created().await;
                             return Err(e);
                         }
-                    };
+                    },
+                };
 
                 let tls_secret_names = self
                     .config
@@ -2457,6 +2473,7 @@ impl PodmanComputeDriver {
             lifecycle_event_fences: LifecycleEventFences::default(),
             network_trust: None,
             network_trust_staging: None,
+            sandbox_bin: None,
         }
     }
 }
@@ -2526,6 +2543,14 @@ fn check_subuid_range() {
              sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 $(whoami)"
         );
     }
+}
+
+/// Copy the operator's `sandbox_bin_path` binary into the driver cache.
+fn stage_configured_sandbox_bin(source: &Path) -> Result<PathBuf, PodmanApiError> {
+    let cache_base = openshell_core::paths::xdg_data_dir().map_err(|error| {
+        PodmanApiError::InvalidInput(format!("failed to resolve XDG data dir: {error}"))
+    })?;
+    crate::sandbox_bin::stage_sandbox_bin(&cache_base, source).map_err(PodmanApiError::InvalidInput)
 }
 
 // ── Sandbox binary extraction (userns fallback) ────────────────────────
@@ -4587,8 +4612,21 @@ mod tests {
     }
 
     fn create_setup_responses(proxy_secret: bool, sandbox_id: &str) -> Vec<StubResponse> {
-        let mut responses = vec![
-            StubResponse::new(StatusCode::OK, "{}"), // sandbox runtime pull
+        create_setup_responses_for(proxy_secret, sandbox_id, false)
+    }
+
+    /// `staged_sandbox_bin` leaves out the calls a configured
+    /// `sandbox_bin_path` skips.
+    fn create_setup_responses_for(
+        proxy_secret: bool,
+        sandbox_id: &str,
+        staged_sandbox_bin: bool,
+    ) -> Vec<StubResponse> {
+        let mut responses = Vec::new();
+        if !staged_sandbox_bin {
+            responses.push(StubResponse::new(StatusCode::OK, "{}")); // sandbox runtime pull
+        }
+        responses.extend([
             StubResponse::new(StatusCode::OK, "{}"), // supervisor pull
             StubResponse::new(StatusCode::OK, "{}"), // workload pull
             image_response("sha256:sandbox"),
@@ -4597,7 +4635,11 @@ mod tests {
             StubResponse::new(StatusCode::NOT_FOUND, ""), // optional passwd
             StubResponse::new(StatusCode::NOT_FOUND, ""), // optional group
             StubResponse::new(StatusCode::NO_CONTENT, ""), // remove stopped reader
-            image_response("sha256:sandbox-runtime"),
+        ]);
+        if !staged_sandbox_bin {
+            responses.push(image_response("sha256:sandbox-runtime"));
+        }
+        responses.extend([
             image_response("sha256:supervisor"),
             StubResponse::new(StatusCode::NOT_FOUND, ""), // no existing private workspace
             StubResponse::new(StatusCode::CREATED, "{}"), // workspace volume
@@ -4607,16 +4649,18 @@ mod tests {
                 Some((1234, 1235)), // the stub image's OCI user
             ),
             StubResponse::new(StatusCode::CREATED, "{}"), // resolver secret
-        ];
+        ]);
         if proxy_secret {
             responses.push(StubResponse::new(StatusCode::CREATED, "{}"));
         }
-        responses.extend([
-            image_response("sha256:sandbox-runtime"),
-            created_response("sandbox-runtime-extractor"),
-            sandbox_binary_archive_response(),
-            StubResponse::new(StatusCode::NO_CONTENT, ""), // remove extractor
-        ]);
+        if !staged_sandbox_bin {
+            responses.extend([
+                image_response("sha256:sandbox-runtime"),
+                created_response("sandbox-runtime-extractor"),
+                sandbox_binary_archive_response(),
+                StubResponse::new(StatusCode::NO_CONTENT, ""), // remove extractor
+            ]);
+        }
         responses.push(StubResponse::new(StatusCode::NOT_FOUND, ""));
         responses.push(StubResponse::new(StatusCode::CREATED, "{}")); // channel volume
         responses.push(owned_volume_response(
@@ -4681,6 +4725,40 @@ mod tests {
             "sandbox/server.crt",
             "sandbox/server.key",
         ]
+    }
+
+    #[tokio::test]
+    async fn create_with_a_staged_sandbox_binary_never_touches_the_runtime_image() {
+        let sandbox_id = "sandbox-staged";
+        let (socket_path, requests, handle) = spawn_podman_stub(
+            "create-staged-sandbox-bin",
+            create_setup_responses_for(false, sandbox_id, true)
+                .into_iter()
+                .chain(create_launch_responses())
+                .collect(),
+        );
+        let mut driver = test_driver_with_config(PodmanComputeConfig {
+            socket_path: Some(socket_path.clone()),
+            sandbox_runtime_image: "localhost/unused-sandbox-runtime:1".to_string(),
+            ..PodmanComputeConfig::default()
+        });
+        driver.sandbox_bin = Some(PathBuf::from("/staged/openshell-sandbox"));
+
+        driver
+            .create_sandbox(&plain_sandbox(sandbox_id, "demo"))
+            .await
+            .expect("create should succeed");
+
+        handle.await.expect("stub task should finish");
+        let requests = requests.lock().unwrap().clone();
+        assert!(
+            !requests.iter().any(|request| {
+                request.contains("unused-sandbox-runtime")
+                    || request.contains("openshell-supervisor-extract")
+            }),
+            "the sandbox runtime image must not be pulled, inspected or extracted: {requests:?}"
+        );
+        let _ = fs::remove_file(socket_path);
     }
 
     #[tokio::test]
