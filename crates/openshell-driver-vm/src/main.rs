@@ -306,9 +306,6 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     if args.internal_run_vm {
-        // The VM launcher arms procguard after resolving its runtime so its
-        // libkrun worker cannot outlive the launcher.
-        maybe_reexec_internal_vm_with_runtime_env()?;
         let config = build_vm_launch_config(&args).map_err(|err| miette::miette!("{err}"))?;
         run_vm(&config).map_err(|err| miette::miette!("{err}"))?;
         return Ok(());
@@ -538,19 +535,6 @@ fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, St
         },
         mounts,
     })
-}
-
-#[allow(clippy::unnecessary_wraps)]
-fn maybe_reexec_internal_vm_with_runtime_env() -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        internal_worker::maybe_reexec_internal_vm_with_runtime_env()
-            .map_err(|err| miette::miette!("{err}"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
-    }
 }
 
 #[cfg(test)]
