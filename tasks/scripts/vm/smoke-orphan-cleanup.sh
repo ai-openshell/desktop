@@ -36,8 +36,13 @@ trap cleanup_stray EXIT
 
 build_binaries() {
     echo "==> Ensuring binaries are built"
-    if [ ! -x "$ROOT/target/debug/openshell-gateway" ] || [ ! -x "$ROOT/target/debug/openshell-driver-vm" ]; then
-        cargo build -p openshell-gateway -p openshell-driver-vm >&2
+    # The gateway lives in ai-openshell/openshell; build it from a checkout at the pinned revision.
+    : "${OPENSHELL_DIR:?set OPENSHELL_DIR to a checkout of ai-openshell/openshell at the pinned revision}"
+    if [ ! -x "$OPENSHELL_DIR/target/debug/openshell-gateway" ]; then
+        cargo build --manifest-path "$OPENSHELL_DIR/Cargo.toml" -p openshell-gateway >&2
+    fi
+    if [ ! -x "$ROOT/target/debug/openshell-driver-vm" ]; then
+        cargo build -p openshell-driver-vm >&2
     fi
     if [ "$(uname -s)" = "Darwin" ]; then
         codesign \
@@ -71,7 +76,7 @@ EOF
     OPENSHELL_COMPUTE_DRIVER=vm \
     OPENSHELL_GATEWAY_CONFIG="$config" \
     OPENSHELL_VM_RUNTIME_COMPRESSED_DIR="$ROOT/target/vm-runtime-compressed" \
-    nohup "$ROOT/target/debug/openshell-gateway" --disable-tls \
+    nohup "$OPENSHELL_DIR/target/debug/openshell-gateway" --disable-tls \
         > "$LOG" 2>&1 &
     GATEWAY_PID=$!
     echo "gateway pid=$GATEWAY_PID"
