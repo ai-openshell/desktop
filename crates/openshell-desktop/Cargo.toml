@@ -42,9 +42,12 @@ openshell-isolation-interface = { workspace = true, optional = true }
 openshell-ocsf = { workspace = true, optional = true }
 openshell-sandbox-backend = { workspace = true, optional = true }
 openshell-supervisor = { workspace = true, default-features = false, features = ["bundled-ca-roots"], optional = true }
+openshell-supervisor-control = { workspace = true, optional = true }
 openshell-supervisor-network = { workspace = true, default-features = false, features = ["bundled-ca-roots"], optional = true }
 openshell-supervisor-process = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
@@ -66,9 +69,12 @@ supervisor = [
     "dep:openshell-ocsf",
     "dep:openshell-sandbox-backend",
     "dep:openshell-supervisor",
+    "dep:openshell-supervisor-control",
     "dep:openshell-supervisor-network",
     "dep:openshell-supervisor-process",
     "dep:opentelemetry",
+    "dep:rustix",
+    "dep:serde",
     "dep:serde_json",
     "dep:tracing-subscriber",
 ]

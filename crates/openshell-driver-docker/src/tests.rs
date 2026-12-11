@@ -368,6 +368,7 @@ pub fn runtime_config() -> DockerDriverRuntimeConfig {
         provider_spiffe_workload_api_socket: None,
         app_armor_profile: Some(AppArmorProfile::Unconfined),
         network_trust: None,
+        shared_supervisor_socket_dir: None,
     }
 }
 

@@ -172,7 +172,7 @@ impl ComputeDriverFactory for VmFactory {
         #[cfg(feature = "supervisor")]
         let driver = driver.with_host_supervisor_command(
             current_exe,
-            vec![crate::SUPERVISOR_SUBCOMMAND.to_string()],
+            vec![crate::INTERNAL_SUPERVISOR_FLAG.to_string()],
         );
         let mut routes = RoutesBuilder::default();
         routes.add_service(ComputeDriverServer::new(driver));

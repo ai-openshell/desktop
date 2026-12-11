@@ -7,9 +7,11 @@
 //! drivers (`podman`, `docker`, `vm`) linked in-process and auto-bootstraps
 //! local mTLS + JWT PKI on a fresh machine.
 //!
-//! Multicall entrypoints handled before gateway startup:
-//! - `argv[0]` basename `openshell-supervisor` or `openshelld supervisor ...`:
-//!   runs the bundled supervisor.
+//! Internal process-isolation entrypoints handled before gateway startup:
+//! - `_OPENSHELLD_INTERNAL_SHARED_SUPERVISOR`: runs the shared supervisor host
+//!   configured over an inherited stdin pipe (no CLI subcommand).
+//! - `argv[0]` basename `openshell-supervisor` or `--internal-supervisor`:
+//!   runs the bundled dedicated supervisor (used by the VM driver).
 //! - `--internal-run-vm` / `--internal-prepare-image`:
 //!   runs the VM driver's internal launcher / image-preparation workers.
 
@@ -19,6 +21,12 @@ use std::path::Path;
 use miette::{IntoDiagnostic, Result};
 
 fn main() -> Result<()> {
+    #[cfg(all(unix, feature = "supervisor"))]
+    if std::env::var_os(openshell_desktop::INTERNAL_SHARED_SUPERVISOR_ENV).is_some() {
+        let code = openshell_desktop::supervisor::run_shared_from_stdin()?;
+        std::process::exit(code);
+    }
+
     let raw_args: Vec<String> = std::env::args().collect();
 
     #[cfg(feature = "supervisor")]
@@ -28,7 +36,7 @@ fn main() -> Result<()> {
     }
 
     #[cfg(feature = "supervisor")]
-    if raw_args.get(1).map(String::as_str) == Some(openshell_desktop::SUPERVISOR_SUBCOMMAND) {
+    if raw_args.get(1).map(String::as_str) == Some(openshell_desktop::INTERNAL_SUPERVISOR_FLAG) {
         let code = openshell_desktop::supervisor::run(&raw_args[1..])?;
         std::process::exit(code);
     }
