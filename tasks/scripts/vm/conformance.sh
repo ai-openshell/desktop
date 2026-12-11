@@ -1,27 +1,33 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Installs OpenShell's packaged gateway on this machine and runs conformance
-# and the VM driver suite. Run it on a throwaway CI runner with KVM.
+# Starts openshelld with the VM driver linked in and runs conformance and the
+# VM driver suite. Run it on a throwaway CI runner with KVM.
 #
-# Interim: the conformance suites of the other drivers run in a tmachine guest. This does what
-# tmachine's `deb` installer does for the Docker driver, on the host,
-# until tmachine can describe the host it runs on.
+# Interim: the conformance suites of the other drivers run in a tmachine guest. This does on the
+# host what tmachine's `binaries` installer does in the guest, until tmachine can describe the host
+# it runs on.
 #
 # Inputs (environment):
-#   OPENSHELL_DEB                 OpenShell's gateway deb, as published
-#   OPENSHELL_VM_DRIVER_BIN       the VM driver under test
+#   OPENSHELLD_BIN                openshelld built with the VM driver, which is the gateway
+#   OPENSHELL_CLI_BIN             OpenShell's openshell CLI
 #   OPENSHELL_CONFORMANCE_BIN     OpenShell's prebuilt openshell-conformance program
-#   OPENSHELL_DIR                 a checkout of ai-openshell/openshell at the commit of the inputs
+#   OPENSHELL_DIR                 a checkout of ai-openshell/openshell at the commit of the inputs; its
+#                                 e2e/support/conformance.sh runs the suite
 #   RESULTS_DIR                   where the JUnit report goes
 #   VM_SUITE_VARIANT              standard or corporate-proxy
 #   VM_SUITE_ARCHIVE              nextest archive for tests/suites/drivers/vm
 
 set -euo pipefail
 
-: "${OPENSHELL_DEB:?}" "${OPENSHELL_VM_DRIVER_BIN:?}"
+: "${OPENSHELLD_BIN:?}" "${OPENSHELL_CLI_BIN:?}"
 : "${OPENSHELL_CONFORMANCE_BIN:?}" "${OPENSHELL_DIR:?}" "${RESULTS_DIR:?}"
 : "${VM_SUITE_VARIANT:?}" "${VM_SUITE_ARCHIVE:?}"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd "${script_dir}/../../.." && pwd)"
+suite_dir="${repo_root}/tests/suites/drivers/vm"
+# shellcheck source=tasks/scripts/vm/suite-fixtures.sh
+source "${script_dir}/suite-fixtures.sh"
 
 GATEWAY_NAME=openshell
 GATEWAY_PORT=17670
@@ -34,27 +40,17 @@ gid="$(id -g)"
 tls_dir="${HOME}/.local/state/openshell/tls"
 config_dir="${HOME}/.config/openshell"
 state_dir="$(mktemp -d /tmp/openshell-vm-XXXXXX)"
+gateway_log="${state_dir}/openshelld.log"
+gateway_pid=""
 fixtures="$(mktemp -d /tmp/openshell-vm-fixtures-XXXXXX)"
 work="$(mktemp -d)"
 proxy_pid=""
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd "${script_dir}/../../.." && pwd)"
-suite_dir="${repo_root}/tests/suites/drivers/vm"
-# shellcheck source=tasks/scripts/vm/suite-fixtures.sh
-source "${script_dir}/suite-fixtures.sh"
 
-finish() {
+cleanup() {
   local status=$?
   if [ "$status" -ne 0 ]; then
-    echo "=== openshell-gateway.service ===" || true
-    journalctl --user -u openshell-gateway.service --no-pager 2>&1 | grep -v 'INFO request{' | tail -n 300 || true
-    # The packaged preflight reports every failure as a malformed config; starting the gateway
-    # directly reports the cause.
-    if ! systemctl --user is-active --quiet openshell-gateway.service; then
-      echo "=== openshell-gateway, started directly ==="
-      (set -a; . "${config_dir}/gateway.env"; set +a
-       OPENSHELL_LOCAL_TLS_DIR="$tls_dir" timeout 10 /usr/bin/openshell-gateway 2>&1 | tail -n 40) || true
-    fi
+    echo "=== openshelld log ===" || true
+    tail -n 300 "$gateway_log" 2>/dev/null || true
     find "$state_dir" -name 'rootfs-console.log' 2>/dev/null | while IFS= read -r console; do
       echo "=== VM console log: ${console} ==="
       cat "$console" || true
@@ -63,37 +59,25 @@ finish() {
       tail -n 100 "${fixtures}/proxy.stderr" "${OPENSHELL_TEST_CORPORATE_PROXY_LOG}" || true
     fi
   fi
+  # Only the process this script started.
+  if [ -n "$gateway_pid" ]; then
+    kill "$gateway_pid" 2>/dev/null || true
+  fi
   if [ -n "$proxy_pid" ]; then
     kill "$proxy_pid" 2>/dev/null || true
     wait "$proxy_pid" 2>/dev/null || true
   fi
   rm -rf -- "$fixtures" "$work"
 }
-trap finish EXIT
+trap cleanup EXIT
 
-echo "==> Installing OpenShell's package and the VM driver"
-sudo apt-get install -y --no-install-recommends "$OPENSHELL_DEB"
-# The gateway launches the driver from driver_dir. The driver carries its host supervisor.
-driver_dir=/usr/local/libexec/openshell
-sudo install -d "$driver_dir"
-sudo install -m 0755 "$OPENSHELL_VM_DRIVER_BIN" "${driver_dir}/openshell-driver-vm"
-
-echo "==> Starting the user service manager"
-sudo loginctl enable-linger "$USER"
-sudo systemctl start "user@${uid}.service"
-export XDG_RUNTIME_DIR="/run/user/${uid}"
-export DBUS_SESSION_BUS_ADDRESS="unix:path=${XDG_RUNTIME_DIR}/bus"
-for _ in $(seq 1 30); do
-  [ -S "${XDG_RUNTIME_DIR}/bus" ] && break
-  sleep 1
-done
-[ -S "${XDG_RUNTIME_DIR}/bus" ] || { echo "::error::The user service manager did not start." >&2; exit 1; }
+echo "==> Installing the CLI"
+sudo install -m 0755 "$OPENSHELL_CLI_BIN" /usr/local/bin/openshell
 
 echo "==> Configuring the gateway"
-# The sandboxes need the gateway's CA, so generate the certificates before the gateway starts.
-/usr/bin/openshell-gateway generate-certs --output-dir "$tls_dir" --server-san host.openshell.internal
+# openshelld generates its own mTLS and JWT material under tls_dir on a fresh machine and installs
+# the client bundle the CLI discovers; the sandboxes need the CA it generates.
 mkdir -p "${config_dir}/gateway.d"
-printf 'OPENSHELL_COMPUTE_DRIVER=vm\n' > "${config_dir}/gateway.env"
 # Configure a gateway-managed VM driver and host bind mounts.
 cat > "${config_dir}/gateway.d/90-vm.toml" <<TOML
 [openshell]
@@ -104,7 +88,6 @@ guest_tls_ca = "${tls_dir}/ca.crt"
 
 [openshell.drivers.vm]
 grpc_endpoint = "https://host.openshell.internal:${GATEWAY_PORT}"
-driver_dir = "${driver_dir}"
 state_dir = "${state_dir}"
 enable_bind_mounts = true
 sandbox_uid = ${uid}
@@ -131,16 +114,21 @@ case "$VM_SUITE_VARIANT" in
 esac
 
 echo "==> Starting the gateway"
-systemctl --user daemon-reload
-systemctl --user start openshell-gateway.service
+OPENSHELL_COMPUTE_DRIVER=vm OPENSHELL_SERVER_PORT="$GATEWAY_PORT" \
+  OPENSHELL_LOCAL_TLS_DIR="$tls_dir" \
+  nohup "$OPENSHELLD_BIN" >"$gateway_log" 2>&1 &
+gateway_pid=$!
+ready=""
 for _ in $(seq 1 60); do
-  (exec 3<>"/dev/tcp/127.0.0.1/${GATEWAY_PORT}") 2>/dev/null && break
+  kill -0 "$gateway_pid" 2>/dev/null || { echo "::error::openshelld exited during startup" >&2; exit 1; }
+  if (exec 3<>"/dev/tcp/127.0.0.1/${GATEWAY_PORT}") 2>/dev/null; then ready=1; break; fi
   sleep 1
 done
+[ -n "$ready" ] || { echo "::error::openshelld did not listen on ${GATEWAY_PORT}" >&2; exit 1; }
 openshell gateway add "https://127.0.0.1:${GATEWAY_PORT}" --local --name "$GATEWAY_NAME"
 
 export OPENSHELL_GATEWAY="$GATEWAY_NAME"
-export OPENSHELL_BIN=/usr/bin/openshell
+export OPENSHELL_BIN=/usr/local/bin/openshell
 export OPENSHELL_TEST_PYTHON_IMAGE="$PYTHON_IMAGE"
 # Simultaneous VM launches crash a fresh gateway (ai-openshell/openshell#5902), as in OpenShell's
 # own VM lane: run the tests one at a time.

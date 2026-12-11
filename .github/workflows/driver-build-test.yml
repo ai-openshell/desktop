@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Builds the drivers as OpenShell builds its release binaries and runs OpenShell's conformance
-# suite and this repository's driver suites (tests/suites/drivers) against them on its tmachine:
-# the Docker and Podman drivers built here replace the ones in OpenShell's packaged gateway.
+# Builds openshelld, the gateway with the Docker, Podman and VM drivers linked in, as OpenShell
+# builds its release binaries, and runs OpenShell's conformance suite and this repository's driver
+# suites (tests/suites/drivers) against it on its tmachine, and the conformance suite against the
+# VM driver on the runner.
 # Format, lint, tests and the license headers are in ci.yml.
 
 name: Driver Build and Test
@@ -15,10 +16,6 @@ on:
     inputs:
       openshell-rev:
         description: ai-openshell/openshell commit that provides tmachine, the gateway, the conformance suite and the test runner (the driver suites still build against the pinned testkit)
-        required: false
-        type: string
-      openshell-run-id:
-        description: Successful ai-openshell/openshell Branch E2E or Release Dev run at the resolved commit, to also build the macOS VM driver (its inputs are not in the test-inputs bundle); validated first
         required: false
         type: string
       openshell-test-inputs:
@@ -42,7 +39,7 @@ jobs:
   # checks is the same in every workspace and lockfile). A manual run can override the commit that
   # provides tmachine, the gateway and the conformance suite, and the commit whose published
   # test-inputs bundle (ghcr.io/ai-openshell/openshell/test-inputs:<sha>) is reused. The bundle holds
-  # tmachine inputs, the gateway packages and the prebuilt openshell-conformance; it is published
+  # tmachine inputs, the gateway binary and the prebuilt openshell-conformance; it is published
   # for OpenShell's Release Dev runs on main and for Branch E2E runs, and does not expire.
   # The script checks the pins before it prints one, so this job fails on a disagreement even
   # though ci.yml checks it too: the lanes below must never start from an inconsistent pin.
@@ -55,6 +52,7 @@ jobs:
     outputs:
       rev: ${{ steps.pin.outputs.rev }}
       test-inputs: ${{ steps.pin.outputs.test-inputs }}
+      pinned: ${{ steps.pin.outputs.pinned }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,21 +74,16 @@ jobs:
             exit 1
           fi
           effective="${REV_OVERRIDE:-${TEST_INPUTS_OVERRIDE:-$pinned}}"
-          echo "rev=${effective}" >> "$GITHUB_OUTPUT"
-          echo "test-inputs=${effective}" >> "$GITHUB_OUTPUT"
+          # The binaries openshelld embeds are built against the pinned crates, so they always come
+          # from the pinned commit, whatever the overrides say: the guest and the host supervisor
+          # in openshelld must be the same version.
+          {
+            echo "pinned=${pinned}"
+            echo "rev=${effective}"
+            echo "test-inputs=${effective}"
+          } >> "$GITHUB_OUTPUT"
 
-  # The binaries of this repository, built as OpenShell builds its release binaries
-  # (build-binaries-linux.yml): the Docker and Podman drivers for the guest.
-  build-binaries-linux:
-    name: Build Linux binaries
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build-binaries-linux.yml
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
-  # The VM guest init, embedded in the VM driver; separate so the VM builds do not wait for the
-  # drivers above.
+  # The VM guest init, embedded in the VM driver; separate so the builds below can start from it.
   build-vm-init:
     name: Build VM init
     permissions:
@@ -99,55 +92,41 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-  # The drivers that run on a macOS host.
-  build-binaries-macos:
-    name: Build macOS binaries
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build-binaries-macos.yml
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
-  # The Linux VM driver, from the flake's hash-pinned VM runtime, the guest init built above, and
-  # openshell-sandbox and openshell-supervisor from OpenShell's published test-inputs bundle, which
-  # does not expire.
-  build-vm-driver-linux:
-    name: Build Linux VM driver
+  # openshelld, built as OpenShell builds its release binaries (build-binaries-linux.yml): one
+  # binary with the Docker, Podman and VM drivers linked in. The guest suites, the VM conformance
+  # job and the release use this same binary. The VM runtime it embeds is the flake's hash-pinned
+  # vm-runtime release, the guest init above, and openshell-sandbox and openshell-supervisor from
+  # OpenShell's published test-inputs bundle, which does not expire.
+  build-binaries-linux:
+    name: Build Linux binaries
     needs: [pin, build-vm-init]
     permissions:
       contents: read
       packages: read
-    uses: ./.github/workflows/build-vm-driver-linux.yml
+    uses: ./.github/workflows/build-binaries-linux.yml
     with:
-      openshell-test-inputs: ${{ needs.pin.outputs.test-inputs }}
+      openshell-test-inputs: ${{ needs.pin.outputs.pinned }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
       OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
-  # The macOS VM driver needs the macOS supervisor, which is not in the test-inputs bundle, so it
-  # takes openshell-sandbox and openshell-supervisor from an OpenShell run whose artifacts expire
-  # (5 days). It therefore runs only when a maintainer dispatches this workflow with
-  # openshell-run-id, and the run is checked (successful Branch E2E or Release Dev run at the
-  # resolved commit) before anything is downloaded. Pull requests and main do not depend on it.
-  # Once the macOS supervisor is in the per-commit bundle (openshell#6166) this joins the Linux
-  # lane's inputs and runs on every change.
-  build-vm-driver-macos:
-    name: Build macOS VM driver
-    if: github.event_name == 'workflow_dispatch' && inputs.openshell-run-id != ''
+  # openshelld for a macOS host, with the same drivers.
+  build-binaries-macos:
+    name: Build macOS binaries
     needs: [pin, build-vm-init]
     permissions:
       contents: read
-    uses: ./.github/workflows/build-vm-driver-macos.yml
+      packages: read
+    uses: ./.github/workflows/build-binaries-macos.yml
     with:
-      openshell-run-id: ${{ inputs.openshell-run-id }}
-      openshell-rev: ${{ needs.pin.outputs.rev }}
+      openshell-test-inputs: ${{ needs.pin.outputs.pinned }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
       OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
-  # Stages the inputs the way OpenShell's prepare-integration job does: its packaged gateway and
-  # CLI, runtime images and test workload image, its prebuilt openshell-conformance, with the
-  # drivers built here put into its deb and rpm, uploaded as one artifact. Nothing from OpenShell is
+  # Stages the inputs the way OpenShell's prepare-integration job does: its CLI,
+  # runtime images and test workload image, its prebuilt openshell-conformance, with openshelld
+  # from here as the gateway, uploaded as one artifact. Nothing from OpenShell is
   # built here; the inputs come from its published test-inputs bundle.
   prepare-inputs:
     name: Prepare integration inputs
@@ -179,79 +158,30 @@ jobs:
           cp -a "$bundle/tmachine-inputs/." artifacts/
           cp "$bundle"/conformance/openshell-conformance-x86_64-unknown-linux-musl/* artifacts/prebuilt-conformance/
 
-      # The packaged gateway launches the drivers from /usr/libexec/openshell, so the drivers
-      # under test replace the ones in OpenShell's deb, and the suites run on the plain `deb`
-      # installer. The artifacts hold the bare binaries built by build-binaries-linux.
-      - name: Download the drivers
+      # The suites run on tmachine's `binaries` installer, which installs the gateway from
+      # artifacts/binaries/<target>/openshell-gateway. openshelld takes its place: it is the
+      # gateway with its drivers linked in.
+      - name: Download openshelld
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: openshell-driver-@(docker|podman)-x86_64-unknown-linux-gnu
-          merge-multiple: true
-          path: ${{ runner.temp }}/drivers
+          name: openshelld-x86_64-unknown-linux-gnu
+          path: ${{ runner.temp }}/openshelld
 
-      - name: Replace the drivers in the OpenShell deb
+      - name: Install openshelld as the gateway
         env:
-          DRIVERS: ${{ runner.temp }}/drivers
+          OPENSHELLD: ${{ runner.temp }}/openshelld/openshelld
         run: |
           set -euo pipefail
-          deb=artifacts/packages/openshell.deb
-          root="${RUNNER_TEMP}/deb-root"
-          rm -rf "$root"
-          dpkg-deb -R "$deb" "$root"
+          target=x86_64-unknown-linux-gnu
+          install -D -m 0755 "$OPENSHELLD" "artifacts/binaries/${target}/openshell-gateway"
+          # The installer's driver role still requires a file at artifacts/drivers/<target>/
+          # openshell-driver-<driver> and copies it beside the gateway. openshelld runs the drivers
+          # in-process, so empty files meet the check; the gateway fails to launch one, which
+          # shows if it ever uses them. Drop this once the installer stops asking for the files.
+          mkdir -p "artifacts/drivers/${target}"
           for driver in docker podman; do
-            target="$root/usr/libexec/openshell/openshell-driver-${driver}"
-            [ -f "$target" ] || { echo "::error::The OpenShell deb has no ${target#"$root"}; it predates the driver launch protocol." >&2; exit 1; }
-            install -m 0755 "${DRIVERS}/openshell-driver-${driver}" "$target"
+            install -m 0755 /dev/null "artifacts/drivers/${target}/openshell-driver-${driver}"
           done
-          # The package's checksums describe the replaced files.
-          rm -f "$root/DEBIAN/md5sums"
-          dpkg-deb --root-owner-group -b "$root" "${RUNNER_TEMP}/openshell.deb"
-          mv "${RUNNER_TEMP}/openshell.deb" "$deb"
-          dpkg-deb -c "$deb" | grep openshell-driver-
-
-      # The same for the gateway rpm, which the Fedora Podman environments install. rpmrebuild
-      # rebuilds the package with the drivers replaced and everything else (metadata, scriptlets,
-      # file attributes) kept; it runs in a Fedora container, as the runner has no rpm tooling.
-      - name: Replace the drivers in the OpenShell rpm
-        env:
-          DRIVERS: ${{ runner.temp }}/drivers
-        run: |
-          set -euo pipefail
-          rpm_dir="${GITHUB_WORKSPACE}/artifacts/packages/rpm"
-          out="${RUNNER_TEMP}/rpm-out"
-          rm -rf "$out"
-          mkdir -p "$out"
-          cat > "${RUNNER_TEMP}/change-files.sh" <<'SCRIPT'
-          #!/bin/sh
-          # rpmrebuild runs this with the package's files under $RPM_BUILD_ROOT.
-          set -eu
-          for driver in docker podman; do
-            target="${RPM_BUILD_ROOT}/usr/libexec/openshell/openshell-driver-${driver}"
-            [ -f "$target" ] || { echo "the rpm has no ${target#"$RPM_BUILD_ROOT"}; it predates the driver launch protocol" >&2; exit 1; }
-            install -m 0755 "/drivers/openshell-driver-${driver}" "$target"
-          done
-          SCRIPT
-          chmod +x "${RUNNER_TEMP}/change-files.sh"
-          docker run --rm \
-            --volume "${rpm_dir}:/in:ro" \
-            --volume "${out}:/out" \
-            --volume "${DRIVERS}:/drivers:ro" \
-            --volume "${RUNNER_TEMP}/change-files.sh:/change-files.sh:ro" \
-            --env "HOST_UID=$(id -u)" --env "HOST_GID=$(id -g)" \
-            quay.io/fedora/fedora:42 bash -euo pipefail -c '
-              dnf -y -q install rpmrebuild rpm-build
-              rpmrebuild --package --notest-install --directory /out \
-                --change-files=/change-files.sh /in/openshell-gateway.rpm
-              rebuilt=$(find /out -name "*.rpm")
-              [ "$(echo "$rebuilt" | wc -l)" -eq 1 ]
-              for driver in docker podman; do
-                rpm2cpio "$rebuilt" | cpio --extract --to-stdout "./usr/libexec/openshell/openshell-driver-${driver}" 2>/dev/null \
-                  | cmp - "/drivers/openshell-driver-${driver}"
-              done
-              chown -R "${HOST_UID}:${HOST_GID}" /out
-            '
-          rebuilt=$(find "$out" -name '*.rpm')
-          mv "$rebuilt" "${rpm_dir}/openshell-gateway.rpm"
 
       - name: Upload the integration inputs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -338,12 +268,11 @@ jobs:
       family: drivers
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
-  # OpenShell conformance and desktop's VM suite run on the runner (the driver needs KVM). This
-  # installs the gateway and the CLI from the deb in OpenShell's bundle, as published, so it does not
-  # wait for the container drivers or the repackaged deb and rpm.
+  # Conformance and the VM driver suite use the openshelld built above on the
+  # KVM runner and take the CLI from OpenShell's bundle.
   conformance-vm:
     name: VM suites
-    needs: [pin, build-vm-driver-linux, build-suite-bundles]
+    needs: [pin, build-binaries-linux, build-suite-bundles]
     permissions:
       contents: read
       packages: read
@@ -358,16 +287,13 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-binaries-linux, build-vm-init, build-binaries-macos, build-vm-driver-linux, build-vm-driver-macos, conformance-integration, conformance-vm, driver-specific-integration]
+    needs: [pin, build-vm-init, build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
-          MACOS_VM: ${{ needs.build-vm-driver-macos.result }}
         run: |
-          # The macOS VM build is skipped unless it was dispatched with a run id.
-          [ "$MACOS_VM" = skipped ] && RESULTS="${RESULTS//skipped/}"
           for r in $RESULTS; do
             [ "$r" = success ] || { echo "a required job finished with: $r" >&2; exit 1; }
           done

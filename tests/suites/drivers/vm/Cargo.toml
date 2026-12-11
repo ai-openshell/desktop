@@ -22,9 +22,9 @@ path = "tests/corporate_proxy.rs"
 harness = false
 
 [dependencies]
-corporate-proxy-support = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-host-server-support = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
-openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
+corporate-proxy-support = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
+host-server-support = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
+openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
 serde_json = "1"
 tempfile = "3"
 

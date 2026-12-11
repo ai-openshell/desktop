@@ -1,14 +1,14 @@
-# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# SPDX-License-Identifier: Apache-2.0
-
 name: Release VM Kernel
 
 # Build custom libkrunfw (kernel firmware) + libkrun (VMM) for all
 # supported openshell-driver-vm platforms. Artifacts are uploaded to the
-# versioned "vm-runtime-<date>-<sha>" GitHub Release and consumed by normal dev/tag release
+# rolling "vm-runtime" GitHub Release and consumed by normal dev/tag release
 # workflows when building the openshell-driver-vm binary.
 #
-# The aarch64 kernel is built on an arm64 Linux runner; its kernel.c is compiled into the macOS dylib.
+# The Linux kernel is compiled once on aarch64 Linux.  The resulting kernel.c
+# (a C source file containing the kernel as a byte array) is shared with the
+# macOS job, which only needs to compile it into a .dylib — no krunvm, no
+# Fedora VM, no kernel rebuild.  This cuts macOS CI from ~45 min to ~5 min.
 #
 # This workflow runs on demand when kernel config or pins change. It is
 # intentionally decoupled from the per-commit VM binary build because the
@@ -38,10 +38,16 @@ jobs:
     name: Build Runtime (Linux ARM64)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
+    container:
+      image: ghcr.io/ai-openshell/openshell/ci:82e753ba3ffdfb40c118e7cb416ced7f350381d5@sha256:d816f3b4b2de675928e2ecfd26ec6b937be35fe9986542c87d440bc3de5a29de
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged
+    env:
+      MISE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Mark workspace safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -63,9 +69,9 @@ jobs:
           path: artifacts/vm-runtime-linux-aarch64.tar.zst
           retention-days: 5
 
-      # Export kernel.c + ABI_VERSION for the macOS job. kernel.c contains the aarch64 Linux
-      # kernel as a byte array: it is OS-agnostic and is compiled into a .dylib by Apple's cc
-      # without rebuilding the kernel.
+      # Export kernel.c + ABI_VERSION for the macOS job.  kernel.c contains
+      # the aarch64 Linux kernel as a byte array — it is OS-agnostic and can
+      # be compiled into a .dylib by Apple's cc without rebuilding the kernel.
       - name: Upload kernel.c for macOS build
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -83,10 +89,16 @@ jobs:
     name: Build Runtime (Linux AMD64)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    container:
+      image: ghcr.io/ai-openshell/openshell/ci:82e753ba3ffdfb40c118e7cb416ced7f350381d5@sha256:d816f3b4b2de675928e2ecfd26ec6b937be35fe9986542c87d440bc3de5a29de
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+      options: --privileged
+    env:
+      MISE_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Mark workspace safe for git
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -109,19 +121,17 @@ jobs:
           retention-days: 5
 
   # ---------------------------------------------------------------------------
-  # macOS ARM64 — uses pre-built kernel.c from the Linux ARM64 job
+  # macOS ARM64 — uses pre-built kernel.c from Linux ARM64 job
   # ---------------------------------------------------------------------------
   build-runtime-macos-arm64:
     name: Build Runtime (macOS ARM64)
     needs: [build-runtime-linux-arm64]
-    runs-on: macos-15
+    runs-on: macos-latest-xlarge
     timeout-minutes: 30
     env:
       RUSTC_WRAPPER: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Install dependencies
         run: |
@@ -156,7 +166,7 @@ jobs:
           retention-days: 5
 
   # ---------------------------------------------------------------------------
-  # Publish all runtime tarballs as one new versioned release
+  # Upload all runtime tarballs to the vm-runtime rolling release
   # ---------------------------------------------------------------------------
   release-kernel:
     name: Release Kernel Runtime
@@ -170,8 +180,6 @@ jobs:
       artifact-metadata: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Download all runtime artifacts
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -188,26 +196,52 @@ jobs:
             release/vm-runtime-linux-x86_64.tar.zst
             release/vm-runtime-darwin-aarch64.tar.zst
 
-      # Every publish is a new release under a tag of its own, so the archives a hash pin names
-      # are never replaced or deleted; nothing here moves a tag or removes an asset.
-      - name: Name the release
-        id: release
-        run: echo "tag=vm-runtime-$(date -u +%Y%m%d)-${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - name: Ensure vm-runtime tag exists
+        env:
+          RELEASE_TAG: vm-runtime
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -fa "$RELEASE_TAG" -m "VM Runtime Development Build" "${GITHUB_SHA}"
+          git push --force origin "$RELEASE_TAG"
 
-      - name: Publish the VM runtime release
+      - name: Prune stale runtime assets from vm-runtime release
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        env:
+          RELEASE_TAG: vm-runtime
+        with:
+          script: |
+            const [owner, repo] = process.env.GITHUB_REPOSITORY.split('/');
+            const tag = process.env.RELEASE_TAG;
+            let release;
+            try {
+              release = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+            } catch (err) {
+              if (err.status === 404) {
+                core.info(`No existing ${tag} release; will create fresh.`);
+                return;
+              }
+              throw err;
+            }
+            // Delete old runtime assets, including removed checksum files.
+            for (const asset of release.data.assets) {
+              if (asset.name.startsWith('vm-runtime-')) {
+                core.info(`Deleting stale asset: ${asset.name}`);
+                await github.rest.repos.deleteReleaseAsset({ owner, repo, asset_id: asset.id });
+              }
+            }
+
+      - name: Create / update vm-runtime GitHub Release
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3.0.2
         with:
-          name: OpenShell VM Runtime ${{ steps.release.outputs.tag }}
+          name: OpenShell VM Runtime
           prerelease: true
-          make_latest: false
-          fail_on_unmatched_files: true
-          tag_name: ${{ steps.release.outputs.tag }}
+          tag_name: vm-runtime
           target_commitish: ${{ github.sha }}
           body: |
             Build of the OpenShell VM runtime artifacts used by `openshell-driver-vm`.
 
-            > **NOTE**: This is a development build. The release is immutable: pin Nix and
-            > `vm:setup` to this tag and the digests of its archives.
+            > **NOTE**: This is a development build.
 
             ### Kernel Runtime Artifacts
 
@@ -217,15 +251,15 @@ jobs:
 
             | Platform | Artifact |
             |----------|----------|
-            | Linux x86_64 | `vm-runtime-linux-x86_64.tar.zst` |
             | Linux ARM64 | `vm-runtime-linux-aarch64.tar.zst` |
+            | Linux x86_64 | `vm-runtime-linux-x86_64.tar.zst` |
             | macOS ARM64 | `vm-runtime-darwin-aarch64.tar.zst` |
 
             ### Verify
 
             ```bash
-            gh release download ${{ steps.release.outputs.tag }} -R ${{ github.repository }} -p vm-runtime-linux-x86_64.tar.zst
-            gh attestation verify vm-runtime-linux-x86_64.tar.zst -R ${{ github.repository }}
+            gh release download vm-runtime -R ai-openshell/openshell -p vm-runtime-linux-x86_64.tar.zst
+            gh attestation verify vm-runtime-linux-x86_64.tar.zst -R ai-openshell/openshell
             ```
 
           files: |
