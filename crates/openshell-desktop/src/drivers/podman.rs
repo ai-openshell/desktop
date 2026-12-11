@@ -44,6 +44,9 @@ fn parse_table(table: &toml::map::Map<String, toml::Value>) -> Result<PodmanComp
     {
         config.socket_path = Some(path.into());
     }
+    config.override_sandbox_bin_path(
+        std::env::var_os("OPENSHELL_SANDBOX_BIN_PATH").map(std::path::PathBuf::from),
+    );
     Ok(config)
 }
 

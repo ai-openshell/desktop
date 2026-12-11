@@ -76,6 +76,10 @@ pub struct PodmanComputeConfig {
     /// The driver extracts the binary from this image into a verified host
     /// cache and mounts it read-only into each sandbox container.
     pub sandbox_runtime_image: String,
+    /// Optional host path to the `openshell-sandbox` binary. When set, the
+    /// driver copies this file into its cache at startup and mounts the copy
+    /// instead of extracting the binary from `sandbox_runtime_image`.
+    pub sandbox_bin_path: Option<PathBuf>,
     /// OCI image containing the dynamically linked `openshell-supervisor` binary.
     pub supervisor_image: String,
     /// Host path to the CA certificate for sandbox-to-gateway TLS.
@@ -316,6 +320,15 @@ impl PodmanComputeConfig {
             .validate()
             .map_err(crate::client::PodmanApiError::InvalidInput)?;
         self.validate_app_armor_profile()?;
+        if self
+            .sandbox_bin_path
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(crate::client::PodmanApiError::InvalidInput(
+                "sandbox_bin_path must not be empty when set".to_string(),
+            ));
+        }
         if let Some(socket) = self.provider_spiffe_workload_api_socket.as_deref() {
             let raw = socket.to_str().ok_or_else(|| {
                 crate::client::PodmanApiError::InvalidInput(
@@ -331,6 +344,14 @@ impl PodmanComputeConfig {
         }
         self.canonicalize_userns()?;
         self.validate_userns_mappings()
+    }
+
+    /// Apply the `--sandbox-bin-path` flag or `OPENSHELL_SANDBOX_BIN_PATH`. It
+    /// wins over the table, like the image overrides.
+    pub fn override_sandbox_bin_path(&mut self, value: Option<PathBuf>) {
+        if let Some(path) = value.filter(|path| !path.as_os_str().is_empty()) {
+            self.sandbox_bin_path = Some(path);
+        }
     }
 
     /// Supervisor IPv6 egress settings in their shared form.
@@ -607,6 +628,7 @@ impl Default for PodmanComputeConfig {
             host_gateway_ip: Self::default_host_gateway_ip(),
             stop_timeout_secs: DEFAULT_PODMAN_STOP_TIMEOUT_SECS,
             sandbox_runtime_image: openshell_core::config::default_sandbox_runtime_image(),
+            sandbox_bin_path: None,
             supervisor_image: openshell_core::config::default_supervisor_image(),
             guest_tls_ca: None,
             guest_tls_cert: None,
@@ -645,6 +667,7 @@ impl std::fmt::Debug for PodmanComputeConfig {
             .field("host_gateway_ip", &self.host_gateway_ip)
             .field("stop_timeout_secs", &self.stop_timeout_secs)
             .field("sandbox_runtime_image", &self.sandbox_runtime_image)
+            .field("sandbox_bin_path", &self.sandbox_bin_path)
             .field("supervisor_image", &self.supervisor_image)
             .field("guest_tls_ca", &self.guest_tls_ca)
             .field("guest_tls_cert", &self.guest_tls_cert)
@@ -719,6 +742,41 @@ mod tests {
         ] {
             assert_eq!(podman_image_pull_policy(policy), expected);
         }
+    }
+
+    #[test]
+    fn sandbox_bin_path_is_an_operator_key_and_must_not_be_empty() {
+        let config = settings_from_table("sandbox_bin_path = \"/opt/openshell-sandbox\"").unwrap();
+        assert_eq!(
+            config.sandbox_bin_path,
+            Some("/opt/openshell-sandbox".into())
+        );
+        assert_eq!(settings_from_table("").unwrap().sandbox_bin_path, None);
+
+        let error = settings_from_table("sandbox_bin_path = \"\"").unwrap_err();
+        assert!(error.contains("sandbox_bin_path"), "{error}");
+    }
+
+    #[test]
+    fn the_sandbox_bin_path_override_wins_over_the_table() {
+        let mut config = PodmanComputeConfig {
+            sandbox_bin_path: Some("/table/openshell-sandbox".into()),
+            ..Default::default()
+        };
+
+        config.override_sandbox_bin_path(None);
+        config.override_sandbox_bin_path(Some(PathBuf::new()));
+        assert_eq!(
+            config.sandbox_bin_path,
+            Some("/table/openshell-sandbox".into()),
+            "an absent or empty override keeps the table's value"
+        );
+
+        config.override_sandbox_bin_path(Some("/flag/openshell-sandbox".into()));
+        assert_eq!(
+            config.sandbox_bin_path,
+            Some("/flag/openshell-sandbox".into())
+        );
     }
 
     #[test]
