@@ -3,8 +3,7 @@
 
 //! In-process microVM compute driver factory for `openshelld`.
 
-use std::sync::Arc;
-
+use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
@@ -15,6 +14,7 @@ use openshell_server::{
     ComputeDriverInstance, ComputeDriverRegistration, ComputeDriverRegistry, DriverDetection,
     DriverDetectionContext,
 };
+use tonic::service::RoutesBuilder;
 
 pub fn register(registry: &mut ComputeDriverRegistry) {
     let registration = ComputeDriverRegistration::new("vm", 400, None, VmFactory)
@@ -174,6 +174,8 @@ impl ComputeDriverFactory for VmFactory {
             current_exe,
             vec![crate::SUPERVISOR_SUBCOMMAND.to_string()],
         );
-        Ok(ComputeDriverInstance::InProcess(Arc::new(driver)))
+        let mut routes = RoutesBuilder::default();
+        routes.add_service(ComputeDriverServer::new(driver));
+        crate::drivers::serve_in_process_grpc("vm", routes.routes()).await
     }
 }
