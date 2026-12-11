@@ -15,7 +15,7 @@ use openshell_server::{
     ComputeDriverInstance, ComputeDriverRegistration, ComputeDriverRegistry, DriverDetection,
     DriverDetectionContext,
 };
-use tonic::service::RoutesBuilder;
+use tonic::service::Routes;
 
 pub fn register(registry: &mut ComputeDriverRegistry) {
     let registration = ComputeDriverRegistration::new("podman", 200, None, PodmanFactory)
@@ -125,9 +125,7 @@ impl ComputeDriverFactory for PodmanFactory {
         let driver = PodmanComputeDriver::new(config, context.network_trust_bundle().cloned())
             .await
             .map_err(|error| Error::execution(error.to_string()))?;
-        let service = ComputeDriverService::new(driver);
-        let mut routes = RoutesBuilder::default();
-        routes.add_service(ComputeDriverServer::new(service));
-        crate::drivers::serve_in_process_grpc("podman", routes.routes()).await
+        let routes = Routes::new(ComputeDriverServer::new(ComputeDriverService::new(driver)));
+        crate::drivers::serve_in_process_grpc("podman", context.shutdown_receiver(), routes).await
     }
 }

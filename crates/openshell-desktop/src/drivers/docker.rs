@@ -8,16 +8,14 @@ use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServ
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_docker::launch::settings_from_table;
-use openshell_driver_docker::{
-    ComputeDriverService, DockerComputeConfig, DockerComputeDriver, detect_socket,
-};
+use openshell_driver_docker::{DockerComputeConfig, DockerComputeDriver, detect_socket};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
     ComputeDriverInstance, ComputeDriverRegistration, ComputeDriverRegistry, DriverDetection,
     DriverDetectionContext,
 };
-use tonic::service::RoutesBuilder;
+use tonic::service::Routes;
 
 pub fn register(registry: &mut ComputeDriverRegistry) {
     let registration = ComputeDriverRegistration::new("docker", 300, None, DockerFactory)
@@ -125,10 +123,8 @@ impl ComputeDriverFactory for DockerFactory {
             context.network_trust_bundle().cloned(),
         )
         .await?;
-        let service = ComputeDriverService::new(driver);
-        let mut routes = RoutesBuilder::default();
-        routes.add_service(ComputeDriverServer::new(service.clone()));
-        routes.add_service(ComputeDriverConfigurationUpdatesServer::new(service));
-        crate::drivers::serve_in_process_grpc("docker", routes.routes()).await
+        let routes = Routes::new(ComputeDriverServer::new(driver.clone()))
+            .add_service(ComputeDriverConfigurationUpdatesServer::new(driver));
+        crate::drivers::serve_in_process_grpc("docker", context.shutdown_receiver(), routes).await
     }
 }
