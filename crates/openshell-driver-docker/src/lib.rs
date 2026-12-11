@@ -109,6 +109,7 @@ const HOST_GATEWAY_RESOLUTION_TIMEOUT: Duration = Duration::from_secs(30);
 const HOST_GATEWAY_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 const SANDBOX_BINARY_PATH: &str = "/.openshell/runtime/openshell-sandbox";
+const PROVIDER_FILES_RUNTIME_DIR: &str = "/run/openshell/providers";
 const SUPERVISOR_IMAGE_CONTROL_BINARY_PATH: &str = "/openshell-supervisor";
 const SUPERVISOR_HEALTH_SOCKET_PATH: &str = "/run/openshell/health.sock";
 const SUPERVISOR_UID: u32 = 65_534;
@@ -6548,13 +6549,22 @@ fn build_container_create_body_for_image(
             // Podman, Kubernetes, and VM resolvers, send names to policy DNS
             // exactly as written so short names never expand to host domains.
             dns_search: Some(vec![".".to_string()]),
-            tmpfs: Some(HashMap::from([(
-                openshell_sandbox_backend::SUPERVISOR_CA_RUNTIME_DIR.to_string(),
-                format!(
-                    "rw,noexec,nosuid,nodev,size=1m,uid={},gid={},mode=0755",
-                    workload_identity.uid, workload_identity.gid
+            tmpfs: Some(HashMap::from([
+                (
+                    openshell_sandbox_backend::SUPERVISOR_CA_RUNTIME_DIR.to_string(),
+                    format!(
+                        "rw,noexec,nosuid,nodev,size=1m,uid={},gid={},mode=0755",
+                        workload_identity.uid, workload_identity.gid
+                    ),
                 ),
-            )])),
+                (
+                    PROVIDER_FILES_RUNTIME_DIR.to_string(),
+                    format!(
+                        "rw,noexec,nosuid,nodev,size=1m,uid={},gid={},mode=0700",
+                        workload_identity.uid, workload_identity.gid
+                    ),
+                ),
+            ])),
             sysctls: Some(HashMap::from([(
                 "net.ipv4.ip_unprivileged_port_start".to_string(),
                 "0".to_string(),
