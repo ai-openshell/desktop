@@ -31,6 +31,38 @@ mount_initial_fs() {
     mount -t tmpfs tmpfs /tmp 2>/dev/null || true
     mount -t tmpfs tmpfs /run 2>/dev/null || true
     mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+    setup_fd_links /dev
+}
+
+setup_fd_links() {
+    local dev_dir="$1"
+    local name target link
+    for name in fd stdin stdout stderr; do
+        case "$name" in
+            fd) target=/proc/self/fd ;;
+            stdin) target=/proc/self/fd/0 ;;
+            stdout) target=/proc/self/fd/1 ;;
+            stderr) target=/proc/self/fd/2 ;;
+        esac
+        if [[ -e "$dev_dir/$name" || -L "$dev_dir/$name" ]]; then
+            # Compare link text so the alias refers to each caller's own
+            # descriptor. The suffix preserves any trailing newline in the link.
+            link=$(readlink -n "$dev_dir/$name" && printf '.') || link=.
+            link="${link%.}"
+            if [[ "$link" == "$target" ]]; then
+                continue
+            fi
+            # fd is checked first, so standard streams can also use fd/N.
+            if [[ "$name" != fd && ( "$link" == "fd/${target##*/}" || "$link" == "$dev_dir/fd/${target##*/}" ) ]]; then
+                continue
+            fi
+            ts "FATAL: $dev_dir/$name must refer to $target"
+            return 1
+        elif ! ln -s "$target" "$dev_dir/$name"; then
+            # A failed devtmpfs mount can leave /dev on the root filesystem.
+            ts "WARNING: could not link $dev_dir/$name to $target"
+        fi
+    done
 }
 
 bind_mount_into_newroot() {
@@ -646,6 +678,7 @@ run_post_overlay_setup() {
         mount -t tmpfs tmpfs /run 2>/dev/null &
         mount -t devtmpfs devtmpfs /dev 2>/dev/null &
         wait
+        setup_fd_links /dev
     fi
 
     mkdir -p "$(root_path /dev/pts)" "$(root_path /dev/shm)" "$(root_path /sys/fs/cgroup)"

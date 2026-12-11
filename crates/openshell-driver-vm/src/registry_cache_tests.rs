@@ -180,6 +180,7 @@ fn driver(root: &Path) -> VmDriver {
         socket_root: root.to_path_buf(),
         socket_root_fd: Arc::new(socket_root_fd),
         launcher_bin: root.join("unused-vm-launcher"),
+        host_supervisor_command: None,
         registry: Arc::new(Mutex::new(HashMap::new())),
         image_cache_lock: Arc::new(Mutex::new(())),
         preparation_root: None,

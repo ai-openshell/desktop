@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Desktop's suites run against the packaged gateway (registered as openshell)
-# with the Docker and Podman drivers built here. Environments and installers
-# come from the pinned OpenShell checkout.
+# Desktop's suites run against openshelld, built here and installed as the
+# gateway by the binaries installer, with the Docker and Podman drivers linked
+# in. Environments and installers come from the pinned OpenShell checkout.
 installers:
-  deb: {}
-  rpm: {}
+  binaries: {}
 
 suites:
   # The prebuilt conformance program takes no package selection.
@@ -18,15 +17,15 @@ suites:
 # The Docker driver environment and all eight Podman userns environments
 # configure the additional CA checked by the driver suites.
 rows:
-  - { suite: conformance,           environment: ubuntu-docker-rootful,                 installer: deb }
-  - { suite: conformance,           environment: fedora-podman-rootful,                 installer: rpm }
-  - { suite: conformance,           environment: fedora-podman-rootless,                installer: rpm }
-  - { suite: drivers/docker,        environment: ubuntu-docker-rootful-additional-ca,   installer: deb }
-  - { suite: drivers/podman,        environment: fedora-podman-rootful-userns-default,  installer: rpm }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-auto,     installer: rpm }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-keep-id,  installer: rpm }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-private,  installer: rpm }
-  - { suite: drivers/podman,        environment: fedora-podman-rootless-userns-default, installer: rpm }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-auto,    installer: rpm }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-keep-id, installer: rpm }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-private, installer: rpm }
+  - { suite: conformance,           environment: ubuntu-docker-rootful,                 installer: binaries }
+  - { suite: conformance,           environment: fedora-podman-rootful,                 installer: binaries }
+  - { suite: conformance,           environment: fedora-podman-rootless,                installer: binaries }
+  - { suite: drivers/docker,        environment: ubuntu-docker-rootful-additional-ca,   installer: binaries }
+  - { suite: drivers/podman,        environment: fedora-podman-rootful-userns-default,  installer: binaries }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-auto,     installer: binaries }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-keep-id,  installer: binaries }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-private,  installer: binaries }
+  - { suite: drivers/podman,        environment: fedora-podman-rootless-userns-default, installer: binaries }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-auto,    installer: binaries }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-keep-id, installer: binaries }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-private, installer: binaries }
