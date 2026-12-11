@@ -859,9 +859,6 @@ fn default_true() -> bool {
 type WatchStream =
     Pin<Box<dyn Stream<Item = Result<WatchSandboxesEvent, Status>> + Send + 'static>>;
 
-#[cfg(test)]
-type TracedWatchStream = openshell_otel::TracedGrpcStream<WatchStream>;
-
 /// Return the first responsive local Docker API socket.
 #[must_use]
 pub fn detect_socket() -> Option<PathBuf> {
