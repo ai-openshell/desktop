@@ -100,6 +100,16 @@ binary extraction path. `supervisor_image` supplies the dynamically linked
 glibc `/openshell-supervisor` binary outside the workload. Image and request
 environment belong to agent children, never the supervisor process.
 
+Set `sandbox_bin_path` to use an `openshell-sandbox` binary from the host
+instead. At startup the driver validates that the file is a Linux ELF
+executable and copies it into its cache under
+`$XDG_DATA_HOME/openshell/podman-sandbox/`, keyed by the file's SHA-256.
+Sandboxes mount that copy read-only, so the SELinux relabel never touches the
+configured file, and `sandbox_runtime_image` is neither pulled nor inspected.
+A changed file takes effect after a driver restart. The standalone driver also
+accepts `--sandbox-bin-path`. `OPENSHELL_SANDBOX_BIN_PATH` and the flag
+override the table.
+
 ## OCI working directory
 
 OpenShell reads `WORKDIR` from the workload image. If it is unset, `/`, or
