@@ -2818,27 +2818,73 @@ impl DockerComputeDriver {
             let boundary_directory =
                 docker_boundary_state_dir_by_id(resolved_sandbox_id, &self.config)?;
             let persisted_bytes =
-                tokio::fs::read(boundary_directory.join(SHARED_RUNTIME_STATE_FILE))
-                    .await
-                    .map_err(|error| {
-                        Status::failed_precondition(format!(
+                match tokio::fs::read(boundary_directory.join(SHARED_RUNTIME_STATE_FILE)).await {
+                    Ok(bytes) => Some(bytes),
+                    // Pre-upgrade sandboxes created with a dedicated supervisor have no
+                    // shared runtime state file; fall through to the dedicated start path.
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(error) => {
+                        return Err(Status::failed_precondition(format!(
                             "read Docker shared runtime state for restart: {error}"
+                        )));
+                    }
+                };
+            if let Some(persisted_bytes) = persisted_bytes {
+                let persisted: PersistedDockerSharedRuntime =
+                    serde_json::from_slice(&persisted_bytes).map_err(|error| {
+                        Status::failed_precondition(format!(
+                            "decode Docker shared runtime state for restart: {error}"
                         ))
                     })?;
-            let persisted: PersistedDockerSharedRuntime = serde_json::from_slice(&persisted_bytes)
-                .map_err(|error| {
-                    Status::failed_precondition(format!(
-                        "decode Docker shared runtime state for restart: {error}"
-                    ))
-                })?;
 
-            if !container_state_needs_start(state) {
-                adopt_or_verify_docker_start_generation(
-                    resolved_sandbox_id,
-                    &self.config,
-                    generation,
+                if !container_state_needs_start(state) {
+                    adopt_or_verify_docker_start_generation(
+                        resolved_sandbox_id,
+                        &self.config,
+                        generation,
+                    )
+                    .await?;
+                    let runtime = build_docker_shared_runtime_response(
+                        &persisted.container_id,
+                        generation.as_str(),
+                        &persisted.workload_identity,
+                        persisted.resource_claims,
+                    )?;
+                    return Ok((true, Some(runtime)));
+                }
+
+                self.lifecycle_event_fences
+                    .record_previous_exit(sandbox_id, previous_finished_at.as_deref());
+                write_docker_boundary_file(
+                    &boundary_directory.join(START_GENERATION_FILE),
+                    generation.as_str().as_bytes(),
                 )
                 .await?;
+                let credentials = openshell_sandbox_backend::bootstrap::Credentials {
+                    address: format!("unix:{BOUNDARY_SHARED_SOCKET_MOUNT_PATH}"),
+                    join_token: shared_launch.join_token.clone(),
+                };
+                let credentials_bytes = serde_json::to_vec(&credentials).map_err(|error| {
+                    Status::internal(format!("encode Docker join credentials: {error}"))
+                })?;
+                stage_docker_sandbox_bundle(
+                    &self.docker,
+                    &target,
+                    &self.config,
+                    &persisted.workload_identity,
+                    &credentials_bytes,
+                    DockerSandboxTls {
+                        certificate: &[],
+                        private_key: &[],
+                    },
+                    &persisted.workspace_root,
+                )
+                .await?;
+                self.docker
+                    .start_container(&target, None)
+                    .await
+                    .map_err(|error| internal_status("start Docker sandbox container", error))?;
+                self.clear_runtime_failure(resolved_sandbox_id).await;
                 let runtime = build_docker_shared_runtime_response(
                     &persisted.container_id,
                     generation.as_str(),
@@ -2847,46 +2893,6 @@ impl DockerComputeDriver {
                 )?;
                 return Ok((true, Some(runtime)));
             }
-
-            self.lifecycle_event_fences
-                .record_previous_exit(sandbox_id, previous_finished_at.as_deref());
-            write_docker_boundary_file(
-                &boundary_directory.join(START_GENERATION_FILE),
-                generation.as_str().as_bytes(),
-            )
-            .await?;
-            let credentials = openshell_sandbox_backend::bootstrap::Credentials {
-                address: format!("unix:{BOUNDARY_SHARED_SOCKET_MOUNT_PATH}"),
-                join_token: shared_launch.join_token.clone(),
-            };
-            let credentials_bytes = serde_json::to_vec(&credentials).map_err(|error| {
-                Status::internal(format!("encode Docker join credentials: {error}"))
-            })?;
-            stage_docker_sandbox_bundle(
-                &self.docker,
-                &target,
-                &self.config,
-                &persisted.workload_identity,
-                &credentials_bytes,
-                DockerSandboxTls {
-                    certificate: &[],
-                    private_key: &[],
-                },
-                &persisted.workspace_root,
-            )
-            .await?;
-            self.docker
-                .start_container(&target, None)
-                .await
-                .map_err(|error| internal_status("start Docker sandbox container", error))?;
-            self.clear_runtime_failure(resolved_sandbox_id).await;
-            let runtime = build_docker_shared_runtime_response(
-                &persisted.container_id,
-                generation.as_str(),
-                &persisted.workload_identity,
-                persisted.resource_claims,
-            )?;
-            return Ok((true, Some(runtime)));
         }
 
         // No destination-trust gating here: the trusted supervisor container
