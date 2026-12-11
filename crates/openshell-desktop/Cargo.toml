@@ -16,13 +16,18 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = "0.1"
+hyper-util = { workspace = true }
 miette = { workspace = true }
 openshell-bootstrap = { workspace = true }
 openshell-core = { workspace = true, default-features = false, features = ["jwt", "trace-context"] }
 openshell-driver-sdk = { workspace = true }
+openshell-otel = { workspace = true }
 openshell-server = { workspace = true, default-features = false }
 tokio = { workspace = true }
+tokio-stream = { workspace = true }
 toml = { workspace = true }
+tonic = { workspace = true }
+tower = { workspace = true }
 tracing = { workspace = true }
 
 # Desktop compute drivers linked in-process.
@@ -35,7 +40,6 @@ clap = { workspace = true, optional = true }
 openshell-crypto = { workspace = true, optional = true }
 openshell-isolation-interface = { workspace = true, optional = true }
 openshell-ocsf = { workspace = true, optional = true }
-openshell-otel = { workspace = true, optional = true }
 openshell-sandbox-backend = { workspace = true, optional = true }
 openshell-supervisor = { workspace = true, default-features = false, features = ["bundled-ca-roots"], optional = true }
 openshell-supervisor-network = { workspace = true, default-features = false, features = ["bundled-ca-roots"], optional = true }
@@ -60,7 +64,6 @@ supervisor = [
     "dep:openshell-crypto",
     "dep:openshell-isolation-interface",
     "dep:openshell-ocsf",
-    "dep:openshell-otel",
     "dep:openshell-sandbox-backend",
     "dep:openshell-supervisor",
     "dep:openshell-supervisor-network",

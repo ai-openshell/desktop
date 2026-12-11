@@ -3843,6 +3843,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "clap",
+ "hyper-util",
  "miette",
  "openshell-bootstrap",
  "openshell-core",
@@ -3864,7 +3865,10 @@ dependencies = [
  "temp-env",
  "tempfile",
  "tokio",
+ "tokio-stream",
  "toml",
+ "tonic",
+ "tower",
  "tracing",
  "tracing-subscriber",
 ]
