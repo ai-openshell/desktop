@@ -3,13 +3,18 @@
 
 [package]
 name = "userns"
-description = "Podman drivers suite: user namespaces"
+description = "Podman drivers suite: user namespaces and additional CA delivery"
 version = "0.0.0"
 edition = "2024"
 rust-version = "1.95"
 license = "Apache-2.0"
 repository = "https://github.com/ai-openshell/openshell"
 publish = false
+
+[[test]]
+name = "podman-additional-ca"
+path = "tests/additional_ca.rs"
+harness = false
 
 [[test]]
 name = "podman-userns"
@@ -20,3 +25,5 @@ harness = false
 container-engine-support = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
 openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
 podman-support = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
