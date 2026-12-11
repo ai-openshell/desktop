@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Builds the VM guest init, embedded in the VM driver, with the same toolchain as the other Linux
+# binaries (build-binaries-linux.yml). It is cross-built for x86_64 and aarch64 on an x86_64
+# runner, as the VM driver builds only need the binary. Kept apart from the drivers so the VM
+# builds do not wait for them.
+
+name: Build VM Init
+
+on:
+  workflow_call:
+    inputs:
+      cargo-version:
+        required: false
+        type: string
+        default: "0.0.0"
+      checkout-ref:
+        required: false
+        type: string
+        default: ""
+    secrets:
+      CACHIX_AUTH_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  # The VM guest init, embedded in the VM driver. The aarch64 one is cross-built here for the
+  # macOS driver, so it cannot be run to check it.
+  vm-init:
+    name: openshell-vm-init (${{ matrix.triple }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - triple: x86_64-unknown-linux-musl
+            run-check: "true"
+          - triple: aarch64-unknown-linux-musl
+            run-check: "false"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.checkout-ref || github.sha }}
+      - uses: ./.github/actions/setup-nix
+        with:
+          prepare-shell: "true"
+          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      - uses: ./.github/actions/build-rust-binary
+        with:
+          package: openshell-driver-vm
+          binary: openshell-vm-init
+          triple: ${{ matrix.triple }}
+          cargo-version: ${{ inputs.cargo-version }}
+          extra-cargo-flags: --no-default-features
+          run-check: ${{ matrix.run-check }}

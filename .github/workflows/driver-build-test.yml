@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Builds the drivers as OpenShell builds its release binaries and runs OpenShell's conformance
-# suite and this repository's driver suites (tests/suites/drivers) against them on its tmachine:
-# the Docker and Podman drivers built here replace the ones in OpenShell's packaged gateway.
+# Builds openshelld, the gateway with the Docker, Podman and VM drivers linked in, as OpenShell
+# builds its release binaries, and runs OpenShell's conformance suite and this repository's driver
+# suites (tests/suites/drivers) against it on its tmachine, and the conformance suite against the
+# VM driver on the runner.
 # Format, lint, tests and the license headers are in ci.yml.
 
 name: Driver Build and Test
@@ -51,6 +52,7 @@ jobs:
     outputs:
       rev: ${{ steps.pin.outputs.rev }}
       test-inputs: ${{ steps.pin.outputs.test-inputs }}
+      pinned: ${{ steps.pin.outputs.pinned }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,27 +66,63 @@ jobs:
         run: |
           set -euo pipefail
           pinned=$(./hack/openshell-rev.sh)
-          echo "rev=${REV_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
-          echo "test-inputs=${TEST_INPUTS_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
+          # One commit for the checkout, the gateway, the test program and the bundle: the
+          # conformance exclusions and the nextest profile must come from the commit the bundle was
+          # built at. Either override sets both; two different ones are rejected.
+          if [ -n "$REV_OVERRIDE" ] && [ -n "$TEST_INPUTS_OVERRIDE" ] && [ "$REV_OVERRIDE" != "$TEST_INPUTS_OVERRIDE" ]; then
+            echo "::error::openshell-rev (${REV_OVERRIDE}) and openshell-test-inputs (${TEST_INPUTS_OVERRIDE}) differ; the inputs must be built at the commit that provides the suite." >&2
+            exit 1
+          fi
+          effective="${REV_OVERRIDE:-${TEST_INPUTS_OVERRIDE:-$pinned}}"
+          # The binaries openshelld embeds are built against the pinned crates, so they always come
+          # from the pinned commit, whatever the overrides say: the guest and the host supervisor
+          # in openshelld must be the same version.
+          {
+            echo "pinned=${pinned}"
+            echo "rev=${effective}"
+            echo "test-inputs=${effective}"
+          } >> "$GITHUB_OUTPUT"
 
-  # The binaries of this repository, built as OpenShell builds its release binaries
-  # (build-binaries-linux.yml): openshelld for the guest.
+  # The VM guest init, embedded in the VM driver; separate so the builds below can start from it.
+  build-vm-init:
+    name: Build VM init
+    permissions:
+      contents: read
+    uses: ./.github/workflows/build-vm-init.yml
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+
+  # openshelld, built as OpenShell builds its release binaries (build-binaries-linux.yml): one
+  # binary with the Docker, Podman and VM drivers linked in. The guest suites, the VM conformance
+  # job and the release use this same binary. The VM runtime it embeds is the flake's hash-pinned
+  # vm-runtime release, the guest init above, and openshell-sandbox and openshell-supervisor from
+  # OpenShell's published test-inputs bundle, which does not expire.
   build-binaries-linux:
     name: Build Linux binaries
+    needs: [pin, build-vm-init]
     permissions:
       contents: read
+      packages: read
     uses: ./.github/workflows/build-binaries-linux.yml
+    with:
+      openshell-test-inputs: ${{ needs.pin.outputs.pinned }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
-  # openshelld for a macOS host.
+  # openshelld for a macOS host, with the same drivers.
   build-binaries-macos:
     name: Build macOS binaries
+    needs: [pin, build-vm-init]
     permissions:
       contents: read
+      packages: read
     uses: ./.github/workflows/build-binaries-macos.yml
+    with:
+      openshell-test-inputs: ${{ needs.pin.outputs.pinned }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
   # Stages the inputs the way OpenShell's prepare-integration job does: its CLI,
   # runtime images and test workload image, its prebuilt openshell-conformance, with openshelld
@@ -122,7 +160,7 @@ jobs:
 
       # The suites run on tmachine's `binaries` installer, which installs the gateway from
       # artifacts/binaries/<target>/openshell-gateway. openshelld takes its place: it is the
-      # gateway with the Docker and Podman drivers linked in.
+      # gateway with its drivers linked in.
       - name: Download openshelld
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -230,10 +268,26 @@ jobs:
       family: drivers
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
+  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
+  # runs the openshelld built above and takes the CLI from OpenShell's bundle.
+  conformance-vm:
+    name: VM conformance
+    needs: [pin, build-binaries-linux]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/conformance-vm.yml
+    with:
+      openshell-rev: ${{ needs.pin.outputs.rev }}
+      openshell-test-inputs: ${{ needs.pin.outputs.test-inputs }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
+
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration]
+    needs: [pin, build-vm-init, build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded

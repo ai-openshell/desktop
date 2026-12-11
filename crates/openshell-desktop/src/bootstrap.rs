@@ -77,6 +77,14 @@ pub fn ensure_local_pki_if_needed(raw_args: &[String]) -> Result<()> {
     ensure_local_pki_in(&dir, gateway_name, true)
 }
 
+/// Name the compute drivers give workloads for the host: the Docker driver maps it with
+/// `host-gateway`, the VM driver resolves it for its guests, and the supervisor and policy code
+/// treat it as the well-known name. The server certificate must cover it, or a workload that
+/// connects back to the gateway by it rejects the certificate. The upstream default server names
+/// cover only `host.docker.internal`, `host.containers.internal`, localhost and the loopback
+/// addresses.
+const HOST_GATEWAY_ALIAS: &str = "host.openshell.internal";
+
 fn ensure_local_pki_in(dir: &Path, gateway_name: &str, store_cli_bundle: bool) -> Result<()> {
     let paths = LocalPkiPaths::resolve(dir);
     let present = paths
@@ -91,7 +99,7 @@ fn ensure_local_pki_in(dir: &Path, gateway_name: &str, store_cli_bundle: bool) -
         return Ok(());
     }
 
-    let bundle = generate_pki(&[])?;
+    let bundle = generate_pki(&[HOST_GATEWAY_ALIAS.to_string()])?;
     write_local_pki(&paths, &bundle)?;
 
     if store_cli_bundle {
@@ -306,6 +314,30 @@ mod tests {
         // Second call must be a no-op and preserve existing material.
         ensure_local_pki_in(&tls_dir, "openshell", false).unwrap();
         assert_eq!(std::fs::read_to_string(&paths.ca).unwrap(), initial_ca);
+    }
+
+    #[test]
+    fn server_certificate_covers_the_host_gateway_alias() {
+        use base64::Engine as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tls_dir = dir.path().join("tls");
+        ensure_local_pki_in(&tls_dir, "openshell", false).unwrap();
+
+        let pem = std::fs::read_to_string(LocalPkiPaths::resolve(&tls_dir).server_cert).unwrap();
+        let body: String = pem
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let der = base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .unwrap();
+        // A DNS name in the subject alternative names is stored as plain ASCII in the DER.
+        let contains = |name: &str| der.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(contains(HOST_GATEWAY_ALIAS));
+        // The names OpenShell already covers stay in the certificate.
+        assert!(contains("host.docker.internal"));
+        assert!(contains("host.containers.internal"));
     }
 
     #[test]

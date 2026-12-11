@@ -2,7 +2,7 @@
 
 # The build environment for the desktop drivers, taken from ai-openshell/openshell's flake: the
 # development shell with its cross toolchains (gnu and musl for x86_64 and aarch64, native on
-# macOS). The CI builds the drivers in this shell, as OpenShell
+# macOS) and the hash-pinned VM runtime. The CI builds the drivers in this shell, as OpenShell
 # builds its release binaries. Keep nixpkgs and rust-overlay in step with OpenShell's flake.lock
 # so its Cachix cache applies.
 {
@@ -40,6 +40,8 @@
         };
         devShellPackages = with pkgs; [
           cargo-auditable
+          # Runs OpenShell's prebuilt conformance program in the VM driver conformance lane.
+          cargo-nextest
           # Build and inspect ext4 images in VM driver tests.
           e2fsprogs
           gh
@@ -94,6 +96,7 @@
         };
       in
       {
+        packages.vm-runtime = pkgs.callPackage ./nix/pkgs/vm-runtime.nix { };
 
         devShells.default = pkgs.mkShellNoCC {
           packages = [ rustToolchain ] ++ devShellPackages;
