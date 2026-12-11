@@ -1,9 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The platform team owns the drivers until the desktop maintainers are named; OpenShell
-# maintainers review as a fallback.
-* @ai-openshell/maintainers
+# No wildcard rule. The OpenShell / Maintainer Approval workflow enforces
+# maintainer or Gator approval on pull requests; explicit ownership below
+# protects the review, governance, and CI machinery.
 
 # CI and the scripts it runs need an infra review.
 /.github/ @ai-openshell/infra
 /hack/ @ai-openshell/infra
+
+# Core merge-gate and maintainer-roster paths also require maintainer review.
+/.github/workflows/ @ai-openshell/maintainers
+/.github/actions/ @ai-openshell/maintainers
+/.github/CODEOWNERS @ai-openshell/maintainers
+/.github/zizmor.yml @ai-openshell/maintainers
+/MAINTAINERS.md @ai-openshell/maintainers
+/tasks/scripts/check_maintainer_approval.py @ai-openshell/maintainers
+/tasks/scripts/check_maintainer_approval_test.py @ai-openshell/maintainers
