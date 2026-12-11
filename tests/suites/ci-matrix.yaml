@@ -15,11 +15,13 @@ suites:
   # Only userns depends on the environment's OPENSHELL_TEST_PODMAN_USERNS.
   drivers/podman/userns: { family: drivers/podman, package: userns }
 
+# The Docker driver environment and all eight Podman userns environments
+# configure the additional CA checked by the driver suites.
 rows:
   - { suite: conformance,           environment: ubuntu-docker-rootful,                 installer: binaries }
   - { suite: conformance,           environment: fedora-podman-rootful,                 installer: binaries }
   - { suite: conformance,           environment: fedora-podman-rootless,                installer: binaries }
-  - { suite: drivers/docker,        environment: ubuntu-docker-rootful,                 installer: binaries }
+  - { suite: drivers/docker,        environment: ubuntu-docker-rootful-additional-ca,   installer: binaries }
   - { suite: drivers/podman,        environment: fedora-podman-rootful-userns-default,  installer: binaries }
   - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-auto,     installer: binaries }
   - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-keep-id,  installer: binaries }
