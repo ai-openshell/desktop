@@ -173,6 +173,30 @@ async fn restart_rotates_bootstrap_descriptor_and_provisioning_evidence_together
             .unwrap();
     assert_eq!(bootstrap.generation, "generation-2");
     assert_eq!(descriptor.generation, bootstrap.generation);
+    assert!(workload_reference::matches_provisioned_workload(
+        &descriptor,
+        &sandbox_id,
+        "generation-2",
+        "container-test"
+    ));
+    assert!(!workload_reference::matches_provisioned_workload(
+        &descriptor,
+        &sandbox_id,
+        "generation-1",
+        "container-test"
+    ));
+    assert!(!workload_reference::matches_provisioned_workload(
+        &descriptor,
+        &sandbox_id,
+        "generation-2",
+        "other-container"
+    ));
+    assert!(!workload_reference::matches_provisioned_workload(
+        &descriptor,
+        "other-sandbox",
+        "generation-2",
+        "container-test"
+    ));
     assert_eq!(supervisor.runtime_generation.as_str(), bootstrap.generation);
     assert_eq!(bootstrap.session_id, descriptor.session_id);
     assert_eq!(bootstrap.session_id, supervisor.session_id);
@@ -570,6 +594,7 @@ fn inspected_volume(driver: &str, options: HashMap<String, String>) -> bollard::
 pub fn test_driver_with_config(config: DockerDriverRuntimeConfig) -> DockerComputeDriver {
     let wsl_all_gpu_fallback_enabled = config.gpu.wsl_all_gpu_fallback_enabled;
     DockerComputeDriver {
+        engine_socket: PathBuf::from("/nonexistent/docker.sock"),
         docker: Arc::new(
             Docker::connect_with_http("http://127.0.0.1:2375", 1, bollard::API_DEFAULT_VERSION)
                 .expect("construct test Docker client"),
@@ -2640,6 +2665,55 @@ fn docker_nonlocal_volume_with_bind_option_is_not_bind_backed() {
     );
 
     assert!(!docker_volume_is_bind_backed(&volume));
+}
+
+#[test]
+fn only_an_engine_private_volume_passes_the_retained_mount_check() {
+    let private = inspected_volume("local", HashMap::new());
+    assert!(workload_reference::is_engine_private_volume(
+        &private,
+        &private.name
+    ));
+    assert!(!workload_reference::is_engine_private_volume(
+        &private, "other"
+    ));
+
+    // No bind flag, yet the volume mounts the export that it names.
+    let exported = inspected_volume(
+        "local",
+        HashMap::from([
+            ("type".to_string(), "nfs".to_string()),
+            ("o".to_string(), "addr=127.0.0.1,rw".to_string()),
+            ("device".to_string(), ":/exports/openshell".to_string()),
+        ]),
+    );
+    assert!(!workload_reference::is_engine_private_volume(
+        &exported,
+        &exported.name
+    ));
+
+    let foreign = inspected_volume("custom", HashMap::new());
+    assert!(!workload_reference::is_engine_private_volume(
+        &foreign,
+        &foreign.name
+    ));
+}
+
+#[test]
+fn the_locality_probe_dials_the_socket_that_the_docker_client_dials() {
+    for (configured, dialed) in [
+        ("/var/run/docker.sock", "/var/run/docker.sock"),
+        ("unix:///var/run/docker.sock", "/var/run/docker.sock"),
+        // The client drops the first scheme it finds, not only a leading one.
+        ("/run/unix://docker.sock", "/run/docker.sock"),
+        ("unix:///run/unix://docker.sock", "/run/unix://docker.sock"),
+    ] {
+        assert_eq!(
+            engine_socket_path(configured),
+            PathBuf::from(dialed),
+            "{configured}"
+        );
+    }
 }
 
 #[test]

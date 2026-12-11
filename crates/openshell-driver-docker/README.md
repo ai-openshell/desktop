@@ -105,6 +105,14 @@ its parents, or the reserved `/.openshell` runtime/channel tree. OpenShell asks
 the kernel to validate access under the final identity, so POSIX ACL and host
 LSM decisions remain authoritative.
 
+### Local workload references
+
+On Linux the driver advertises `openshell.compute.workload-reference` when host bind mounts are disabled and a visible `dockerd` in the driver's PID namespace answers its Unix socket. The daemon must run as root or under the driver's trusted host account. The driver checks kernel sender credentials and the daemon's procfs status, including for a socket activated by systemd.
+
+Keep the driver's state directory private for its lifetime. At capability discovery and before each lookup, the driver checks retained workloads across the engine. A host bind, a volume with unverified backing, or an unreadable mount inventory disables the lookup.
+
+Each lookup checks the sandbox ID, current runtime generation, full container ID and running init PID against the driver's provisioning record and Docker. The driver verifies the process's container cgroup and lifetime in procfs and checks the engine again before replying. The gateway and its identity broker must share this Linux PID namespace.
+
 ## Container Contract
 
 | Setting | Purpose |
@@ -327,6 +335,6 @@ openshell-driver-docker preflight                                               
 
 The gateway passes the `[openshell.drivers.docker]` table on stdin and gateway metadata in a `Configure` call (`proto/driver_launch.proto`). `settings_from_table` in `src/launch.rs` is the only place the table is parsed and validated.
 
-`serve` resolves the Docker socket from `socket_path`, then `DOCKER_HOST` and the usual locations, and pings it before it binds. The ping gets 20 seconds, so the gateway, which waits 30 seconds for a driver to start, receives the report instead of killing the driver. It exits 69 when Docker is not reachable and 78 when the table is invalid. Until `Configure` succeeds, both gRPC services (`ComputeDriver` and `ComputeDriverConfigurationUpdates`) return `UNAVAILABLE` and the driver creates no volumes, networks or containers. `preflight` validates the table without contacting Docker.
+`serve` resolves the Docker socket from `socket_path`, then `DOCKER_HOST` and the usual locations, and pings it before it binds. The ping gets 20 seconds, so the gateway, which waits 30 seconds for a driver to start, receives the report instead of killing the driver. It exits 69 when Docker is not reachable and 78 when the table is invalid. Until `Configure` succeeds, compute operations, configuration updates and workload-reference lookups return `UNAVAILABLE`, and the driver creates no volumes, networks or containers. `preflight` validates the table without contacting Docker.
 
 The gateway supplies the CA, the admission policy, its listener address, trusted runtime images from its environment, destination trust, and OTLP settings through `Configure`, so the table rejects `guest_tls_ca`, `allow_driver_config` and `resource_admission`. `grpc_endpoint` remains an optional override, and an `https://` endpoint needs the gateway CA.

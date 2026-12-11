@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The build environment for the desktop drivers, taken from ai-openshell/openshell's flake: the
-# development shell with its cross toolchains (gnu and musl for x86_64 and aarch64, native on
-# macOS). The CI builds the drivers in this shell, as OpenShell
-# builds its release binaries. Keep nixpkgs and rust-overlay in step with OpenShell's flake.lock
-# so its Cachix cache applies.
+# The Desktop drivers use the release toolchains from ai-openshell/openshell. Keep nixpkgs and
+# rust-overlay in step with OpenShell's flake.lock so its Cachix cache applies.
 {
   description = "OpenShell desktop drivers build environment";
 
@@ -53,9 +50,10 @@
           syft
           zstd
         ];
-        rustToolchain =
+        rustToolchainFor =
+          selectedToolchains:
           ((pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml).override {
-            targets = map (toolchain: toolchain.target) (builtins.attrValues toolchains);
+            targets = map (toolchain: toolchain.target) (builtins.attrValues selectedToolchains);
           }).overrideAttrs
             {
               propagatedBuildInputs = [ ];
@@ -92,13 +90,20 @@
             inherit pkgs buildInputs;
           };
         };
+        mkDevShell =
+          selectedToolchains:
+          pkgs.mkShellNoCC {
+            packages = [ (rustToolchainFor selectedToolchains) ] ++ devShellPackages;
+            env = pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (builtins.attrValues selectedToolchains);
+          };
       in
       {
-
-        devShells.default = pkgs.mkShellNoCC {
-          packages = [ rustToolchain ] ++ devShellPackages;
-          env = pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (builtins.attrValues toolchains);
-        };
+        devShells.default = mkDevShell toolchains;
+        # A native macOS release needs only the Darwin linker and libraries. On a cold cache,
+        # preparing the Linux cross-compilers can exhaust the runner before Cargo starts.
+        devShells.driver-binaries = mkDevShell (
+          if pkgs.stdenv.hostPlatform.isDarwin then { inherit (toolchains) aarch64-darwin; } else toolchains
+        );
       }
     );
 }

@@ -9,6 +9,7 @@ mod image_update;
 mod isolation;
 pub mod launch;
 pub mod otel_tracing;
+mod workload_reference;
 mod workspace;
 
 use bollard::Docker;
@@ -405,6 +406,7 @@ struct DockerGpuRuntimeCapabilities {
 
 #[derive(Clone)]
 pub struct DockerComputeDriver {
+    engine_socket: PathBuf,
     docker: Arc<Docker>,
     config: DockerDriverRuntimeConfig,
     events: broadcast::Sender<WatchSandboxesEvent>,
@@ -888,6 +890,15 @@ impl ComputeDriverService {
     }
 }
 
+/// Socket path that the Docker client dials for a configured path.
+///
+/// The client drops the first `unix://` in the string, wherever it is. The
+/// locality probe drops the same one, so that it checks the socket that the
+/// client talks to and not another one.
+fn engine_socket_path(configured: &str) -> PathBuf {
+    PathBuf::from(configured.replacen("unix://", "", 1))
+}
+
 /// Return the first responsive local Docker API socket.
 #[must_use]
 pub fn detect_socket() -> Option<PathBuf> {
@@ -1031,6 +1042,7 @@ impl DockerComputeDriver {
         };
         let guest_tls = docker_guest_tls_paths(&docker_config)?;
         let driver = Self {
+            engine_socket: engine_socket_path(socket_path_str),
             docker: Arc::new(docker),
             config: DockerDriverRuntimeConfig {
                 default_image: docker_config.default_image.clone(),
@@ -3485,7 +3497,14 @@ impl ComputeDriver for DockerComputeDriver {
         &self,
         request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        let capabilities = self.capabilities();
+        let mut capabilities = self.capabilities();
+        if self.supports_workload_references().await
+            && let Some(extension) = capabilities.extension.as_mut()
+        {
+            extension
+                .supported_capabilities
+                .push(openshell_core::extension_protocol::COMPUTE_WORKLOAD_REFERENCE.to_owned());
+        }
         openshell_core::extension_protocol::validate_gateway_metadata(
             openshell_core::extension_protocol::ExtensionFamily::Compute,
             "docker",
