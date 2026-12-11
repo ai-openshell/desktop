@@ -10,7 +10,7 @@
 use container_engine_support::Engine;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use testkit::{Context, Error, ResultExt as _};
+use testkit::{Context, Error, Gateway, ResultExt as _};
 
 fn main() -> std::process::ExitCode {
     testkit::main()
@@ -18,16 +18,17 @@ fn main() -> std::process::ExitCode {
 
 /// Where the supervisor reads the additional CA.
 const ADDITIONAL_CA_PATH: &str = "/etc/openshell/tls/additional/ca-bundle.pem";
-/// The read-only supervisor state volume, which holds the gateway's mTLS CA.
+/// The read-only supervisor state volume, which holds the CA for TLS gateways.
 const SUPERVISOR_STATE_PATH: &str = "/.openshell/supervisor";
 const GATEWAY_CA_ENV: &str = "OPENSHELL_TLS_CA=/.openshell/supervisor/tls/ca.pem";
 
 /// The supervisor gets the additional CA in a read-only mount of its own and
-/// is told where it is, and still gets the gateway's mTLS CA from its state
-/// volume.
+/// is told where it is. It gets a separate gateway CA from its state volume
+/// only when the gateway uses TLS.
 #[testkit::test]
 async fn supervisor_gets_additional_ca_beside_gateway_ca(cx: &mut Context) -> testkit::Result {
     cx.expect_compute_driver("docker").await?;
+    let gateway_uses_tls = Gateway::from_env()?.endpoint.starts_with("https://");
     let engine = Engine::from_env()?;
     let sandbox = cx
         .sandbox("aca")
@@ -41,16 +42,23 @@ async fn supervisor_gets_additional_ca_beside_gateway_ca(cx: &mut Context) -> te
     let mounts: Vec<Mount> = inspect_json(&engine, &supervisor, "{{json .Mounts}}").await?;
     one_read_only_at(&mounts, ADDITIONAL_CA_PATH)?;
     one_read_only_at(&mounts, SUPERVISOR_STATE_PATH)
-        .context("the supervisor's state volume, which holds the gateway's mTLS CA")?;
+        .context("the supervisor's read-only state volume")?;
 
     let env: Option<Vec<String>> =
         inspect_json(&engine, &supervisor, "{{json .Config.Env}}").await?;
     let env = env.unwrap_or_default();
-    testkit::ensure!(
-        env.iter().any(|var| var == GATEWAY_CA_ENV),
-        "the supervisor should read the gateway's mTLS CA from its state volume ({GATEWAY_CA_ENV}): \
-         {env:?}"
-    );
+    if gateway_uses_tls {
+        testkit::ensure!(
+            env.iter().any(|var| var == GATEWAY_CA_ENV),
+            "the supervisor should read the gateway's CA from its state volume ({GATEWAY_CA_ENV}): \
+             {env:?}"
+        );
+    } else {
+        testkit::ensure!(
+            !env.iter().any(|var| var.starts_with("OPENSHELL_TLS_CA=")),
+            "a plaintext gateway should not supply OPENSHELL_TLS_CA: {env:?}"
+        );
+    }
 
     let command: Option<Vec<String>> =
         inspect_json(&engine, &supervisor, "{{json .Config.Cmd}}").await?;

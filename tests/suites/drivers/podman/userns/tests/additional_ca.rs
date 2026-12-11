@@ -10,7 +10,7 @@
 use container_engine_support::Engine;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use testkit::{Context, Error, ResultExt as _};
+use testkit::{Context, Error, Gateway, ResultExt as _};
 
 fn main() -> std::process::ExitCode {
     testkit::main()
@@ -25,11 +25,12 @@ const GATEWAY_CA_PATH: &str = "/etc/openshell/tls/client/ca.crt";
 const GATEWAY_CA_SECRET_PREFIX: &str = "openshell-tls-ca-";
 
 /// The supervisor gets the additional CA in a read-only mount of its own and
-/// is told where it is, and still gets the gateway's mTLS CA, as a separate
-/// mount or a secret depending on the user-namespace mode.
+/// is told where it is. For a TLS gateway it also gets the gateway's CA, as a
+/// separate mount or a secret depending on the user-namespace mode.
 #[testkit::test]
 async fn supervisor_gets_additional_ca_beside_gateway_ca(cx: &mut Context) -> testkit::Result {
     cx.expect_compute_driver("podman").await?;
+    let gateway_uses_tls = Gateway::from_env()?.endpoint.starts_with("https://");
     let engine = Engine::from_env()?;
     let sandbox = cx
         .sandbox("aca")
@@ -46,21 +47,29 @@ async fn supervisor_gets_additional_ca_beside_gateway_ca(cx: &mut Context) -> te
         .iter()
         .find(|mount| mount.destination == GATEWAY_CA_PATH)
     {
-        Some(gateway) => testkit::ensure!(
-            gateway.source != additional.source,
-            "the gateway's mTLS CA and the additional CA should come from different files: \
-             {mounts:#?}"
-        ),
+        Some(gateway) => {
+            testkit::ensure!(
+                gateway_uses_tls,
+                "a plaintext gateway should not mount a CA at {GATEWAY_CA_PATH}: {mounts:#?}"
+            );
+            testkit::ensure!(
+                gateway.source != additional.source,
+                "the gateway's CA and the additional CA should come from different files: \
+                 {mounts:#?}"
+            );
+        }
         None => {
             let secrets: Option<Vec<Secret>> =
                 inspect_json(&engine, &supervisor, "{{json .Config.Secrets}}").await?;
             let secrets = secrets.unwrap_or_default();
+            let has_gateway_ca_secret = secrets
+                .iter()
+                .any(|secret| secret.name.starts_with(GATEWAY_CA_SECRET_PREFIX));
             testkit::ensure!(
-                secrets
-                    .iter()
-                    .any(|secret| secret.name.starts_with(GATEWAY_CA_SECRET_PREFIX)),
-                "the supervisor should get the gateway's mTLS CA at {GATEWAY_CA_PATH} or in a \
-                 {GATEWAY_CA_SECRET_PREFIX}* secret; mounts: {mounts:#?}; secrets: {secrets:?}"
+                has_gateway_ca_secret == gateway_uses_tls,
+                "with no CA mount at {GATEWAY_CA_PATH}, the supervisor should get a \
+                 {GATEWAY_CA_SECRET_PREFIX}* secret only for a TLS gateway \
+                 (TLS: {gateway_uses_tls}); mounts: {mounts:#?}; secrets: {secrets:?}"
             );
         }
     }
