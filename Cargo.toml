@@ -26,7 +26,16 @@ openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell
 openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
 openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
 openshell-crypto = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false, features = ["aws-lc"] }
+openshell-bootstrap = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
+openshell-ocsf = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
+openshell-server = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false }
+openshell-supervisor = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false }
+openshell-supervisor-network = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9", default-features = false }
+openshell-supervisor-process = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
 openshell-container-runtime = { path = "crates/openshell-container-runtime" }
+openshell-driver-docker = { path = "crates/openshell-driver-docker" }
+openshell-driver-podman = { path = "crates/openshell-driver-podman" }
+openshell-driver-vm = { path = "crates/openshell-driver-vm" }
 
 tokio = { version = "1.53.3", features = ["full"] }
 tonic = "0.14"
