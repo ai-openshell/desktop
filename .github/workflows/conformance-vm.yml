@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs conformance and VM driver suites against the VM driver built in this run, on the runner itself
+# Runs conformance and the desktop VM driver suite against the VM driver built in this run, on the runner itself
 # (it has KVM): tasks/scripts/vm/conformance.sh installs OpenShell's packaged gateway, configures
 # it to launch the driver and runs the prebuilt openshell-conformance program against the
-# installed gateway. Nothing from OpenShell is built here: the package comes from the
-# integration inputs, the program and the host supervisor from its published test-inputs bundle.
+# installed gateway. Nothing from OpenShell is built here: the package and the program come from its
+# published test-inputs bundle.
 #
 # Interim: the other drivers run their suites in a tmachine guest (e2e-suites.yml). The VM driver
 # needs KVM itself, so it runs on the host until tmachine can describe the machine it runs on.
@@ -15,11 +15,11 @@ on:
   workflow_call:
     inputs:
       openshell-rev:
-        description: ai-openshell/openshell commit that provides the unsupported-test list, nextest profile and corporate-proxy fixture; it must be the commit the inputs were built at
+        description: ai-openshell/openshell commit that provides the conformance helper, nextest profile and corporate-proxy fixture; it must be the commit the inputs were built at
         required: true
         type: string
       openshell-test-inputs:
-        description: ai-openshell/openshell commit whose published test-inputs bundle provides the host supervisor
+        description: ai-openshell/openshell commit whose published test-inputs bundle provides the gateway package and the conformance program
         required: true
         type: string
     secrets:
@@ -46,7 +46,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # tests/suites/unsupported.yaml and the nextest profile, from the commit the inputs were built at.
+      # Helpers and the nextest profile, from the commit the inputs were built at.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ai-openshell/openshell
@@ -90,13 +90,6 @@ jobs:
           name: openshell-driver-vm-x86_64-unknown-linux-gnu
           path: ${{ runner.temp }}/vm-driver
 
-      # OpenShell's packaged gateway and CLI, with the drivers under test, as built by prepare-inputs.
-      - name: Download the integration inputs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: tmachine-inputs
-          path: ${{ runner.temp }}/integration-inputs
-
       - name: Download the driver suite bundle
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -107,7 +100,6 @@ jobs:
         shell: bash
         env:
           BUNDLE: ${{ runner.temp }}/openshell-test-inputs
-          INPUTS: ${{ runner.temp }}/integration-inputs
           DRIVER: ${{ runner.temp }}/vm-driver
           OPENSHELL_DIR: ${{ github.workspace }}/openshell
           RESULTS_DIR: ${{ github.workspace }}/results
@@ -115,11 +107,10 @@ jobs:
           VM_SUITE_ARCHIVE: ${{ runner.temp }}/suite-bundles/drivers-vm/tests.tar.zst
         run: |
           set -euo pipefail
-          export OPENSHELL_DEB="${INPUTS}/packages/openshell.deb"
+          export OPENSHELL_DEB="${BUNDLE}/tmachine-inputs/packages/openshell.deb"
           export OPENSHELL_VM_DRIVER_BIN="${DRIVER}/openshell-driver-vm"
-          export OPENSHELL_VM_SUPERVISOR_BIN="${BUNDLE}/runtime/openshell-supervisor-x86_64-unknown-linux-gnu/openshell-supervisor"
           export OPENSHELL_CONFORMANCE_BIN="${BUNDLE}/conformance/openshell-conformance-x86_64-unknown-linux-musl/openshell-conformance"
-          chmod +x "$OPENSHELL_VM_DRIVER_BIN" "$OPENSHELL_VM_SUPERVISOR_BIN" "$OPENSHELL_CONFORMANCE_BIN"
+          chmod +x "$OPENSHELL_VM_DRIVER_BIN" "$OPENSHELL_CONFORMANCE_BIN"
           "$OPENSHELL_VM_DRIVER_BIN" --version
           "$OPENSHELL_CONFORMANCE_BIN" list > /dev/null
           # The script changes the machine, and cargo-nextest comes from the Nix development shell.

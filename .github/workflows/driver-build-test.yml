@@ -18,7 +18,7 @@ on:
         required: false
         type: string
       openshell-run-id:
-        description: ai-openshell/openshell Branch E2E run of openshell-rev, for the macOS VM driver build (macOS inputs are not in the test-inputs bundle)
+        description: Successful ai-openshell/openshell Branch E2E or Release Dev run at the resolved commit, to also build the macOS VM driver (its inputs are not in the test-inputs bundle); validated first
         required: false
         type: string
       openshell-test-inputs:
@@ -68,8 +68,16 @@ jobs:
         run: |
           set -euo pipefail
           pinned=$(./hack/openshell-rev.sh)
-          echo "rev=${REV_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
-          echo "test-inputs=${TEST_INPUTS_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
+          # One commit for the checkout, the gateway, the test program and the bundle: the
+          # conformance exclusions and the nextest profile must come from the commit the bundle was
+          # built at. Either override sets both; two different ones are rejected.
+          if [ -n "$REV_OVERRIDE" ] && [ -n "$TEST_INPUTS_OVERRIDE" ] && [ "$REV_OVERRIDE" != "$TEST_INPUTS_OVERRIDE" ]; then
+            echo "::error::openshell-rev (${REV_OVERRIDE}) and openshell-test-inputs (${TEST_INPUTS_OVERRIDE}) differ; the inputs must be built at the commit that provides the suite." >&2
+            exit 1
+          fi
+          effective="${REV_OVERRIDE:-${TEST_INPUTS_OVERRIDE:-$pinned}}"
+          echo "rev=${effective}" >> "$GITHUB_OUTPUT"
+          echo "test-inputs=${effective}" >> "$GITHUB_OUTPUT"
 
   # The binaries of this repository, built as OpenShell builds its release binaries
   # (build-binaries-linux.yml): the Docker and Podman drivers for the guest.
@@ -117,17 +125,22 @@ jobs:
       OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
   # The macOS VM driver needs the macOS supervisor, which is not in the test-inputs bundle, so it
-  # takes openshell-sandbox and openshell-supervisor from an OpenShell Branch E2E run. Its artifacts
-  # expire (5 days): dispatch Branch E2E on OpenShell main and set its run id (the Release Dev run
-  # of a main commit also works) here, or pass openshell-run-id through workflow_dispatch.
+  # takes openshell-sandbox and openshell-supervisor from an OpenShell run whose artifacts expire
+  # (5 days). It therefore runs only when a maintainer dispatches this workflow with
+  # openshell-run-id, and the run is checked (successful Branch E2E or Release Dev run at the
+  # resolved commit) before anything is downloaded. Pull requests and main do not depend on it.
+  # Once the macOS supervisor is in the per-commit bundle (openshell#6166) this joins the Linux
+  # lane's inputs and runs on every change.
   build-vm-driver-macos:
     name: Build macOS VM driver
-    needs: build-vm-init
+    if: github.event_name == 'workflow_dispatch' && inputs.openshell-run-id != ''
+    needs: [pin, build-vm-init]
     permissions:
       contents: read
     uses: ./.github/workflows/build-vm-driver-macos.yml
     with:
-      openshell-run-id: ${{ inputs.openshell-run-id || '47812193781' }}
+      openshell-run-id: ${{ inputs.openshell-run-id }}
+      openshell-rev: ${{ needs.pin.outputs.rev }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
       OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
@@ -303,7 +316,7 @@ jobs:
           if-no-files-found: error
 
   # The suites, by family, as in OpenShell's branch-e2e.yml. Adding a family is a row in
-  # e2e-suites.yml and a call here.
+  # tests/suites/ci-matrix.yaml and a call here.
   conformance-integration:
     name: Conformance
     needs: [pin, prepare-inputs]
@@ -325,11 +338,12 @@ jobs:
       family: drivers
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
-  # Run OpenShell conformance and desktop's VM tests on the KVM runner, using
-  # the gateway and CLI from the packaged deb in the integration inputs.
+  # OpenShell conformance and desktop's VM suite run on the runner (the driver needs KVM). This
+  # installs the gateway and the CLI from the deb in OpenShell's bundle, as published, so it does not
+  # wait for the container drivers or the repackaged deb and rpm.
   conformance-vm:
     name: VM suites
-    needs: [pin, build-vm-driver-linux, prepare-inputs, build-suite-bundles]
+    needs: [pin, build-vm-driver-linux, build-suite-bundles]
     permissions:
       contents: read
       packages: read
@@ -350,7 +364,10 @@ jobs:
       - name: Fail unless every job succeeded
         env:
           RESULTS: ${{ join(needs.*.result, ' ') }}
+          MACOS_VM: ${{ needs.build-vm-driver-macos.result }}
         run: |
+          # The macOS VM build is skipped unless it was dispatched with a run id.
+          [ "$MACOS_VM" = skipped ] && RESULTS="${RESULTS//skipped/}"
           for r in $RESULTS; do
             [ "$r" = success ] || { echo "a required job finished with: $r" >&2; exit 1; }
           done

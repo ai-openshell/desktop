@@ -12,9 +12,14 @@ source "${ROOT}/tasks/scripts/build-env.sh"
 
 # openshell-sandbox and openshell-supervisor live in ai-openshell/openshell, not in this repository.
 # Build them from a checkout of OpenShell at the revision pinned in Cargo.toml.
+PIN="$("${ROOT}/hack/openshell-rev.sh")"
 if [ -z "${OPENSHELL_DIR:-}" ] || [ ! -f "${OPENSHELL_DIR}/Cargo.toml" ]; then
-    PIN="$(sed -nE 's#^openshell-core = .*rev = "([0-9a-f]+)".*#\1#p' "${ROOT}/Cargo.toml")"
-    echo "ERROR: set OPENSHELL_DIR to a checkout of ai-openshell/openshell at ${PIN:-the pinned revision}" >&2
+    echo "ERROR: set OPENSHELL_DIR to a checkout of ai-openshell/openshell at ${PIN}" >&2
+    exit 1
+fi
+CHECKOUT_REV="$(git -C "${OPENSHELL_DIR}" rev-parse HEAD 2>/dev/null || true)"
+if [ "${CHECKOUT_REV}" != "${PIN}" ]; then
+    echo "ERROR: OPENSHELL_DIR is at ${CHECKOUT_REV:-an unknown revision}, expected ${PIN}" >&2
     exit 1
 fi
 
@@ -97,12 +102,13 @@ run_supervisor_build() {
     else
         echo "    cargo-zigbuild not found, falling back to cargo build..."
     fi
+    # This function runs as an `if` condition, where errexit is off: propagate each failure.
     ${cargo_prefix[@]+"${cargo_prefix[@]}"} "${build[@]}" --release -p openshell-sandbox --target "${SANDBOX_RUST_TARGET}" \
-        --manifest-path "${OPENSHELL_DIR}/Cargo.toml"
+        --manifest-path "${OPENSHELL_DIR}/Cargo.toml" || return 1
     ${cargo_prefix[@]+"${cargo_prefix[@]}"} "${build[@]}" --release -p openshell-driver-vm --bin openshell-vm-init --no-default-features --target "${SANDBOX_RUST_TARGET}" \
-        --manifest-path "${ROOT}/Cargo.toml"
+        --manifest-path "${ROOT}/Cargo.toml" || return 1
     ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo build --release -p openshell-supervisor \
-        --manifest-path "${OPENSHELL_DIR}/Cargo.toml"
+        --manifest-path "${OPENSHELL_DIR}/Cargo.toml" || return 1
 }
 
 print_build_failure() {

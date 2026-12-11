@@ -53,11 +53,17 @@ VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transpor
 
 ## Quick start (recommended)
 
+> `mise run gateway:vm` is not registered in this repository: the gateway lives in
+> `ai-openshell/openshell`. The commands below stage what the driver needs; start the gateway from
+> a checkout of OpenShell at the commit this repository pins (`mise run openshell:rev`).
+
 ```shell
-mise run gateway:vm
+export OPENSHELL_DIR=/path/to/openshell   # a checkout at the pinned commit
+mise run vm:setup
+mise run vm:supervisor
 ```
 
-First run takes a few minutes while `mise run vm:setup` stages libkrun/libkrunfw/umoci and `mise run vm:supervisor` builds the portable Linux guest sandbox plus its small static guest-init helper. The development task also builds the native host supervisor. Subsequent runs are cached.
+The `gateway:vm` description below applies where that task exists. First run takes a few minutes while `mise run vm:setup` stages libkrun/libkrunfw/umoci and `mise run vm:supervisor` builds the portable Linux guest sandbox plus its small static guest-init helper. The development task also builds the native host supervisor. Subsequent runs are cached.
 
 By default `mise run gateway:vm`:
 

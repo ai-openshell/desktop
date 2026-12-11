@@ -45,6 +45,9 @@ jobs:
       - name: Check the OpenShell pins agree
         run: hack/openshell-rev.sh check
 
+      - name: Test the pin bump scripts
+        run: hack/automation/openshell-bump-test.sh
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
