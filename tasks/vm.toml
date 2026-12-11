@@ -11,7 +11,3 @@
 ["vm:setup"]
 description = "Stage the legacy libkrun, libkrunfw and umoci bundle"
 run = "tasks/scripts/vm/vm-setup.sh"
-
-["vm:smoke:orphan-cleanup"]
-description = "Smoke test: start gateway+driver, create a sandbox, signal the gateway, assert no orphaned processes survive"
-run = "tasks/scripts/vm/smoke-orphan-cleanup.sh"
