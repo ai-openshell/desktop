@@ -7,7 +7,7 @@ use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServ
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
-use openshell_driver_vm::{VmDriver, VmDriverConfig, configured_runtime_dir, validate_runtime_dir};
+use openshell_driver_vm::{VmDriver, VmDriverConfig, configured_kernel_image};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
@@ -46,8 +46,8 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         return DriverDetection::Unavailable(format!("KVM is not accessible at /dev/kvm: {error}"));
     }
 
-    match configured_runtime_dir().and_then(|dir| validate_runtime_dir(&dir)) {
-        Ok(()) => DriverDetection::Available(None),
+    match configured_kernel_image() {
+        Ok(_) => DriverDetection::Available(None),
         Err(reason) => DriverDetection::Unavailable(reason),
     }
 }

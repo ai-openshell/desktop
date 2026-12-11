@@ -59,7 +59,7 @@ serde_json = { workspace = true }
 oci-client = { version = "0.16", optional = true }
 libc = "0.2"
 rustix = { workspace = true, features = ["fs"] }
-libloading = { version = "0.8", optional = true }
+libkrun = { version = "=1.19.6", features = ["blk"], optional = true }
 tar = { version = "0.4", optional = true }
 flate2 = { version = "1", optional = true }
 sha2 = { version = "0.10", optional = true }
@@ -76,7 +76,7 @@ compute-driver = [
     "dep:flate2",
     "dep:futures",
     "dep:http",
-    "dep:libloading",
+    "dep:libkrun",
     "dep:miette",
     "dep:nix",
     "dep:oci-client",
