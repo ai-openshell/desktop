@@ -268,10 +268,26 @@ jobs:
       family: drivers
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
+  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
+  # runs the openshelld built above and takes the CLI from OpenShell's bundle.
+  conformance-vm:
+    name: VM conformance
+    needs: [pin, build-binaries-linux]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/conformance-vm.yml
+    with:
+      openshell-rev: ${{ needs.pin.outputs.rev }}
+      openshell-test-inputs: ${{ needs.pin.outputs.test-inputs }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
+
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-vm-init, build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration]
+    needs: [pin, build-vm-init, build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
