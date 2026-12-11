@@ -83,6 +83,7 @@ defaults-without-telemetry = [
 ]
 
 [dev-dependencies]
+base64 = { workspace = true }
 temp-env = "0.3"
 tempfile = "3"
 
