@@ -8,6 +8,7 @@ pub mod driver;
 pub mod grpc;
 mod isolation;
 pub mod otel_tracing;
+mod sandbox_bin;
 #[cfg(test)]
 pub(crate) mod test_utils;
 pub(crate) mod watcher;

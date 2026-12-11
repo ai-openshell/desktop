@@ -62,6 +62,9 @@ fn read_settings() -> Result<PodmanComputeConfig, StartResult> {
     if let Ok(path) = std::env::var("OPENSHELL_PODMAN_SOCKET") {
         config.socket_path = Some(path.into());
     }
+    config.override_sandbox_bin_path(
+        std::env::var_os("OPENSHELL_SANDBOX_BIN_PATH").map(PathBuf::from),
+    );
     Ok(config)
 }
 
