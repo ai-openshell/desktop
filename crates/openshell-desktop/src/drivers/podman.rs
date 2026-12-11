@@ -126,6 +126,6 @@ impl ComputeDriverFactory for PodmanFactory {
             .await
             .map_err(|error| Error::execution(error.to_string()))?;
         let routes = Routes::new(ComputeDriverServer::new(ComputeDriverService::new(driver)));
-        crate::drivers::serve_in_process_grpc("podman", context.shutdown_receiver(), routes).await
+        crate::drivers::serve_in_process_grpc("podman", routes).await
     }
 }

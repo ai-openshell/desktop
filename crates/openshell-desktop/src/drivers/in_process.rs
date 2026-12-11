@@ -4,6 +4,19 @@
 //! In-memory `tokio::io::duplex` tonic gRPC transport for compiled-in desktop
 //! compute drivers.
 
+#[cfg(any(
+    feature = "driver-docker",
+    feature = "driver-podman",
+    feature = "driver-vm"
+))]
+use std::sync::{Mutex, OnceLock};
+#[cfg(any(
+    feature = "driver-docker",
+    feature = "driver-podman",
+    feature = "driver-vm"
+))]
+use std::time::Duration;
+
 use hyper_util::rt::TokioIo;
 use openshell_core::{Error, Result};
 #[cfg(any(
@@ -16,7 +29,7 @@ use opentelemetry::propagation::TextMapPropagator as _;
 use opentelemetry::trace::TraceContextExt as _;
 use opentelemetry_sdk::propagation::TraceContextPropagator;
 use tokio::io::DuplexStream;
-use tokio::sync::watch;
+use tokio::sync::oneshot;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tonic::service::Routes;
 use tonic::transport::{Channel, Endpoint, Server, Uri};
@@ -27,19 +40,49 @@ use tracing_opentelemetry::OpenTelemetrySpanExt as _;
 /// compiled-in compute driver.
 const IN_PROCESS_DUPLEX_BUFFER_BYTES: usize = 64 * 1024;
 
+#[cfg(any(
+    feature = "driver-docker",
+    feature = "driver-podman",
+    feature = "driver-vm"
+))]
+const IN_PROCESS_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[cfg(any(
+    feature = "driver-docker",
+    feature = "driver-podman",
+    feature = "driver-vm"
+))]
+struct InProcessServerHandle {
+    driver_name: &'static str,
+    shutdown_tx: Option<oneshot::Sender<()>>,
+    server: tokio::task::JoinHandle<()>,
+}
+
+#[cfg(any(
+    feature = "driver-docker",
+    feature = "driver-podman",
+    feature = "driver-vm"
+))]
+fn active_servers() -> &'static Mutex<Vec<InProcessServerHandle>> {
+    static SERVERS: OnceLock<Mutex<Vec<InProcessServerHandle>>> = OnceLock::new();
+    SERVERS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
 /// Serve `routes` on an in-memory `tokio::io::duplex` transport and return a
 /// `ComputeDriverInstance` wired to it over the public protobuf gRPC contract.
 ///
-/// The background tonic server exits when `shutdown_rx` signals `true` (or its
-/// sender drops) or when every clone of the returned channel drops, closing the
-/// incoming duplex stream.
+/// The background tonic server intentionally stays callable across the
+/// gateway's `shutdown_rx` signal so `cleanup_on_shutdown()` can complete its
+/// `StopSandbox` sweep before the transport is torn down. It exits when every
+/// clone of the returned channel drops (closing `incoming` and the duplex
+/// connections) or when [`shutdown_in_process_servers`] signals shutdown after
+/// the gateway has finished stopping.
 #[cfg(any(feature = "driver-docker", feature = "driver-podman"))]
 pub async fn serve_in_process_grpc(
     driver_name: &'static str,
-    shutdown_rx: watch::Receiver<bool>,
     routes: Routes,
 ) -> Result<ComputeDriverInstance> {
-    serve_in_process_grpc_with_cleanup(driver_name, shutdown_rx, routes, || {}).await
+    serve_in_process_grpc_with_cleanup(driver_name, routes, || {}).await
 }
 
 /// Like `serve_in_process_grpc`, running `on_shutdown` once the in-process
@@ -51,25 +94,73 @@ pub async fn serve_in_process_grpc(
 ))]
 pub async fn serve_in_process_grpc_with_cleanup(
     driver_name: &'static str,
-    shutdown_rx: watch::Receiver<bool>,
     routes: Routes,
     on_shutdown: impl FnOnce() + Send + 'static,
 ) -> Result<ComputeDriverInstance> {
-    let (channel, _server) =
-        connect_in_process_grpc(driver_name, shutdown_rx, routes, on_shutdown).await?;
+    let (channel, shutdown_tx, server) =
+        connect_in_process_grpc(driver_name, routes, on_shutdown).await?;
+    let mut servers = active_servers()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    servers.push(InProcessServerHandle {
+        driver_name,
+        shutdown_tx: Some(shutdown_tx),
+        server,
+    });
     Ok(ComputeDriverInstance::ManagedRemote(
         AcquiredRemoteDriverEndpoint::unmanaged(driver_name, channel),
     ))
 }
 
+/// Drain every running in-process compute driver gRPC server and run its
+/// shutdown cleanup before Tokio runtime teardown.
+///
+/// Call this only after the gateway (including its `cleanup_on_shutdown()`
+/// `StopSandbox` sweep) has returned.
+#[cfg(any(
+    feature = "driver-docker",
+    feature = "driver-podman",
+    feature = "driver-vm"
+))]
+pub async fn shutdown_in_process_servers() {
+    let servers = {
+        let mut guard = active_servers()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    };
+    for mut handle in servers {
+        if let Some(shutdown_tx) = handle.shutdown_tx.take() {
+            let _ = shutdown_tx.send(());
+        }
+        match tokio::time::timeout(IN_PROCESS_SHUTDOWN_TIMEOUT, handle.server).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    driver = handle.driver_name,
+                    error = %error,
+                    "in-process compute driver gRPC server task failed during shutdown"
+                );
+            }
+            Err(_) => {
+                tracing::warn!(
+                    driver = handle.driver_name,
+                    timeout_secs = IN_PROCESS_SHUTDOWN_TIMEOUT.as_secs(),
+                    "timed out waiting for in-process compute driver gRPC server shutdown"
+                );
+            }
+        }
+    }
+}
+
 async fn connect_in_process_grpc(
     driver_name: &'static str,
-    shutdown_rx: watch::Receiver<bool>,
     routes: Routes,
     on_shutdown: impl FnOnce() + Send + 'static,
-) -> Result<(Channel, tokio::task::JoinHandle<()>)> {
+) -> Result<(Channel, oneshot::Sender<()>, tokio::task::JoinHandle<()>)> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<std::io::Result<DuplexStream>>();
     let incoming = UnboundedReceiverStream::new(rx);
+    let (shutdown_tx, shutdown_rx) = oneshot::channel();
 
     let server = tokio::spawn(async move {
         if let Err(error) = Server::builder()
@@ -78,7 +169,14 @@ async fn connect_in_process_grpc(
                     .make_span_with(InProcessComputeDriverRpcSpan),
             )
             .add_routes(routes)
-            .serve_with_incoming_shutdown(incoming, wait_for_shutdown(shutdown_rx))
+            .serve_with_incoming_shutdown(incoming, async move {
+                if shutdown_rx.await.is_err() {
+                    // Only an explicit shutdown send tears down the server early;
+                    // dropping the sender falls back to `incoming` closing once
+                    // every `Channel` clone drops.
+                    std::future::pending::<()>().await;
+                }
+            })
             .await
         {
             tracing::error!(
@@ -111,11 +209,7 @@ async fn connect_in_process_grpc(
             ))
         })?;
 
-    Ok((channel, server))
-}
-
-async fn wait_for_shutdown(mut shutdown_rx: watch::Receiver<bool>) {
-    let _ = shutdown_rx.wait_for(|shutting_down| *shutting_down).await;
+    Ok((channel, shutdown_tx, server))
 }
 
 /// Mirror of [`openshell_otel::ComputeDriverRpcSpan`] emitting server spans
@@ -157,6 +251,10 @@ impl<B> MakeSpan<B> for InProcessComputeDriverRpcSpan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
     use openshell_core::proto::compute::v1::compute_driver_client::ComputeDriverClient;
     use openshell_core::proto::compute::v1::compute_driver_configuration_updates_client::ComputeDriverConfigurationUpdatesClient;
     use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::{
@@ -182,8 +280,10 @@ mod tests {
     use tracing::Instrument as _;
     use tracing_subscriber::layer::SubscriberExt as _;
 
-    #[derive(Clone, Copy)]
-    struct StubComputeDriver;
+    #[derive(Clone, Default)]
+    struct StubComputeDriver {
+        stop_calls: Arc<AtomicUsize>,
+    }
 
     #[tonic::async_trait]
     impl ComputeDriverConfigurationUpdates for StubComputeDriver {
@@ -255,7 +355,8 @@ mod tests {
             &self,
             _request: Request<StopSandboxRequest>,
         ) -> std::result::Result<Response<StopSandboxResponse>, Status> {
-            Err(Status::unimplemented("unused in test"))
+            self.stop_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Response::new(StopSandboxResponse::default()))
         }
 
         async fn start_sandbox(
@@ -302,16 +403,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn in_process_grpc_round_trips_proto_rpcs_and_runs_shutdown_cleanup() {
-        let cleaned_up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cleaned_up_flag = std::sync::Arc::clone(&cleaned_up);
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let routes = Routes::new(ComputeDriverServer::new(StubComputeDriver)).add_service(
-            ComputeDriverConfigurationUpdatesServer::new(StubComputeDriver),
-        );
+    async fn in_process_grpc_stays_callable_through_stop_sweep_and_cleans_up_after_release() {
+        let cleaned_up = Arc::new(AtomicBool::new(false));
+        let cleaned_up_flag = Arc::clone(&cleaned_up);
+        let stub = StubComputeDriver::default();
+        let stop_calls = Arc::clone(&stub.stop_calls);
+        let routes = Routes::new(ComputeDriverServer::new(stub.clone()))
+            .add_service(ComputeDriverConfigurationUpdatesServer::new(stub));
 
-        let (channel, server) = connect_in_process_grpc("stub", shutdown_rx, routes, move || {
-            cleaned_up_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        let (channel, _shutdown_tx, server) = connect_in_process_grpc("stub", routes, move || {
+            cleaned_up_flag.store(true, Ordering::SeqCst);
         })
         .await
         .expect("in-process gRPC channel connects");
@@ -330,17 +431,68 @@ mod tests {
                 "ComputeDriverConfigurationUpdates RPC succeeds over in-process duplex channel",
             );
 
+        // Simulate gateway shutdown firing before `cleanup_on_shutdown()` runs
+        // its final `StopSandbox` sweep. Keeping the client connected must keep
+        // the driver callable and defer cleanup until the transport is released.
+        let (gateway_shutdown_tx, _gateway_shutdown_rx) = tokio::sync::watch::channel(false);
+        let _ = gateway_shutdown_tx.send(true);
+        tokio::task::yield_now().await;
+        assert!(
+            !cleaned_up.load(Ordering::SeqCst),
+            "driver cleanup must not run before the stop sweep completes"
+        );
+
+        compute
+            .stop_sandbox(StopSandboxRequest::default())
+            .await
+            .expect("StopSandbox sweep RPC reaches the in-process driver after gateway shutdown");
+        assert_eq!(stop_calls.load(Ordering::SeqCst), 1);
+
+        // Releasing all channel handles closes the duplex transport and runs
+        // server shutdown cleanup without needing an external shutdown signal.
         drop(compute);
         drop(updates);
-        let _ = shutdown_tx.send(true);
-        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        tokio::time::timeout(Duration::from_secs(5), server)
             .await
-            .expect("in-process server stops promptly on shutdown")
+            .expect("in-process server stops promptly after transport release")
             .expect("in-process server task exits cleanly");
         assert!(
-            cleaned_up.load(std::sync::atomic::Ordering::SeqCst),
-            "shutdown cleanup should run after server drains"
+            cleaned_up.load(Ordering::SeqCst),
+            "shutdown cleanup should run once the transport is released"
         );
+    }
+
+    #[tokio::test]
+    async fn in_process_grpc_explicit_shutdown_drains_idle_client_and_runs_cleanup() {
+        let cleaned_up = Arc::new(AtomicBool::new(false));
+        let cleaned_up_flag = Arc::clone(&cleaned_up);
+        let routes = Routes::new(ComputeDriverServer::new(StubComputeDriver::default()));
+
+        let (channel, shutdown_tx, server) = connect_in_process_grpc("stub", routes, move || {
+            cleaned_up_flag.store(true, Ordering::SeqCst);
+        })
+        .await
+        .expect("in-process gRPC channel connects");
+
+        // Hold an idle client clone open (mirroring background gateway tasks
+        // that retain `Arc<ServerState>` past `run_gateway` return) and verify
+        // explicit shutdown still drains the server and executes cleanup.
+        let mut compute = ComputeDriverClient::new(channel);
+        compute
+            .get_capabilities(GetCapabilitiesRequest::default())
+            .await
+            .expect("initial RPC opens HTTP/2 duplex connection");
+
+        let _ = shutdown_tx.send(());
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("explicit shutdown drains idle duplex server promptly")
+            .expect("in-process server task exits cleanly");
+        assert!(
+            cleaned_up.load(Ordering::SeqCst),
+            "explicit shutdown should run cleanup before runtime teardown"
+        );
+        drop(compute);
     }
 
     #[tokio::test]
@@ -371,9 +523,8 @@ mod tests {
         );
         let _dispatch = tracing::dispatcher::set_default(&dispatch);
 
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let routes = Routes::new(ComputeDriverServer::new(StubComputeDriver));
-        let (channel, server) = connect_in_process_grpc("test", shutdown_rx, routes, || {})
+        let routes = Routes::new(ComputeDriverServer::new(StubComputeDriver::default()));
+        let (channel, _shutdown_tx, server) = connect_in_process_grpc("test", routes, || {})
             .await
             .expect("in-process gRPC channel connects");
 
@@ -415,8 +566,7 @@ mod tests {
             .expect_err("missing sandbox should fail");
 
         drop(client);
-        let _ = shutdown_tx.send(true);
-        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+        tokio::time::timeout(Duration::from_secs(5), server)
             .await
             .expect("in-process server stops before flushing spans")
             .expect("in-process server task exits cleanly");

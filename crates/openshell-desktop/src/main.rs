@@ -61,9 +61,14 @@ fn main() -> Result<()> {
         .enable_all()
         .build()
         .into_diagnostic()?;
-    runtime.block_on(openshell_server::cli::run_cli_with_compute_drivers(
-        openshell_desktop::install_desktop_compute_drivers(),
-    ))
+    runtime.block_on(async {
+        let result = openshell_server::cli::run_cli_with_compute_drivers(
+            openshell_desktop::install_desktop_compute_drivers(),
+        )
+        .await;
+        openshell_desktop::shutdown_in_process_drivers().await;
+        result
+    })
 }
 
 #[cfg(feature = "supervisor")]

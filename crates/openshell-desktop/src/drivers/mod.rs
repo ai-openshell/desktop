@@ -21,6 +21,12 @@ mod vm;
 pub use in_process::serve_in_process_grpc;
 #[cfg(feature = "driver-vm")]
 pub use in_process::serve_in_process_grpc_with_cleanup;
+#[cfg(any(
+    feature = "driver-docker",
+    feature = "driver-podman",
+    feature = "driver-vm"
+))]
+pub use in_process::shutdown_in_process_servers;
 
 #[cfg(any(
     feature = "driver-docker",

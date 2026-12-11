@@ -34,6 +34,25 @@ pub fn install_desktop_compute_drivers() -> ComputeDriverRegistry {
     registry
 }
 
+/// Drain every running in-process compute driver gRPC server and run its
+/// shutdown cleanup before Tokio runtime teardown.
+#[cfg_attr(
+    not(any(
+        feature = "driver-docker",
+        feature = "driver-podman",
+        feature = "driver-vm"
+    )),
+    allow(clippy::unused_async)
+)]
+pub async fn shutdown_in_process_drivers() {
+    #[cfg(any(
+        feature = "driver-docker",
+        feature = "driver-podman",
+        feature = "driver-vm"
+    ))]
+    drivers::shutdown_in_process_servers().await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
