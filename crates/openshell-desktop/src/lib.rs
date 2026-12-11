@@ -18,13 +18,20 @@ compile_error!(
 
 pub mod bootstrap;
 mod drivers;
+#[cfg(all(target_os = "linux", feature = "supervisor"))]
+pub mod shared_supervisor;
 #[cfg(feature = "supervisor")]
 pub mod supervisor;
 
 use openshell_server::ComputeDriverRegistry;
 
-/// Subcommand name used when `openshelld` re-execs itself as a supervisor.
-pub const SUPERVISOR_SUBCOMMAND: &str = "supervisor";
+/// Internal environment marker used when `openshelld` execs itself as the
+/// memory-isolated shared supervisor process (configured over stdin pipe).
+pub const INTERNAL_SHARED_SUPERVISOR_ENV: &str = "_OPENSHELLD_INTERNAL_SHARED_SUPERVISOR";
+
+/// Internal flag used by the VM driver when execing `openshelld` as a
+/// dedicated per-VM supervisor process.
+pub const INTERNAL_SUPERVISOR_FLAG: &str = "--internal-supervisor";
 
 /// Install all compiled desktop compute drivers into a gateway registry.
 #[must_use]

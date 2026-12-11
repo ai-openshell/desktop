@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bundled `openshell-supervisor` multicall entrypoint inside `openshelld`.
+//! Bundled `openshell-supervisor` internal entrypoints inside `openshelld`.
 //!
-//! Dispatched when invoked as `openshelld supervisor ...` or via an argv[0]
-//! basename of `openshell-supervisor`. Supports the `health` and `debug-rpc`
-//! subcommands as well as dedicated `--role=isolation-backend` (used by the
-//! in-process VM driver for every sandbox) and `--role=network-proxy`.
+//! Dispatched via `_OPENSHELLD_INTERNAL_SHARED_SUPERVISOR` (stdin-pipe
+//! bootstrap for the memory-isolated shared supervisor host) or via
+//! `--internal-supervisor` / `argv[0] == "openshell-supervisor"` for dedicated
+//! per-VM supervision.
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +29,8 @@ const DEBUG_RPC_SUBCOMMAND: &str = "debug-rpc";
 const HEALTH_SUBCOMMAND: &str = "health";
 const SERVICE_NAME: &str = "openshell-supervisor";
 const MAX_BOUNDARY_LAUNCH_BYTES: usize = 1024 * 1024;
+#[cfg(unix)]
+const MAX_SHARED_BOOTSTRAP_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum SupervisorRole {
@@ -69,6 +71,30 @@ struct HealthArgs {
     /// Private supervisor readiness socket.
     #[arg(long, env = "OPENSHELL_HEALTH_SOCKET_PATH")]
     socket: PathBuf,
+}
+
+/// Bootstrap payload written as the first JSON line over stdin when
+/// `openshelld` execs itself as the memory-isolated shared supervisor process.
+#[cfg(unix)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct SharedSupervisorBootstrap {
+    /// Gateway gRPC endpoint to attach to.
+    pub gateway_endpoint: String,
+    /// Unix domain socket path where sandbox runtimes connect.
+    pub runtime_socket: PathBuf,
+    /// Private directory for per-instance supervisor sockets.
+    pub instance_root: PathBuf,
+    /// Log level filter.
+    pub log_level: String,
+}
+
+/// Subsequent JSON-line token update streamed over the private stdin pipe
+/// whenever the gateway mints or rotates the shared supervisor JWT.
+#[cfg(unix)]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SharedSupervisorTokenUpdate {
+    /// Gateway-minted supervisor JWT.
+    pub token: String,
 }
 
 #[derive(Parser, Debug)]
@@ -494,6 +520,160 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
     }
 
     exit_code
+}
+
+/// Run the memory-isolated shared supervisor host configured over `stdin`.
+///
+/// Reads one JSON-line [`SharedSupervisorBootstrap`] payload, then spawns a
+/// reader thread that streams [`SharedSupervisorTokenUpdate`] lines into an
+/// in-memory watch channel and exits immediately on EOF (parent death).
+#[cfg(unix)]
+pub fn run_shared_from_stdin() -> Result<i32> {
+    use std::io::{BufRead as _, Read as _};
+
+    let mut reader = std::io::BufReader::new(std::io::stdin());
+    let mut line = String::new();
+    reader
+        .by_ref()
+        .take(MAX_SHARED_BOOTSTRAP_BYTES as u64 + 1)
+        .read_line(&mut line)
+        .map_err(|error| miette::miette!("read shared supervisor bootstrap from stdin: {error}"))?;
+    if line.is_empty() {
+        return Err(miette::miette!(
+            "shared supervisor stdin closed before bootstrap payload"
+        ));
+    }
+    if line.len() > MAX_SHARED_BOOTSTRAP_BYTES {
+        return Err(miette::miette!(
+            "shared supervisor bootstrap payload exceeds {MAX_SHARED_BOOTSTRAP_BYTES} bytes"
+        ));
+    }
+    let bootstrap: SharedSupervisorBootstrap = serde_json::from_str(line.trim())
+        .map_err(|error| miette::miette!("decode shared supervisor bootstrap payload: {error}"))?;
+
+    let (token_tx, token_rx) =
+        tokio::sync::watch::channel::<Option<openshell_core::jwt::SecretJwt>>(None);
+    std::thread::Builder::new()
+        .name("supervisor-stdin-control".to_string())
+        .spawn(move || {
+            let mut buf = String::new();
+            loop {
+                buf.clear();
+                match reader
+                    .by_ref()
+                    .take(MAX_SHARED_BOOTSTRAP_BYTES as u64 + 1)
+                    .read_line(&mut buf)
+                {
+                    Ok(0) | Err(_) => std::process::exit(1),
+                    Ok(_) => {
+                        if buf.len() > MAX_SHARED_BOOTSTRAP_BYTES {
+                            continue;
+                        }
+                        let trimmed = buf.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Ok(update) =
+                            serde_json::from_str::<SharedSupervisorTokenUpdate>(trimmed)
+                            && let Ok(jwt) = openshell_core::jwt::SecretJwt::parse(update.token)
+                        {
+                            let _ = token_tx.send(Some(jwt));
+                        }
+                    }
+                }
+            }
+        })
+        .into_diagnostic()?;
+
+    run_shared_host(bootstrap, token_rx)
+}
+
+#[cfg(unix)]
+fn run_shared_host(
+    args: SharedSupervisorBootstrap,
+    token_rx: tokio::sync::watch::Receiver<Option<openshell_core::jwt::SecretJwt>>,
+) -> Result<i32> {
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    use openshell_supervisor::shared_host::{
+        GatewayLink, PoolIdentity, RuntimeListen, SharedHost, SharedHostConfig, TokenSource,
+        attach_to_gateway,
+    };
+    use openshell_supervisor_control::{
+        DEFAULT_MAX_INSTANCES_PER_MEMBER, DEFAULT_MAX_MEMBERS_PER_GATEWAY, INSTANCE_REMOVAL_GRACE,
+        PoolLimits,
+    };
+
+    openshell_crypto::tls::ensure_default_provider();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .into_diagnostic()?;
+
+    let console_filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(&args.log_level));
+    let console_layer = tracing_subscriber::fmt::layer()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_filter(console_filter);
+    tracing_subscriber::registry().with(console_layer).init();
+
+    let limits = PoolLimits::new(
+        DEFAULT_MAX_INSTANCES_PER_MEMBER,
+        DEFAULT_MAX_MEMBERS_PER_GATEWAY,
+    )
+    .map_err(|error| miette::miette!("shared supervisor pool limits: {error}"))?;
+    let pool = PoolIdentity {
+        member_id: "openshelld-local".to_string(),
+        runtime_address: SocketAddr::from(([127, 0, 0, 1], 1)),
+    };
+
+    runtime.block_on(async move {
+        let host = SharedHost::start(SharedHostConfig {
+            gateway_endpoint: args.gateway_endpoint.clone(),
+            instance_root: args.instance_root,
+            runtime_listen: RuntimeListen::Unix(args.runtime_socket.clone()),
+            removal_grace: INSTANCE_REMOVAL_GRACE,
+            attach_request_timeout: Duration::from_secs(30),
+            pool,
+            limits,
+            policy_dns_ipv6_egress: openshell_supervisor_network::run::PolicyDnsIpv6Egress::Auto,
+            nat64_prefixes: Vec::new(),
+        })
+        .map_err(|error| miette::miette!("start shared supervisor host: {error}"))?;
+
+        info!(
+            socket = %args.runtime_socket.display(),
+            "Shared supervisor child process ready"
+        );
+
+        let link = GatewayLink {
+            endpoint: args.gateway_endpoint,
+            token_source: TokenSource::Watch(token_rx),
+            limits,
+            identity_token_file: None,
+        };
+        attach_to_gateway(host, link, shared_host_shutdown()).await;
+        Ok(0)
+    })
+}
+
+#[cfg(unix)]
+async fn shared_host_shutdown() {
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = async {
+            if let Some(signal) = sigterm.as_mut() {
+                signal.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {}
+    }
 }
 
 #[cfg(unix)]

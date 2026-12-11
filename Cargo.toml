@@ -16,22 +16,23 @@ repository = "https://github.com/NVIDIA/OpenShell"
 # OpenShell platform crates, pinned to one commit of ai-openshell/openshell: the main commit that merged PR 5695.
 # It has the driver launch protocol and SDK (PR 5914), which the drivers here build on, and the
 # openshell-container-runtime crate (PR 6023).
-openshell-core = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5", default-features = false }
-openshell-isolation-interface = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-sandbox-backend = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-otel = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-driver-sdk = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-driver-launch = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-crypto = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5", default-features = false, features = ["aws-lc"] }
-openshell-bootstrap = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-ocsf = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
-openshell-server = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5", default-features = false }
-openshell-supervisor = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5", default-features = false }
-openshell-supervisor-network = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5", default-features = false }
-openshell-supervisor-process = { git = "https://github.com/ai-openshell/openshell", rev = "ad0e4ddee4c5b937691859dcd3e8bbdbfb14f0b5" }
+openshell-core = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6", default-features = false }
+openshell-isolation-interface = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-sandbox-backend = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-otel = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-driver-sdk = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-driver-launch = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-crypto = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6", default-features = false, features = ["aws-lc"] }
+openshell-bootstrap = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-ocsf = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-server = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6", default-features = false }
+openshell-supervisor = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6", default-features = false }
+openshell-supervisor-control = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
+openshell-supervisor-network = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6", default-features = false }
+openshell-supervisor-process = { git = "https://github.com/ai-openshell/openshell", rev = "74da43de3189e5fd8792ec3c41437b52bf59e9a6" }
 openshell-container-runtime = { path = "crates/openshell-container-runtime" }
 openshell-driver-docker = { path = "crates/openshell-driver-docker" }
 openshell-driver-podman = { path = "crates/openshell-driver-podman" }

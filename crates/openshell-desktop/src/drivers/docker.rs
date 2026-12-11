@@ -118,6 +118,22 @@ impl ComputeDriverFactory for DockerFactory {
             .unwrap_or_default();
         config.supervisor_gateway_name = Some(context.gateway_name().to_string());
 
+        #[cfg(all(target_os = "linux", feature = "supervisor"))]
+        let shared_guard: Option<Box<dyn std::any::Any + Send + Sync>> = if context
+            .gateway_tls_enabled()
+            && context.gateway_launch_signing_enabled()
+        {
+            let shared_host =
+                crate::drivers::start_shared_supervisor(&context, config.guest_tls_ca.as_deref())
+                    .await?;
+            config.shared_supervisor_socket_dir = Some(shared_host.socket_dir().to_path_buf());
+            Some(Box::new(shared_host))
+        } else {
+            None
+        };
+        #[cfg(not(all(target_os = "linux", feature = "supervisor")))]
+        let shared_guard: Option<Box<dyn std::any::Any + Send + Sync>> = None;
+
         let driver = DockerComputeDriver::new(
             context.gateway_bind_address(),
             context.gateway_log_level(),
@@ -129,6 +145,7 @@ impl ComputeDriverFactory for DockerFactory {
         let mut routes = RoutesBuilder::default();
         routes.add_service(ComputeDriverServer::new(service.clone()));
         routes.add_service(ComputeDriverConfigurationUpdatesServer::new(service));
-        crate::drivers::serve_in_process_grpc("docker", routes.routes()).await
+        crate::drivers::serve_in_process_grpc_with_guard("docker", routes.routes(), shared_guard)
+            .await
     }
 }
