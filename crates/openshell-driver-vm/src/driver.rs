@@ -1469,7 +1469,7 @@ impl VmDriver {
         let upstream_proxy_args = upstream_proxy_cli_args(&self.config)
             .map_err(|error| Status::invalid_argument(format!("render upstream proxy: {error}")))?;
         let mut command = Command::new(&supervisor_binary);
-        isolate_host_control_environment(&mut command);
+        isolate_host_control_environment(&mut command, state_dir);
         command
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -8116,8 +8116,10 @@ fn absolute_state_dir(state_dir: &Path) -> Result<PathBuf, String> {
         .map_err(|err| format!("failed to resolve VM driver state directory: {err}"))
 }
 
-fn isolate_host_control_environment(command: &mut Command) {
-    command.env_clear();
+fn isolate_host_control_environment(command: &mut Command, state_dir: &Path) {
+    command
+        .env_clear()
+        .env("OPENSHELL_SUPERVISOR_LOG_DIRECTORY", state_dir.join("logs"));
 }
 
 /// Environment that lets the supervisor export spans, joining the current
@@ -13031,16 +13033,19 @@ mod tests {
     fn host_control_environment_contains_only_explicit_values() {
         let mut command = Command::new("openshell-sandbox");
         command.env("UNTRUSTED_PARENT_VALUE", "must-not-leak");
-        isolate_host_control_environment(&mut command);
+        let state_dir = Path::new("/private/driver-state/sandbox-a");
+        isolate_host_control_environment(&mut command, state_dir);
         command.env("DRIVER_OWNED_VALUE", "kept");
 
         let environment = command.as_std().get_envs().collect::<Vec<_>>();
-        assert_eq!(environment.len(), 1);
-        assert_eq!(environment[0].0, "DRIVER_OWNED_VALUE");
-        assert_eq!(
-            environment[0].1.and_then(std::ffi::OsStr::to_str),
-            Some("kept")
-        );
+        assert_eq!(environment.len(), 2);
+        assert!(environment.iter().any(|(key, value)| {
+            key == &"DRIVER_OWNED_VALUE" && value.and_then(std::ffi::OsStr::to_str) == Some("kept")
+        }));
+        assert!(environment.iter().any(|(key, value)| {
+            key == &"OPENSHELL_SUPERVISOR_LOG_DIRECTORY"
+                && *value == Some(state_dir.join("logs").as_os_str())
+        }));
     }
 
     #[test]

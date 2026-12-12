@@ -58,6 +58,13 @@ through the Docker archive API. No workload launch depends on a host bind
 mount or a tool supplied by the workload image, so the same path works with
 local, remote, and VM-backed Docker daemons.
 
+The supervisor has a private anonymous volume at
+`/var/log/openshell-history`, outside its `/var/log` tmpfs and the workload's
+mounts. With a supervisor build that supports structured history, files survive
+an in-place supervisor container restart. Removing the supervisor container
+removes this volume, including failed-start and orphan cleanup. This does not
+retain history across container replacement or provide a log archive.
+
 ## Corporate Proxy Egress
 
 `[openshell.drivers.docker]` accepts the operator-owned corporate proxy fields
