@@ -7,14 +7,9 @@ use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServ
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
-<<<<<<< HEAD
-use openshell_driver_vm::{VmDriver, VmDriverConfig, configured_kernel_image};
-=======
 use openshell_driver_vm::{
-    VmDriver, VmDriverConfig, configured_runtime_dir, validate_runtime_dir,
-    validate_sandbox_bin_path,
+    VmDriver, VmDriverConfig, configured_kernel_image, validate_sandbox_bin_path,
 };
->>>>>>> 77b29c2 (feat(vm)!: require sandbox_bin_path)
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,

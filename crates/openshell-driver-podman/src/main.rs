@@ -263,13 +263,10 @@ async fn main() -> Result<()> {
             sandbox_runtime_image: args
                 .sandbox_runtime_image
                 .unwrap_or_else(openshell_core::config::default_sandbox_runtime_image),
-<<<<<<< HEAD
-            shared_supervisor_socket_dir: None,
-=======
             sandbox_bin_path: args
                 .sandbox_bin_path
                 .filter(|path| !path.as_os_str().is_empty()),
->>>>>>> 589e5e5 (feat(podman): add sandbox_bin_path setting)
+            shared_supervisor_socket_dir: None,
             supervisor_image: args
                 .supervisor_image
                 .unwrap_or_else(openshell_core::config::default_supervisor_image),
