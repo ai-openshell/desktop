@@ -3,20 +3,19 @@
 
 //! In-process Docker compute driver factory for `openshelld`.
 
-use std::sync::Arc;
-
+use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdatesServer;
+use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_docker::launch::settings_from_table;
-use openshell_driver_docker::{
-    ComputeDriverService, DockerComputeConfig, DockerComputeDriver, detect_socket,
-};
+use openshell_driver_docker::{DockerComputeConfig, DockerComputeDriver, detect_socket};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
     ComputeDriverInstance, ComputeDriverRegistration, ComputeDriverRegistry, DriverDetection,
-    DriverDetectionContext, SharedComputeDriverConfigurationUpdates,
+    DriverDetectionContext,
 };
+use tonic::service::Routes;
 
 pub fn register(registry: &mut ComputeDriverRegistry) {
     let registration = ComputeDriverRegistration::new("docker", 300, None, DockerFactory)
@@ -87,18 +86,6 @@ impl ComputeDriverFactory for DockerFactory {
     }
 
     async fn build(&self, context: ComputeDriverBuildContext<'_>) -> Result<ComputeDriverInstance> {
-        self.build_with_configuration_updates(context)
-            .await
-            .map(|(instance, _)| instance)
-    }
-
-    async fn build_with_configuration_updates(
-        &self,
-        context: ComputeDriverBuildContext<'_>,
-    ) -> Result<(
-        ComputeDriverInstance,
-        Option<SharedComputeDriverConfigurationUpdates>,
-    )> {
         crate::drivers::require_guest_tls_for_local_driver(&context, "docker")?;
         let admission = self.admission_policy(context.config_context())?;
         let mut config = parse_table(&context.config_context().driver_table()?)?;
@@ -136,10 +123,8 @@ impl ComputeDriverFactory for DockerFactory {
             context.network_trust_bundle().cloned(),
         )
         .await?;
-        let service = Arc::new(ComputeDriverService::new_in_process(driver));
-        Ok((
-            ComputeDriverInstance::InProcess(service.clone()),
-            Some(service),
-        ))
+        let routes = Routes::new(ComputeDriverServer::new(driver.clone()))
+            .add_service(ComputeDriverConfigurationUpdatesServer::new(driver));
+        crate::drivers::serve_in_process_grpc("docker", routes).await
     }
 }

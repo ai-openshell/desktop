@@ -859,35 +859,6 @@ fn default_true() -> bool {
 type WatchStream =
     Pin<Box<dyn Stream<Item = Result<WatchSandboxesEvent, Status>> + Send + 'static>>;
 
-#[cfg(test)]
-type TracedWatchStream = openshell_otel::TracedGrpcStream<WatchStream>;
-
-/// Compute-driver service wrapper that preserves the standalone RPC trace
-/// boundary while Docker runs in the gateway process.
-#[derive(Clone)]
-pub struct ComputeDriverService {
-    driver: DockerComputeDriver,
-    rpc_tracer: openshell_otel::InProcessRpcTracer,
-}
-
-impl ComputeDriverService {
-    #[must_use]
-    pub fn new(driver: DockerComputeDriver) -> Self {
-        Self {
-            driver,
-            rpc_tracer: openshell_otel::InProcessRpcTracer::disabled(),
-        }
-    }
-
-    #[must_use]
-    pub fn new_in_process(driver: DockerComputeDriver) -> Self {
-        Self {
-            driver,
-            rpc_tracer: openshell_otel::InProcessRpcTracer::enabled(),
-        }
-    }
-}
-
 /// Return the first responsive local Docker API socket.
 #[must_use]
 pub fn detect_socket() -> Option<PathBuf> {
@@ -3259,168 +3230,6 @@ fn validate_docker_outer_fence(
     Ok(())
 }
 #[tonic::async_trait]
-impl ComputeDriver for ComputeDriverService {
-    type WatchSandboxesStream = WatchStream;
-
-    async fn authenticate_sandbox(
-        &self,
-        request: Request<openshell_core::proto::compute::v1::AuthenticateSandboxRequest>,
-    ) -> Result<Response<openshell_core::proto::compute::v1::AuthenticateSandboxResponse>, Status>
-    {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::AUTHENTICATE_SANDBOX,
-                ComputeDriver::authenticate_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn get_capabilities(
-        &self,
-        request: Request<GetCapabilitiesRequest>,
-    ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::GET_CAPABILITIES,
-                ComputeDriver::get_capabilities(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn validate_sandbox_create(
-        &self,
-        request: Request<ValidateSandboxCreateRequest>,
-    ) -> Result<Response<ValidateSandboxCreateResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::VALIDATE_SANDBOX_CREATE,
-                ComputeDriver::validate_sandbox_create(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn get_sandbox(
-        &self,
-        request: Request<GetSandboxRequest>,
-    ) -> Result<Response<GetSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::GET_SANDBOX,
-                ComputeDriver::get_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn list_sandboxes(
-        &self,
-        request: Request<ListSandboxesRequest>,
-    ) -> Result<Response<ListSandboxesResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::LIST_SANDBOXES,
-                ComputeDriver::list_sandboxes(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn create_sandbox(
-        &self,
-        request: Request<CreateSandboxRequest>,
-    ) -> Result<Response<CreateSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::CREATE_SANDBOX,
-                ComputeDriver::create_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn suspend_sandbox(
-        &self,
-        _request: Request<SuspendSandboxRequest>,
-    ) -> Result<Response<SuspendSandboxResponse>, Status> {
-        Err(Status::unimplemented(
-            "the Docker compute driver does not support sandbox suspend",
-        ))
-    }
-
-    async fn stop_sandbox(
-        &self,
-        request: Request<StopSandboxRequest>,
-    ) -> Result<Response<StopSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::STOP_SANDBOX,
-                ComputeDriver::stop_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn start_sandbox(
-        &self,
-        request: Request<StartSandboxRequest>,
-    ) -> Result<Response<StartSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::START_SANDBOX,
-                ComputeDriver::start_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn delete_sandbox(
-        &self,
-        request: Request<DeleteSandboxRequest>,
-    ) -> Result<Response<DeleteSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::DELETE_SANDBOX,
-                ComputeDriver::delete_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn watch_sandboxes(
-        &self,
-        request: Request<WatchSandboxesRequest>,
-    ) -> Result<Response<Self::WatchSandboxesStream>, Status> {
-        let create_stream = async {
-            ComputeDriver::watch_sandboxes(&self.driver, request)
-                .await
-                .map(Response::into_inner)
-        };
-        self.rpc_tracer
-            .trace_stream(openshell_otel::rpc::WATCH_SANDBOXES, create_stream)
-            .await
-            .map(Response::new)
-    }
-
-    async fn ensure_workspace(
-        &self,
-        request: Request<EnsureWorkspaceRequest>,
-    ) -> Result<Response<EnsureWorkspaceResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::ENSURE_WORKSPACE,
-                ComputeDriver::ensure_workspace(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn delete_workspace(
-        &self,
-        request: Request<DeleteWorkspaceRequest>,
-    ) -> Result<Response<DeleteWorkspaceResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::DELETE_WORKSPACE,
-                ComputeDriver::delete_workspace(&self.driver, request),
-            )
-            .await
-    }
-}
-
-#[tonic::async_trait]
 impl openshell_core::compute::ComputeDriver for DockerComputeDriver {
     async fn update_sandbox_configuration(
         &self,
@@ -3438,7 +3247,7 @@ impl openshell_core::compute::ComputeDriver for DockerComputeDriver {
 }
 
 #[tonic::async_trait]
-impl openshell_core::compute::ComputeDriver for ComputeDriverService {
+impl openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdates for DockerComputeDriver {
     async fn update_sandbox_configuration(
         &self,
         request: Request<openshell_core::proto::compute::v1::UpdateSandboxConfigurationRequest>,
@@ -3446,23 +3255,6 @@ impl openshell_core::compute::ComputeDriver for ComputeDriverService {
         Response<openshell_core::proto::compute::v1::UpdateSandboxConfigurationResponse>,
         Status,
     > {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::UPDATE_SANDBOX_CONFIGURATION,
-                openshell_core::compute::ComputeDriver::update_sandbox_configuration(
-                    &self.driver,
-                    request,
-                ),
-            )
-            .await
-    }
-}
-
-#[tonic::async_trait]
-impl openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdates for ComputeDriverService {
-    async fn update_sandbox_configuration(
-        &self, request: Request<openshell_core::proto::compute::v1::UpdateSandboxConfigurationRequest>,
-    ) -> Result<Response<openshell_core::proto::compute::v1::UpdateSandboxConfigurationResponse>, Status> {
         openshell_core::compute::ComputeDriver::update_sandbox_configuration(self, request).await
     }
 }

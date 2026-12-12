@@ -3,8 +3,7 @@
 
 //! In-process Podman compute driver factory for `openshelld`.
 
-use std::sync::Arc;
-
+use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_podman::config::settings_from_table;
@@ -16,6 +15,7 @@ use openshell_server::{
     ComputeDriverInstance, ComputeDriverRegistration, ComputeDriverRegistry, DriverDetection,
     DriverDetectionContext,
 };
+use tonic::service::Routes;
 
 pub fn register(registry: &mut ComputeDriverRegistry) {
     let registration = ComputeDriverRegistration::new("podman", 200, None, PodmanFactory)
@@ -125,7 +125,7 @@ impl ComputeDriverFactory for PodmanFactory {
         let driver = PodmanComputeDriver::new(config, context.network_trust_bundle().cloned())
             .await
             .map_err(|error| Error::execution(error.to_string()))?;
-        let service = Arc::new(ComputeDriverService::new_in_process(driver));
-        Ok(ComputeDriverInstance::InProcess(service))
+        let routes = Routes::new(ComputeDriverServer::new(ComputeDriverService::new(driver)));
+        crate::drivers::serve_in_process_grpc("podman", routes).await
     }
 }
