@@ -20,6 +20,7 @@ use openshell_sandbox_backend::boundary_protocol::{
 use serde::{Deserialize, Serialize};
 
 pub const LABEL_ROLE: &str = "openshell.ai/isolation-role";
+pub const LABEL_SHARED_SUPERVISION: &str = "openshell.ai/shared-supervision";
 pub const WORKLOAD_FILTER: &str = "openshell.ai/isolation-role=sandbox";
 pub const CHANNEL_ROOT: &str = "/.openshell/channel";
 pub const BOOTSTRAP_PATH: &str = "/.openshell/channel/sandbox/bootstrap.json";
@@ -27,6 +28,8 @@ pub const RUNTIME_DESCRIPTOR_PATH: &str = "/.openshell/supervisor/runtime-descri
 pub const AUTH_BUNDLE_PATH: &str = "/.openshell/supervisor/auth.json";
 pub const RESTART_METADATA_PATH: &str = "/.openshell/supervisor/restart-metadata.json";
 pub const CONTROL_ROOT: &str = "/.openshell/channel/control";
+pub const SHARED_SOCKET_DIR_MOUNT_PATH: &str = "/.openshell/channel/control/supervisor";
+pub const SHARED_SOCKET_MOUNT_PATH: &str = "/.openshell/channel/control/supervisor/runtime.sock";
 const RUNTIME_INITIATED_SOCKET: &str = "/.openshell/channel/control/control.sock";
 const SOCKET_PATH: &str = "/.openshell/channel/sandbox/control.sock";
 
@@ -366,6 +369,86 @@ pub fn bootstrap_archives(
 
 pub fn restart_metadata_from_slice(bytes: &[u8]) -> Result<RestartMetadata, ComputeDriverError> {
     serde_json::from_slice(bytes).map_err(invalid)
+}
+
+pub struct SharedBootstrapArchives {
+    pub channel: Vec<u8>,
+    pub workspace: Vec<u8>,
+    pub runtime: openshell_core::proto::compute::v1::SharedSupervisionRuntime,
+}
+
+pub fn shared_bootstrap_archives(
+    container_id: &str,
+    identity: &ResolvedWorkloadIdentity,
+    allow_extra_supplementary_groups: bool,
+    launch_authentication: &openshell_core::jwt::SandboxLaunchAuthentication,
+    shared_launch: &openshell_core::proto::compute::v1::SharedSupervisionLaunch,
+) -> Result<SharedBootstrapArchives, ComputeDriverError> {
+    launch_authentication.validate().map_err(invalid)?;
+    let runtime_generation = launch_authentication
+        .supervisor
+        .runtime_generation
+        .to_string();
+    let mut resource_claims = HashMap::from([
+        ("podman.container_id".to_string(), container_id.to_string()),
+        (
+            "podman.image_identity".to_string(),
+            identity.resource_digest.clone(),
+        ),
+    ]);
+    if allow_extra_supplementary_groups {
+        resource_claims.insert(
+            ALLOW_EXTRA_SUPPLEMENTARY_GROUPS_RESOURCE_CLAIM.to_string(),
+            "true".to_string(),
+        );
+    }
+    let unexpected_networks = Vec::new();
+    let provisioning_evidence = PodmanOuterFenceEvidence {
+        container_id,
+        network_mode: "none",
+        unexpected_networks: &unexpected_networks,
+    }
+    .project(&runtime_generation)?;
+    let provisioning_evidence = serde_json::to_vec(&provisioning_evidence).map_err(invalid)?;
+
+    let credentials = openshell_sandbox_backend::bootstrap::Credentials {
+        address: format!("unix:{SHARED_SOCKET_MOUNT_PATH}"),
+        join_token: shared_launch.join_token.clone(),
+    };
+    let mut channel = Archive::new(identity);
+    channel.directory(".", 0o755, false)?;
+    channel.directory("sandbox", 0o711, true)?;
+    channel.file(
+        "sandbox/bootstrap.json",
+        &serde_json::to_vec(&credentials).map_err(invalid)?,
+    )?;
+    let channel = channel.finish()?;
+
+    let mut workspace = Archive::new(identity);
+    workspace.directory(".", 0o700, true)?;
+
+    let runtime = openshell_core::proto::compute::v1::SharedSupervisionRuntime {
+        resolved_identity: Some(
+            openshell_core::proto::compute::v1::ResolvedWorkloadIdentity {
+                uid: identity.uid,
+                gid: identity.gid,
+                supplementary_gids: identity.supplementary_gids.clone(),
+                source: identity.source.clone(),
+                resource_digest: identity.resource_digest.clone(),
+            },
+        ),
+        provisioning_evidence,
+        resource_claims,
+        preferred_member: String::new(),
+        runtime_unix_socket: SHARED_SOCKET_MOUNT_PATH.to_string(),
+        runtime_vsock_port: 0,
+    };
+
+    Ok(SharedBootstrapArchives {
+        channel,
+        workspace: workspace.finish()?,
+        runtime,
+    })
 }
 
 struct Archive<'a> {

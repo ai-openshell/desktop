@@ -258,6 +258,7 @@ async fn main() -> Result<()> {
             sandbox_runtime_image: args
                 .sandbox_runtime_image
                 .unwrap_or_else(openshell_core::config::default_sandbox_runtime_image),
+            shared_supervisor_socket_dir: None,
             supervisor_image: args
                 .supervisor_image
                 .unwrap_or_else(openshell_core::config::default_supervisor_image),

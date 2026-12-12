@@ -150,10 +150,13 @@ impl ComputeDriver for ComputeDriverService {
                     .into_inner()
                     .sandbox
                     .ok_or_else(|| Status::invalid_argument("sandbox is required"))?;
-                Box::pin(self.driver.create_sandbox(&sandbox))
+                let shared_supervision = Box::pin(self.driver.create_sandbox_with_shared(&sandbox))
                     .await
                     .map_err(Status::from)?;
-                Ok(Response::new(CreateSandboxResponse::default()))
+                Ok(Response::new(CreateSandboxResponse {
+                    shared_supervision,
+                    ..CreateSandboxResponse::default()
+                }))
             })
             .await
     }

@@ -372,6 +372,23 @@ pub async fn inspect_workload(
     let Some(sandbox_id) = workload.config.labels.get(LABEL_SANDBOX_ID) else {
         return Ok(workload);
     };
+    if workload
+        .config
+        .labels
+        .get(crate::isolation::LABEL_SHARED_SUPERVISION)
+        .map(String::as_str)
+        == Some("true")
+    {
+        if !workload.state.running && matches!(workload.state.status.as_str(), "exited" | "stopped")
+        {
+            workload.state.startup_diagnostic = client
+                .container_logs(&workload.id)
+                .await
+                .ok()
+                .and_then(|logs| boundary_startup_termination_marker(&logs));
+        }
+        return Ok(workload);
+    }
     let supervisor = client
         .inspect_container(&crate::isolation::supervisor_name(sandbox_id))
         .await;

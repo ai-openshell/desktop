@@ -1061,7 +1061,7 @@ fn host_control_openshell_endpoint(endpoint: &str) -> Result<(String, Option<Str
 #[derive(Debug)]
 struct VmProcess {
     child: Child,
-    supervisor: Child,
+    supervisor: Option<Child>,
     supervisor_liveness: Option<fs::File>,
     deleting: bool,
 }
@@ -1158,6 +1158,7 @@ pub struct VmDriver {
     socket_root_fd: Arc<OwnedFd>,
     launcher_bin: PathBuf,
     host_supervisor_command: Option<(PathBuf, Vec<String>)>,
+    shared_supervisor_socket_path: Option<PathBuf>,
     registry: Arc<Mutex<HashMap<String, SandboxRecord>>>,
     image_cache_lock: Arc<Mutex<()>>,
     preparation_root: Option<PathBuf>,
@@ -1182,6 +1183,12 @@ impl VmDriver {
         prefix_args: Vec<String>,
     ) -> Self {
         self.host_supervisor_command = Some((program, prefix_args));
+        self
+    }
+
+    #[must_use]
+    pub fn with_shared_supervisor_socket_path(mut self, socket_path: PathBuf) -> Self {
+        self.shared_supervisor_socket_path = Some(socket_path);
         self
     }
 
@@ -1263,6 +1270,7 @@ impl VmDriver {
             socket_root_fd: Arc::new(socket_root_fd),
             launcher_bin,
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
             registry: Arc::new(Mutex::new(HashMap::new())),
             image_cache_lock: Arc::new(Mutex::new(())),
             preparation_root: None,
@@ -1764,6 +1772,30 @@ impl VmDriver {
         );
         self.publish_snapshot(snapshot);
 
+        let use_shared_supervision = self.shared_supervisor_socket_path.is_some()
+            && sandbox
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.shared_supervision.as_ref())
+                .is_some();
+        if use_shared_supervision {
+            let parent = tracing::Span::current().context();
+            let provisioning_span = provisioning_span(&parent, &sandbox.id, &image_ref);
+            let shared_supervision = Box::pin(self.provision_sandbox_inner(
+                sandbox.clone(),
+                image_ref,
+                state_dir.clone(),
+                tls_paths,
+                OverlayPreparation::Fresh,
+            ))
+            .instrument(provisioning_span)
+            .await?;
+            return Ok(CreateSandboxResponse {
+                shared_supervision,
+                ..CreateSandboxResponse::default()
+            });
+        }
+
         let driver = self.clone();
         let sandbox_for_task = sandbox.clone();
         let sandbox_id = sandbox.id.clone();
@@ -1851,7 +1883,7 @@ impl VmDriver {
         state_dir: PathBuf,
         tls_paths: Option<VmDriverTlsPaths>,
         overlay_preparation: OverlayPreparation,
-    ) -> Result<(), Status> {
+    ) -> Result<Option<openshell_core::proto::compute::v1::SharedSupervisionRuntime>, Status> {
         self.ensure_provisioning_active(&sandbox.id).await?;
         // Launch credentials are independent of the image. Validate them before
         // resolving registry references, preparing disks, or publishing progress.
@@ -2172,13 +2204,45 @@ impl VmDriver {
         .map_err(|error| Status::failed_precondition(error.to_string()))?;
         let guest_boundary_config_path =
             guest_boundary_config_path(&provisioning.boundary_config.generation);
-        inject_guest_boundary_bundle(
-            &overlay_disk,
-            &guest_boundary_config_path,
-            &provisioning.boundary_config,
-            &channel_tls,
-        )
-        .map_err(|error| Status::internal(format!("inject VM boundary configuration: {error}")))?;
+        let shared_launch = if plan.backend == VmBackend::Qemu {
+            None
+        } else {
+            self.shared_supervisor_socket_path
+                .as_ref()
+                .and_then(|socket_path| {
+                    sandbox
+                        .spec
+                        .as_ref()?
+                        .shared_supervision
+                        .as_ref()
+                        .map(|launch| (socket_path.clone(), launch.clone()))
+                })
+        };
+        if let Some((_, ref shared_launch)) = shared_launch {
+            let credentials = openshell_sandbox_backend::bootstrap::Credentials {
+                address: format!("vsock:{VM_CONTROL_PORT}"),
+                join_token: shared_launch.join_token.clone(),
+            };
+            let encoded = serde_json::to_vec(&credentials).map_err(|error| {
+                Status::internal(format!("encode VM join credentials: {error}"))
+            })?;
+            let config_path = overlay_upper_path(&guest_boundary_config_path);
+            write_rootfs_image_file(&overlay_disk, &config_path, &encoded)
+                .and_then(|()| set_rootfs_image_file_mode(&overlay_disk, &config_path, 0o600))
+                .map_err(|error| {
+                    Status::internal(format!("inject VM shared join credentials: {error}"))
+                })?;
+        } else {
+            inject_guest_boundary_bundle(
+                &overlay_disk,
+                &guest_boundary_config_path,
+                &provisioning.boundary_config,
+                &channel_tls,
+            )
+            .map_err(|error| {
+                Status::internal(format!("inject VM boundary configuration: {error}"))
+            })?;
+        }
         write_private_file(
             &state_dir.join(HOST_BOUNDARY_GENERATION_FILE),
             boundary_generation.as_bytes().to_vec(),
@@ -2214,6 +2278,13 @@ impl VmDriver {
             if let Some(vsock_cid) = plan.vsock_cid {
                 command.arg("--vm-vsock-cid").arg(vsock_cid.to_string());
             }
+        } else if let Some((ref shared_socket_path, _)) = shared_launch {
+            command
+                .arg("--vm-vsock-runtime-initiated")
+                .arg("--vm-vsock-control-port")
+                .arg(VM_CONTROL_PORT.to_string())
+                .arg("--vm-vsock-control-socket")
+                .arg(shared_socket_path);
         } else {
             let _ = tokio::fs::remove_file(&control_socket).await;
             command
@@ -2291,30 +2362,58 @@ impl VmDriver {
             launcher_pid = child.id().unwrap_or(0),
                 "vm driver: launcher spawned"
         );
-        let (supervisor, supervisor_liveness) = match self
-            .spawn_host_supervisor(
-                &sandbox,
-                &state_dir,
-                tls_paths.as_ref(),
-                &runtime_descriptor,
-                &launch_authentication.supervisor,
-                sandbox_owner_state,
-            )
-            .await
-        {
-            Ok(supervisor) => supervisor,
-            Err(error) => {
-                let _ = terminate_vm_process(&mut child).await;
-                self.lifecycle_extensions
-                    .after_launch_failed(
-                        &sandbox,
-                        &state_dir,
-                        LaunchAbortReason::LauncherSpawnFailed,
-                    )
-                    .await;
-                self.release_gpu(&sandbox.id);
-                return Err(error);
-            }
+        let (supervisor, supervisor_liveness, shared_runtime) = if shared_launch.is_some() {
+            let identity = &runtime_descriptor.workload_identity;
+            let provisioning_evidence =
+                serde_json::to_vec(&runtime_descriptor.provisioning_evidence).map_err(|error| {
+                    Status::internal(format!("encode VM provisioning evidence: {error}"))
+                })?;
+            let runtime = openshell_core::proto::compute::v1::SharedSupervisionRuntime {
+                resolved_identity: Some(ResolvedWorkloadIdentity {
+                    uid: identity.uid,
+                    gid: identity.gid,
+                    supplementary_gids: identity.supplementary_gids.clone(),
+                    source: identity.source.clone(),
+                    resource_digest: identity.resource_digest.clone(),
+                }),
+                provisioning_evidence,
+                resource_claims: runtime_descriptor
+                    .resource_claims
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                preferred_member: String::new(),
+                runtime_unix_socket: String::new(),
+                runtime_vsock_port: VM_CONTROL_PORT,
+            };
+            (None, None, Some(runtime))
+        } else {
+            let (supervisor, supervisor_liveness) = match self
+                .spawn_host_supervisor(
+                    &sandbox,
+                    &state_dir,
+                    tls_paths.as_ref(),
+                    &runtime_descriptor,
+                    &launch_authentication.supervisor,
+                    sandbox_owner_state,
+                )
+                .await
+            {
+                Ok(supervisor) => supervisor,
+                Err(error) => {
+                    let _ = terminate_vm_process(&mut child).await;
+                    self.lifecycle_extensions
+                        .after_launch_failed(
+                            &sandbox,
+                            &state_dir,
+                            LaunchAbortReason::LauncherSpawnFailed,
+                        )
+                        .await;
+                    self.release_gpu(&sandbox.id);
+                    return Err(error);
+                }
+            };
+            (Some(supervisor), supervisor_liveness, None)
         };
         let process = Arc::new(Mutex::new(VmProcess {
             child,
@@ -2385,7 +2484,7 @@ impl VmDriver {
             }
         });
 
-        Ok(())
+        Ok(shared_runtime)
     }
 
     pub async fn stop_sandbox(&self, sandbox_id: &str, sandbox_name: &str) -> Result<(), Status> {
@@ -5066,10 +5165,12 @@ impl VmDriver {
                 }
                 match process.child.try_wait() {
                     Ok(Some(status)) => Ok(Some(("VM", status))),
-                    Ok(None) => process
-                        .supervisor
-                        .try_wait()
-                        .map(|status| status.map(|status| ("host supervisor", status))),
+                    Ok(None) => match process.supervisor.as_mut() {
+                        Some(supervisor) => supervisor
+                            .try_wait()
+                            .map(|status| status.map(|status| ("host supervisor", status))),
+                        None => Ok(None),
+                    },
                     Err(error) => Err(error),
                 }
             };
@@ -5123,7 +5224,9 @@ impl VmDriver {
                 {
                     let mut process = process.lock().await;
                     if component == "VM" {
-                        let _ = terminate_vm_process(&mut process.supervisor).await;
+                        if let Some(supervisor) = process.supervisor.as_mut() {
+                            let _ = terminate_vm_process(supervisor).await;
+                        }
                     } else {
                         let _ = terminate_vm_process(&mut process.child).await;
                     }
@@ -5272,6 +5375,7 @@ pub async fn run_image_preparation_worker(request_path: &Path) -> Result<(), Str
         socket_root_fd: Arc::new(socket_root_fd),
         launcher_bin,
         host_supervisor_command: None,
+        shared_supervisor_socket_path: None,
         registry: Arc::new(Mutex::new(HashMap::new())),
         image_cache_lock: Arc::new(Mutex::new(())),
         preparation_root: Some(directory),
@@ -7659,7 +7763,8 @@ fn inject_guest_boundary_bundle(
         | BoundaryListener::RuntimeInitiatedTlsTcp { tls, .. }
         | BoundaryListener::RuntimeInitiatedUnix { tls, .. }
         | BoundaryListener::RuntimeInitiatedRoutedUnix { tls, .. }
-        | BoundaryListener::RuntimeInitiatedVsock { tls, .. } => tls.clone(),
+        | BoundaryListener::RuntimeInitiatedVsock { tls, .. }
+        | BoundaryListener::RuntimeInitiatedRoutedVsock { tls, .. } => tls.clone(),
     };
     let encoded_config = config
         .encode()
@@ -8080,21 +8185,25 @@ async fn terminate_sandbox_processes_within(
     process: &mut VmProcess,
     supervisor_grace: Duration,
 ) -> Result<(), std::io::Error> {
-    let supervisor_pid = process.supervisor.id();
-    let supervisor_error = terminate_vm_process_within(&mut process.supervisor, supervisor_grace)
-        .await
-        .inspect(|status| {
-            // An orderly shutdown returns the workload's exit code, which can
-            // be nonzero even after the guest acknowledges termination.
-            if status.signal().is_some() {
-                warn!(
-                    ?supervisor_pid,
-                    %status,
-                    "VM host supervisor was terminated by a signal; guest filesystem flush was not confirmed and recent writes may be lost"
-                );
-            }
-        })
-        .err();
+    let supervisor_error = if let Some(supervisor) = process.supervisor.as_mut() {
+        let supervisor_pid = supervisor.id();
+        terminate_vm_process_within(supervisor, supervisor_grace)
+            .await
+            .inspect(|status| {
+                // An orderly shutdown returns the workload's exit code, which can
+                // be nonzero even after the guest acknowledges termination.
+                if status.signal().is_some() {
+                    warn!(
+                        ?supervisor_pid,
+                        %status,
+                        "VM host supervisor was terminated by a signal; guest filesystem flush was not confirmed and recent writes may be lost"
+                    );
+                }
+            })
+            .err()
+    } else {
+        None
+    };
     process.supervisor_liveness.take();
     let vm_error = terminate_vm_process(&mut process.child).await.err();
 
@@ -11418,6 +11527,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
 
         assert_eq!(driver.capabilities().default_image, "openshell/sandbox:dev");
@@ -11681,6 +11791,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
         let sandbox = Sandbox {
             spec: Some(SandboxSpec {
@@ -11717,6 +11828,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
         let sandbox = Sandbox {
             spec: Some(SandboxSpec {
@@ -11747,6 +11859,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
         let sandbox = Sandbox {
             spec: Some(SandboxSpec {
@@ -11778,6 +11891,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
 
         assert_eq!(
@@ -11804,6 +11918,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
 
         assert_eq!(
@@ -11827,6 +11942,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
 
         let error = driver
@@ -12688,6 +12804,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
 
         let state_file = sandbox_state_dir(&driver_state, "sandbox-123").unwrap();
@@ -12718,7 +12835,7 @@ mod tests {
             record.state_dir = retry_state_dir;
             record.process = Some(Arc::new(Mutex::new(VmProcess {
                 child: spawn_exited_child(),
-                supervisor: spawn_exited_child(),
+                supervisor: Some(spawn_exited_child()),
                 supervisor_liveness: None,
                 deleting: false,
             })));
@@ -12755,6 +12872,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
 
         let state_dir = sandbox_state_dir(&driver_state, "sandbox-123").unwrap();
@@ -12812,6 +12930,7 @@ mod tests {
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         };
 
         let state_dir = sandbox_state_dir(&driver_state, "sandbox-123").unwrap();
@@ -13293,7 +13412,7 @@ while :; do sleep 0.05; done"#,
 
         let mut process = VmProcess {
             child: spawn_exited_child(),
-            supervisor,
+            supervisor: Some(supervisor),
             supervisor_liveness: Some(fs::File::from(write_end)),
             deleting: false,
         };
@@ -13374,7 +13493,7 @@ while :; do sleep 0.05; done"#,
 
         let mut process = VmProcess {
             child: spawn_exited_child(),
-            supervisor,
+            supervisor: Some(supervisor),
             supervisor_liveness: Some(fs::File::from(write_end)),
             deleting: false,
         };
@@ -13390,7 +13509,13 @@ while :; do sleep 0.05; done"#,
             "the supervisor must get its full grace before the kill: {elapsed:?}"
         );
         assert!(
-            process.supervisor.try_wait().unwrap().is_some(),
+            process
+                .supervisor
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .unwrap()
+                .is_some(),
             "the supervisor is gone once the grace has expired"
         );
         assert!(process.supervisor_liveness.is_none());
@@ -13425,7 +13550,7 @@ while :; do sleep 0.05; done"#,
         };
         let process = Arc::new(Mutex::new(VmProcess {
             child,
-            supervisor: spawn_exited_child(),
+            supervisor: Some(spawn_exited_child()),
             supervisor_liveness: None,
             deleting: false,
         }));
@@ -13471,6 +13596,7 @@ while :; do sleep 0.05; done"#,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         }
     }
 
@@ -13820,6 +13946,7 @@ while :; do sleep 0.05; done"#,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(extensions),
             host_supervisor_command: None,
+            shared_supervisor_socket_path: None,
         }
     }
 

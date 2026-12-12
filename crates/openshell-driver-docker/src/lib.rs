@@ -5163,6 +5163,7 @@ fn build_docker_shared_runtime_response(
             resource_claims,
             preferred_member: String::new(),
             runtime_unix_socket: BOUNDARY_SHARED_SOCKET_MOUNT_PATH.to_string(),
+            runtime_vsock_port: 0,
         },
     )
 }
@@ -6902,7 +6903,12 @@ fn build_container_create_body_for_image(
         entrypoint: Some(vec![SANDBOX_BINARY_PATH.to_string()]),
         // The image cannot append inherited arguments or select either role.
         cmd: Some(vec![
-            "--bootstrap".to_string(),
+            if config.shared_supervisor_socket_dir.is_some() {
+                "--join-file"
+            } else {
+                "--bootstrap"
+            }
+            .to_string(),
             BOUNDARY_CONFIG_MOUNT_PATH.to_string(),
         ]),
         labels: Some(labels),

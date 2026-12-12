@@ -1003,6 +1003,11 @@ impl PodmanComputeDriver {
                             .filter(|path| !path.is_empty())
                             .map(String::as_str)
                             == mount["Source"].as_str() => {}
+                Some("bind")
+                    if mount["Destination"].as_str()
+                        == Some(crate::isolation::SHARED_SOCKET_DIR_MOUNT_PATH)
+                        && self.config.shared_supervisor_socket_dir.as_deref()
+                            == mount["Source"].as_str().map(Path::new) => {}
                 _ => self
                     .config
                     .resource_admission
@@ -1076,6 +1081,18 @@ impl PodmanComputeDriver {
     pub async fn create_sandbox(&self, sandbox: &DriverSandbox) -> Result<(), ComputeDriverError> {
         self.create_sandbox_with_existing_token(sandbox, None, None, None)
             .await
+            .map(|_| ())
+    }
+
+    pub async fn create_sandbox_with_shared(
+        &self,
+        sandbox: &DriverSandbox,
+    ) -> Result<
+        Option<openshell_core::proto::compute::v1::SharedSupervisionRuntime>,
+        ComputeDriverError,
+    > {
+        self.create_sandbox_with_existing_token(sandbox, None, None, None)
+            .await
     }
 
     /// Provision a replacement while retaining the existing token secret.
@@ -1087,7 +1104,10 @@ impl PodmanComputeDriver {
         existing_token_secret: Option<&str>,
         restart_generation: Option<&str>,
         existing_workload_container_id: Option<&str>,
-    ) -> Result<(), ComputeDriverError> {
+    ) -> Result<
+        Option<openshell_core::proto::compute::v1::SharedSupervisionRuntime>,
+        ComputeDriverError,
+    > {
         let span_status = openshell_otel::ErrorStatusGuard::current();
         let reuse_existing_resources = restart_generation.is_some();
         let restart_generation =
@@ -1122,6 +1142,12 @@ impl PodmanComputeDriver {
             "Creating sandbox container"
         );
 
+        let shared_launch = self
+            .config
+            .shared_supervisor_socket_dir
+            .as_ref()
+            .and_then(|_| sandbox.spec.as_ref()?.shared_supervision.as_ref());
+
         let resolved_image = async {
             let phase_status = openshell_otel::ErrorStatusGuard::current();
             let result = async {
@@ -1143,17 +1169,19 @@ impl PodmanComputeDriver {
                     .await
                     .map_err(ComputeDriverError::from)?;
 
-                let supervisor_pull_policy =
-                    runtime_image_pull_policy(&self.config.supervisor_image);
-                info!(
-                    image = %self.config.supervisor_image,
-                    policy = supervisor_pull_policy,
-                    "Ensuring supervisor image"
-                );
-                self.client
-                    .pull_image(&self.config.supervisor_image, supervisor_pull_policy)
-                    .await
-                    .map_err(ComputeDriverError::from)?;
+                if shared_launch.is_none() {
+                    let supervisor_pull_policy =
+                        runtime_image_pull_policy(&self.config.supervisor_image);
+                    info!(
+                        image = %self.config.supervisor_image,
+                        policy = supervisor_pull_policy,
+                        "Ensuring supervisor image"
+                    );
+                    self.client
+                        .pull_image(&self.config.supervisor_image, supervisor_pull_policy)
+                        .await
+                        .map_err(ComputeDriverError::from)?;
+                }
 
                 // Podman does not pull the sandbox image on container creation.
                 let image = container::resolve_image(sandbox, &self.config);
@@ -1239,15 +1267,17 @@ impl PodmanComputeDriver {
                 "sandbox runtime image inspection returned no immutable image ID".into(),
             ));
         }
-        runtime_config.supervisor_image = self
-            .client
-            .inspect_image(&self.config.supervisor_image)
-            .await?
-            .id;
-        if runtime_config.supervisor_image.is_empty() {
-            return Err(ComputeDriverError::Precondition(
-                "supervisor image inspection returned no immutable image ID".into(),
-            ));
+        if shared_launch.is_none() {
+            runtime_config.supervisor_image = self
+                .client
+                .inspect_image(&self.config.supervisor_image)
+                .await?
+                .id;
+            if runtime_config.supervisor_image.is_empty() {
+                return Err(ComputeDriverError::Precondition(
+                    "supervisor image inspection returned no immutable image ID".into(),
+                ));
+            }
         }
 
         // Create the workspace volume and per-sandbox runtime files. During a
@@ -1402,7 +1432,7 @@ impl PodmanComputeDriver {
         };
 
         // Prepare and create the container.
-        async {
+        let shared_runtime = async {
             let phase_status = openshell_otel::ErrorStatusGuard::current();
             let result = async {
                 let gpu_devices = match self.resolve_gpu_cdi_devices(
@@ -1428,9 +1458,7 @@ impl PodmanComputeDriver {
                         }
                     };
 
-                let tls_secret_names = self
-                    .config
-                    .tls_enabled()
+                let tls_secret_names = (shared_launch.is_none() && self.config.tls_enabled())
                     .then(|| container::tls_secret_names(&sandbox.id));
                 let tls_secrets_owned = if let Some(names) = &tls_secret_names {
                     if reuse_existing_resources {
@@ -1503,15 +1531,17 @@ impl PodmanComputeDriver {
                             )
                             .await?;
                         channel_owned.store(true, std::sync::atomic::Ordering::Relaxed);
-                        self.client
-                            .create_owned_volume(
-                                &control_volume,
-                                &sandbox.id,
-                                &sandbox.workspace,
-                                None,
-                            )
-                            .await?;
-                        control_owned.store(true, std::sync::atomic::Ordering::Relaxed);
+                        if shared_launch.is_none() {
+                            self.client
+                                .create_owned_volume(
+                                    &control_volume,
+                                    &sandbox.id,
+                                    &sandbox.workspace,
+                                    None,
+                                )
+                                .await?;
+                            control_owned.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     // Supervisor-only trust reconciliation reuses the stopped
                     // workload container together with its volumes, secrets,
@@ -1525,7 +1555,6 @@ impl PodmanComputeDriver {
                     };
                     self.client.verify_isolation_fence(&workload_id).await?;
                     self.admit_container_resources(&workload_id).await?;
-                    let child_env = podman_child_environment(sandbox, &resolved_image.environment);
                     let launch_authentication = sandbox
                         .spec
                         .as_ref()
@@ -1538,57 +1567,91 @@ impl PodmanComputeDriver {
                         .and_then(|spec| {
                             decode_launch_authentication(&spec.launch_authentication)
                         })?;
-                    let archives = crate::isolation::bootstrap_archives(
-                        crate::isolation::BootstrapArchivesInput {
-                            runtime_initiated: true,
-                            sandbox_id: &sandbox.id,
-                            container_id: &workload_id,
-                            generation: &restart_generation,
-                            host_gateway_ip,
-                            identity: &identity,
-                            allow_extra_supplementary_groups:
-                                crate::isolation::userns_preserves_host_groups(
-                                    self.config.userns.as_deref(),
-                                ),
-                            child_env,
-                            launch_authentication: &launch_authentication,
-                        },
-                    )?;
-                    self.client
-                        .copy_to_container(
+                    if let Some(shared_launch) = shared_launch {
+                        let shared = crate::isolation::shared_bootstrap_archives(
                             &workload_id,
-                            crate::isolation::CHANNEL_ROOT,
-                            archives.channel,
-                        )
-                        .await?;
-                    if let Some(control) = archives.control {
+                            &identity,
+                            crate::isolation::userns_preserves_host_groups(
+                                self.config.userns.as_deref(),
+                            ),
+                            &launch_authentication,
+                            shared_launch,
+                        )?;
                         self.client
                             .copy_to_container(
                                 &workload_id,
-                                crate::isolation::CONTROL_ROOT,
-                                control,
+                                crate::isolation::CHANNEL_ROOT,
+                                shared.channel,
                             )
                             .await?;
-                    }
-                    if managed_workspace && existing_workload_container_id.is_none() {
+                        if managed_workspace && existing_workload_container_id.is_none() {
+                            self.client
+                                .copy_to_container(&workload_id, "/sandbox", shared.workspace)
+                                .await?;
+                        }
+                        self.client.start_container(&workload_id).await?;
+                        Ok::<
+                            Option<openshell_core::proto::compute::v1::SharedSupervisionRuntime>,
+                            ComputeDriverError,
+                        >(Some(shared.runtime))
+                    } else {
+                        let child_env =
+                            podman_child_environment(sandbox, &resolved_image.environment);
+                        let archives = crate::isolation::bootstrap_archives(
+                            crate::isolation::BootstrapArchivesInput {
+                                runtime_initiated: true,
+                                sandbox_id: &sandbox.id,
+                                container_id: &workload_id,
+                                generation: &restart_generation,
+                                host_gateway_ip,
+                                identity: &identity,
+                                allow_extra_supplementary_groups:
+                                    crate::isolation::userns_preserves_host_groups(
+                                        self.config.userns.as_deref(),
+                                    ),
+                                child_env,
+                                launch_authentication: &launch_authentication,
+                            },
+                        )?;
                         self.client
-                            .copy_to_container(&workload_id, "/sandbox", archives.workspace)
+                            .copy_to_container(
+                                &workload_id,
+                                crate::isolation::CHANNEL_ROOT,
+                                archives.channel,
+                            )
                             .await?;
+                        if let Some(control) = archives.control {
+                            self.client
+                                .copy_to_container(
+                                    &workload_id,
+                                    crate::isolation::CONTROL_ROOT,
+                                    control,
+                                )
+                                .await?;
+                        }
+                        if managed_workspace && existing_workload_container_id.is_none() {
+                            self.client
+                                .copy_to_container(&workload_id, "/sandbox", archives.workspace)
+                                .await?;
+                        }
+                        let supervisor_id = self
+                            .client
+                            .create_typed_container(&specs.supervisor)
+                            .await?;
+                        created_supervisor = Some(supervisor_id.clone());
+                        self.client
+                            .copy_to_container(&supervisor_id, "/", archives.supervisor)
+                            .await?;
+                        // Start the sandbox only after both containers and their
+                        // bootstrap material exist. It keeps the agent stopped
+                        // until the authenticated supervisor confirms the boundary.
+                        self.client.start_container(&workload_id).await?;
+                        self.client.start_container(&supervisor_id).await?;
+                        Ok::<
+                            Option<openshell_core::proto::compute::v1::SharedSupervisionRuntime>,
+                            ComputeDriverError,
+                        >(None)
                     }
-                    let supervisor_id = self
-                        .client
-                        .create_typed_container(&specs.supervisor)
-                        .await?;
-                    created_supervisor = Some(supervisor_id.clone());
-                    self.client
-                        .copy_to_container(&supervisor_id, "/", archives.supervisor)
-                        .await?;
-                    // Start the sandbox only after both containers and their
-                    // bootstrap material exist. It keeps the agent stopped
-                    // until the authenticated supervisor confirms the boundary.
-                    self.client.start_container(&workload_id).await?;
-                    self.client.start_container(&supervisor_id).await?;
-                    Ok::<(), ComputeDriverError>(())
                 }
                 .await;
                 if create_result.is_err() {
@@ -1597,7 +1660,7 @@ impl PodmanComputeDriver {
                     }
                 }
                 match create_result {
-                    Ok(()) => Ok(()),
+                    Ok(shared_runtime) => Ok(shared_runtime),
                     Err(e) => {
                         cleanup_all().await;
                         Err(e)
@@ -1621,7 +1684,7 @@ impl PodmanComputeDriver {
             "Sandbox container started"
         );
 
-        span_status.finish(Ok(()))
+        span_status.finish(Ok(shared_runtime))
     }
 
     /// Resolve the image identity for a supervisor-only refresh of a retained

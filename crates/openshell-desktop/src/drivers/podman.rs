@@ -122,12 +122,29 @@ impl ComputeDriverFactory for PodmanFactory {
             .unwrap_or_default();
         config.supervisor_gateway_name = Some(context.gateway_name().to_string());
 
+        #[cfg(all(target_os = "linux", feature = "supervisor"))]
+        let shared_guard: Option<Box<dyn std::any::Any + Send + Sync>> = if context
+            .gateway_tls_enabled()
+            && context.gateway_launch_signing_enabled()
+        {
+            let shared_host =
+                crate::drivers::start_shared_supervisor(&context, config.guest_tls_ca.as_deref())
+                    .await?;
+            config.shared_supervisor_socket_dir = Some(shared_host.socket_dir().to_path_buf());
+            Some(Box::new(shared_host))
+        } else {
+            None
+        };
+        #[cfg(not(all(target_os = "linux", feature = "supervisor")))]
+        let shared_guard: Option<Box<dyn std::any::Any + Send + Sync>> = None;
+
         let driver = PodmanComputeDriver::new(config, context.network_trust_bundle().cloned())
             .await
             .map_err(|error| Error::execution(error.to_string()))?;
         let service = ComputeDriverService::new(driver);
         let mut routes = RoutesBuilder::default();
         routes.add_service(ComputeDriverServer::new(service));
-        crate::drivers::serve_in_process_grpc("podman", routes.routes()).await
+        crate::drivers::serve_in_process_grpc_with_guard("podman", routes.routes(), shared_guard)
+            .await
     }
 }

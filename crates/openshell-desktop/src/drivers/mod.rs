@@ -59,17 +59,8 @@ pub fn require_guest_tls_for_local_driver(
     Ok(())
 }
 
-/// Serve `routes` on an in-memory `tokio::io::duplex` transport and return a
-/// `ComputeDriverInstance` wired to it over the public protobuf gRPC contract.
-pub async fn serve_in_process_grpc(
-    driver_name: &'static str,
-    routes: Routes,
-) -> Result<ComputeDriverInstance> {
-    serve_in_process_grpc_with_guard(driver_name, routes, None).await
-}
-
-/// Like [`serve_in_process_grpc`], holding `guard` alive for the lifetime of
-/// the in-process gRPC server task.
+/// Serve `routes` on an in-memory `tokio::io::duplex` transport, holding
+/// `guard` alive for the lifetime of the in-process gRPC server task.
 pub async fn serve_in_process_grpc_with_guard(
     driver_name: &'static str,
     routes: Routes,

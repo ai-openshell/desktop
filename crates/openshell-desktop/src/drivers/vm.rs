@@ -168,14 +168,38 @@ impl ComputeDriverFactory for VmFactory {
             enable_bind_mounts: settings.enable_bind_mounts,
         };
 
+        #[cfg(all(target_os = "linux", feature = "supervisor"))]
+        let (shared_socket_path, shared_guard): (
+            Option<std::path::PathBuf>,
+            Option<Box<dyn std::any::Any + Send + Sync>>,
+        ) = if context.gateway_tls_enabled() && context.gateway_launch_signing_enabled() {
+            let shared_host =
+                crate::drivers::start_shared_supervisor(&context, config.guest_tls_ca.as_deref())
+                    .await?;
+            let socket_path = shared_host.socket_path().to_path_buf();
+            (Some(socket_path), Some(Box::new(shared_host)))
+        } else {
+            (None, None)
+        };
+        #[cfg(not(all(target_os = "linux", feature = "supervisor")))]
+        let (shared_socket_path, shared_guard): (
+            Option<std::path::PathBuf>,
+            Option<Box<dyn std::any::Any + Send + Sync>>,
+        ) = (None, None);
+
         let driver = VmDriver::new(config).await.map_err(Error::execution)?;
         #[cfg(feature = "supervisor")]
         let driver = driver.with_host_supervisor_command(
             current_exe,
             vec![crate::INTERNAL_SUPERVISOR_FLAG.to_string()],
         );
+        let driver = if let Some(socket_path) = shared_socket_path {
+            driver.with_shared_supervisor_socket_path(socket_path)
+        } else {
+            driver
+        };
         let mut routes = RoutesBuilder::default();
         routes.add_service(ComputeDriverServer::new(driver));
-        crate::drivers::serve_in_process_grpc("vm", routes.routes()).await
+        crate::drivers::serve_in_process_grpc_with_guard("vm", routes.routes(), shared_guard).await
     }
 }

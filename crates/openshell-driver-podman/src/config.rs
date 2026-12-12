@@ -76,6 +76,12 @@ pub struct PodmanComputeConfig {
     /// The driver extracts the binary from this image into a verified host
     /// cache and mounts it read-only into each sandbox container.
     pub sandbox_runtime_image: String,
+    /// Host directory containing the managed shared supervisor's Unix domain
+    /// socket (`runtime.sock`). When set and the gateway supplies
+    /// `SharedSupervisionLaunch`, the driver bind-mounts this directory into
+    /// workload containers and skips per-sandbox supervisor containers.
+    #[serde(skip)]
+    pub shared_supervisor_socket_dir: Option<PathBuf>,
     /// OCI image containing the dynamically linked `openshell-supervisor` binary.
     pub supervisor_image: String,
     /// Host path to the CA certificate for sandbox-to-gateway TLS.
@@ -607,6 +613,7 @@ impl Default for PodmanComputeConfig {
             host_gateway_ip: Self::default_host_gateway_ip(),
             stop_timeout_secs: DEFAULT_PODMAN_STOP_TIMEOUT_SECS,
             sandbox_runtime_image: openshell_core::config::default_sandbox_runtime_image(),
+            shared_supervisor_socket_dir: None,
             supervisor_image: openshell_core::config::default_supervisor_image(),
             guest_tls_ca: None,
             guest_tls_cert: None,
