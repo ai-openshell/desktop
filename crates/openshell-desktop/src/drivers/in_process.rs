@@ -47,28 +47,32 @@ pub async fn serve_in_process_grpc(
 }
 
 /// Like [`serve_in_process_grpc`], running `on_shutdown` when the in-process
-/// tonic server task exits or is dropped during runtime teardown.
-pub async fn serve_in_process_grpc_with_cleanup(
+/// tonic server task exits or is dropped during canceled startup or runtime
+/// teardown.
+pub fn serve_in_process_grpc_with_cleanup(
     driver_name: &'static str,
     routes: Routes,
     on_shutdown: impl FnOnce() + Send + 'static,
-) -> Result<ComputeDriverInstance> {
-    let (channel, _server) = connect_in_process_grpc(driver_name, routes, on_shutdown).await?;
-    Ok(ComputeDriverInstance::ManagedRemote(
-        AcquiredRemoteDriverEndpoint::unmanaged(driver_name, channel),
-    ))
+) -> impl Future<Output = Result<ComputeDriverInstance>> + Send {
+    let cleanup = DropGuard(Some(on_shutdown));
+    async move {
+        let (channel, _server) = connect_in_process_grpc(driver_name, routes, cleanup).await?;
+        Ok(ComputeDriverInstance::ManagedRemote(
+            AcquiredRemoteDriverEndpoint::unmanaged(driver_name, channel),
+        ))
+    }
 }
 
-async fn connect_in_process_grpc(
+async fn connect_in_process_grpc<F: FnOnce() + Send + 'static>(
     driver_name: &'static str,
     routes: Routes,
-    on_shutdown: impl FnOnce() + Send + 'static,
+    cleanup: DropGuard<F>,
 ) -> Result<(Channel, tokio::task::JoinHandle<()>)> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<std::io::Result<DuplexStream>>();
     let incoming = UnboundedReceiverStream::new(rx);
 
     let server = tokio::spawn(async move {
-        let _cleanup = DropGuard(Some(on_shutdown));
+        let _cleanup = cleanup;
         if let Err(error) = Server::builder()
             .layer(
                 openshell_otel::compute_driver_rpc_layer()
@@ -309,9 +313,13 @@ mod tests {
         let routes = Routes::new(ComputeDriverServer::new(stub.clone()))
             .add_service(ComputeDriverConfigurationUpdatesServer::new(stub));
 
-        let (channel, server) = connect_in_process_grpc("stub", routes, move || {
-            cleaned_up_flag.store(true, Ordering::SeqCst);
-        })
+        let (channel, server) = connect_in_process_grpc(
+            "stub",
+            routes,
+            DropGuard(Some(move || {
+                cleaned_up_flag.store(true, Ordering::SeqCst);
+            })),
+        )
         .await
         .expect("in-process gRPC channel connects");
 
@@ -360,9 +368,13 @@ mod tests {
         let cleaned_up_flag = Arc::clone(&cleaned_up);
         let routes = Routes::new(ComputeDriverServer::new(StubComputeDriver::default()));
 
-        let (channel, server) = connect_in_process_grpc("stub", routes, move || {
-            cleaned_up_flag.store(true, Ordering::SeqCst);
-        })
+        let (channel, server) = connect_in_process_grpc(
+            "stub",
+            routes,
+            DropGuard(Some(move || {
+                cleaned_up_flag.store(true, Ordering::SeqCst);
+            })),
+        )
         .await
         .expect("in-process gRPC channel connects");
 
@@ -381,6 +393,22 @@ mod tests {
             "drop guard should run cleanup when the server task is dropped"
         );
         drop(compute);
+    }
+
+    #[tokio::test]
+    async fn in_process_grpc_runs_cleanup_if_startup_is_canceled_before_first_poll() {
+        let cleaned_up = Arc::new(AtomicBool::new(false));
+        let cleaned_up_flag = Arc::clone(&cleaned_up);
+        let routes = Routes::new(ComputeDriverServer::new(StubComputeDriver::default()));
+
+        let startup = serve_in_process_grpc_with_cleanup("stub", routes, move || {
+            cleaned_up_flag.store(true, Ordering::SeqCst);
+        });
+        drop(startup);
+        assert!(
+            cleaned_up.load(Ordering::SeqCst),
+            "drop guard should run cleanup even if startup future is canceled before first poll"
+        );
     }
 
     #[tokio::test]
@@ -412,7 +440,7 @@ mod tests {
         let _dispatch = tracing::dispatcher::set_default(&dispatch);
 
         let routes = Routes::new(ComputeDriverServer::new(StubComputeDriver::default()));
-        let (channel, server) = connect_in_process_grpc("test", routes, || {})
+        let (channel, server) = connect_in_process_grpc("test", routes, DropGuard(Some(|| {})))
             .await
             .expect("in-process gRPC channel connects");
 
