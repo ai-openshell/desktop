@@ -902,14 +902,23 @@ pub fn detect_socket() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME") {
         candidates.push(PathBuf::from(home).join(".docker/run/docker.sock"));
     }
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        candidates.push(PathBuf::from(runtime_dir).join("docker.sock"));
+    if let Some(candidate) = runtime_dir_socket(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
+        candidates.push(candidate);
     }
     openshell_core::local_api_socket::first_responsive_socket(&candidates, |response| {
         openshell_core::local_api_socket::http_response_is_success(response)
             && openshell_core::local_api_socket::contains_ascii(response, b"Api-Version:")
             && !openshell_core::local_api_socket::contains_ascii(response, b"Libpod-Api-Version:")
     })
+}
+
+/// Return the `$XDG_RUNTIME_DIR`-based socket candidate, treating an empty
+/// value as unset. The XDG Base Directory Specification defines no default for
+/// `XDG_RUNTIME_DIR`, and joining an empty value would produce a relative path
+/// under the current working directory.
+fn runtime_dir_socket(runtime_dir: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let runtime_dir = runtime_dir.filter(|dir| !dir.is_empty())?;
+    Some(PathBuf::from(runtime_dir).join("docker.sock"))
 }
 
 #[must_use]
