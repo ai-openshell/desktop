@@ -16,6 +16,41 @@ The driver embeds libkrun, libkrunfw, the guest OCI unpacker, the portable guest
 
 Guest init sets up missing `/dev/fd` and standard-stream links after attempting to mount procfs and devtmpfs. It preserves links to the matching `/proc/self/fd` paths and standard-stream links through absolute or relative `dev/fd` references such as `/dev/fd/0` and `fd/0`. These links refer to the process that opens them. Conflicting entries stop boot. If a missing link cannot be created, such as when `/dev` is read-only, guest init logs a warning and continues. Bash process substitution still needs a working `/dev/fd` when it reads the init manifest.
 
+## Lifecycle extension requirements
+
+Lifecycle extensions declare requirements through `LaunchPlan::require_backend`
+and `require_backend_feature`. An explicit backend stays selected; incompatible
+requirements fail before the workload launcher starts. Without an explicit
+requirement, the driver chooses a backend that supports the requested features.
+
+The VM driver resolves the plan after its lifecycle extensions contribute
+requirements, then checks the selected backend. The compute driver's
+`GetCapabilities` RPC supplies the gateway with protocol and resource request
+support at startup.
+
+| Feature | libkrun | QEMU |
+|---|---|---|
+| Guest init drop-ins | Supported | Supported |
+| External kernel image | Unsupported | Supported for CPU-only and GPU VMs |
+| PCI passthrough | Unsupported | Requires an assigned GPU device |
+| Host directory mounts | Supported through virtiofs | Unsupported |
+
+For example, a VM driver with a registered lifecycle extension can set
+`plan.kernel_image` for a CPU-only sandbox. The
+resolver selects QEMU with a vsock CID and ordinary CPU sizing, without
+allocating a GPU. Requiring libkrun for that same plan fails with an
+external-kernel diagnostic. Kernel paths remain extension-owned; sandbox
+requests cannot supply them.
+
+The QEMU launcher requires a Linux x86_64 host with KVM and vhost-vsock.
+Supply a kernel through a lifecycle extension or place `vmlinux` in the
+directory configured by `OPENSHELL_VM_RUNTIME_DIR`. The driver checks the
+selected kernel's x86_64 ELF or Linux bzImage header before starting the
+workload launcher. QEMU validates the complete image and requires a PVH entry
+note for an uncompressed Linux ELF kernel. Kernel security and boot-driver
+requirements still apply. Authenticated runtime admission confirms
+enforcement before workload code runs. Image preparation uses libkrun.
+
 ## How it fits together
 
 Caller driver config is disabled by default, including upload workflows
