@@ -3,6 +3,7 @@
 # Desktop's suites run against openshelld, built here and installed as the
 # gateway by the binaries installer, with the Docker and Podman drivers linked
 # in. Environments and installers come from the pinned OpenShell checkout.
+# The VM suites run directly on the KVM runner via conformance-vm.yml.
 installers:
   binaries: {}
 
