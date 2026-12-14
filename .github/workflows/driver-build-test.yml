@@ -118,6 +118,9 @@ jobs:
           bundle="${RUNNER_TEMP}/openshell-test-inputs"
           mkdir -p artifacts/prebuilt-conformance
           cp -a "$bundle/tmachine-inputs/." artifacts/
+          target=x86_64-unknown-linux-musl
+          install -D -m 0755 "$bundle/runtime/openshell-sandbox-${target}/openshell-sandbox" \
+            "artifacts/binaries/${target}/openshell-sandbox"
           cp "$bundle"/conformance/openshell-conformance-x86_64-unknown-linux-musl/* artifacts/prebuilt-conformance/
 
       # The suites run on tmachine's `binaries` installer, which installs the gateway from
