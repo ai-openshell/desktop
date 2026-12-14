@@ -180,34 +180,33 @@ mod tests {
         async fn update_sandbox_configuration(
             &self,
             _request: Request<UpdateSandboxConfigurationRequest>,
-        ) -> std::result::Result<Response<UpdateSandboxConfigurationResponse>, Status> {
+        ) -> Result<Response<UpdateSandboxConfigurationResponse>, Status> {
             Ok(Response::new(UpdateSandboxConfigurationResponse::default()))
         }
     }
 
     #[tonic::async_trait]
     impl ComputeDriver for StubComputeDriver {
-        type WatchSandboxesStream =
-            tokio_stream::Empty<std::result::Result<WatchSandboxesEvent, Status>>;
+        type WatchSandboxesStream = tokio_stream::Empty<Result<WatchSandboxesEvent, Status>>;
 
         async fn authenticate_sandbox(
             &self,
             _request: Request<AuthenticateSandboxRequest>,
-        ) -> std::result::Result<Response<AuthenticateSandboxResponse>, Status> {
+        ) -> Result<Response<AuthenticateSandboxResponse>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
 
         async fn get_capabilities(
             &self,
             _request: Request<GetCapabilitiesRequest>,
-        ) -> std::result::Result<Response<GetCapabilitiesResponse>, Status> {
+        ) -> Result<Response<GetCapabilitiesResponse>, Status> {
             Ok(Response::new(GetCapabilitiesResponse::default()))
         }
 
         async fn validate_sandbox_create(
             &self,
             request: Request<ValidateSandboxCreateRequest>,
-        ) -> std::result::Result<Response<ValidateSandboxCreateResponse>, Status> {
+        ) -> Result<Response<ValidateSandboxCreateResponse>, Status> {
             if request.into_inner().sandbox.is_none() {
                 return Err(Status::invalid_argument("sandbox is required"));
             }
@@ -217,7 +216,7 @@ mod tests {
         async fn create_sandbox(
             &self,
             _request: Request<CreateSandboxRequest>,
-        ) -> std::result::Result<Response<CreateSandboxResponse>, Status> {
+        ) -> Result<Response<CreateSandboxResponse>, Status> {
             let backend = tracing::info_span!(
                 target: "openshell_driver_test::compute",
                 "driver.operation"
@@ -230,21 +229,21 @@ mod tests {
         async fn get_sandbox(
             &self,
             _request: Request<GetSandboxRequest>,
-        ) -> std::result::Result<Response<GetSandboxResponse>, Status> {
+        ) -> Result<Response<GetSandboxResponse>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
 
         async fn list_sandboxes(
             &self,
             _request: Request<ListSandboxesRequest>,
-        ) -> std::result::Result<Response<ListSandboxesResponse>, Status> {
+        ) -> Result<Response<ListSandboxesResponse>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
 
         async fn stop_sandbox(
             &self,
             _request: Request<StopSandboxRequest>,
-        ) -> std::result::Result<Response<StopSandboxResponse>, Status> {
+        ) -> Result<Response<StopSandboxResponse>, Status> {
             self.stop_calls.fetch_add(1, Ordering::SeqCst);
             Ok(Response::new(StopSandboxResponse::default()))
         }
@@ -252,42 +251,42 @@ mod tests {
         async fn start_sandbox(
             &self,
             _request: Request<StartSandboxRequest>,
-        ) -> std::result::Result<Response<StartSandboxResponse>, Status> {
+        ) -> Result<Response<StartSandboxResponse>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
 
         async fn suspend_sandbox(
             &self,
             _request: Request<SuspendSandboxRequest>,
-        ) -> std::result::Result<Response<SuspendSandboxResponse>, Status> {
+        ) -> Result<Response<SuspendSandboxResponse>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
 
         async fn delete_sandbox(
             &self,
             _request: Request<DeleteSandboxRequest>,
-        ) -> std::result::Result<Response<DeleteSandboxResponse>, Status> {
+        ) -> Result<Response<DeleteSandboxResponse>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
 
         async fn watch_sandboxes(
             &self,
             _request: Request<WatchSandboxesRequest>,
-        ) -> std::result::Result<Response<Self::WatchSandboxesStream>, Status> {
+        ) -> Result<Response<Self::WatchSandboxesStream>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
 
         async fn ensure_workspace(
             &self,
             _request: Request<EnsureWorkspaceRequest>,
-        ) -> std::result::Result<Response<EnsureWorkspaceResponse>, Status> {
+        ) -> Result<Response<EnsureWorkspaceResponse>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
 
         async fn delete_workspace(
             &self,
             _request: Request<DeleteWorkspaceRequest>,
-        ) -> std::result::Result<Response<DeleteWorkspaceResponse>, Status> {
+        ) -> Result<Response<DeleteWorkspaceResponse>, Status> {
             Err(Status::unimplemented("unused in test"))
         }
     }
