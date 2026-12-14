@@ -125,6 +125,10 @@ impl ComputeDriverFactory for DockerFactory {
         .await?;
         let routes = Routes::new(ComputeDriverServer::new(driver.clone()))
             .add_service(ComputeDriverConfigurationUpdatesServer::new(driver));
-        crate::drivers::serve_in_process_grpc("docker", routes).await
+        Ok(super::in_process::serve_in_process_grpc(
+            "docker",
+            routes,
+            || {},
+        ))
     }
 }

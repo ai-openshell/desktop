@@ -176,9 +176,10 @@ impl ComputeDriverFactory for VmFactory {
         );
         let cleanup_driver = driver.clone();
         let routes = Routes::new(ComputeDriverServer::new(driver));
-        crate::drivers::serve_in_process_grpc_with_cleanup("vm", routes, move || {
-            cleanup_driver.remove_socket_root();
-        })
-        .await
+        Ok(super::in_process::serve_in_process_grpc(
+            "vm",
+            routes,
+            move || cleanup_driver.remove_socket_root(),
+        ))
     }
 }
