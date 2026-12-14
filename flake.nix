@@ -42,6 +42,26 @@
           inherit system;
           overlays = [ (import rust-overlay) ];
         };
+        coreRev =
+          (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.dependencies.openshell-core.rev;
+        # Each Linux image at quay.io/ai-openshell/sandbox:<rev> has one layer
+        # containing only the static binary. macOS guests also run Linux.
+        sandboxRev = "238e7ad868efd595e3f8df467493a0766724dba2";
+        sandboxDigest =
+          {
+            x86_64 = "6a954e135f52e6ec4dd592533e6335924e3253d3b03d48d050ea5ac8e721fc75";
+            aarch64 = "f065897675992ef444baca5820134b28238dc6c3894a48bdb93ffd89c323a0e1";
+          }
+          .${pkgs.stdenv.hostPlatform.parsed.cpu.name};
+        sandboxLayer = pkgs.fetchurl {
+          name = "openshell-sandbox.tar.gz";
+          url = "https://quay.io/v2/ai-openshell/sandbox/blobs/sha256:${sandboxDigest}";
+          sha256 = sandboxDigest;
+        };
+        sandboxBin = pkgs.runCommand "openshell-sandbox" { } ''
+          tar -xOzf ${sandboxLayer} openshell-sandbox > "$out"
+          chmod +x "$out"
+        '';
         devShellPackages = with pkgs; [
           cargo-auditable
           # Build and inspect ext4 images in VM driver tests.
@@ -105,6 +125,15 @@
         devShells.default = pkgs.mkShellNoCC {
           packages = [ rustToolchain ] ++ devShellPackages;
           env = pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (builtins.attrValues toolchains);
+          shellHook =
+            if coreRev == sandboxRev then
+              ''
+                export OPENSHELL_SANDBOX_BIN_PATH="''${OPENSHELL_SANDBOX_BIN_PATH:-${sandboxBin}}"
+              ''
+            else
+              ''
+                echo "Warning: update sandboxRev and sandboxDigest in flake.nix for ${coreRev}. No default OPENSHELL_SANDBOX_BIN_PATH set." >&2
+              '';
         };
       }
     );
