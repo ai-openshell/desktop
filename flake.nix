@@ -104,17 +104,7 @@
 
         devShells.default = pkgs.mkShellNoCC {
           packages = [ rustToolchain ] ++ devShellPackages;
-          env =
-            pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (builtins.attrValues toolchains)
-            // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-              let
-                guestToolchain = toolchains."${pkgs.stdenv.hostPlatform.parsed.cpu.name}-musl";
-              in
-              {
-                # libkrun compiles its guest init as a static binary.
-                CC_LINUX = "${guestToolchain}/bin/${guestToolchain.target}-cc";
-              }
-            );
+          env = pkgs.lib.foldl' (env: toolchain: env // toolchain.env) { } (builtins.attrValues toolchains);
         };
       }
     );

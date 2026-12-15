@@ -2230,7 +2230,6 @@ impl VmDriver {
         }
         command.arg("--vm-exec").arg(sandbox_guest_init_path());
         command.arg("--vm-arg").arg(sandbox_guest_init_arg());
-        command.arg("--vm-workdir").arg("/");
         command.arg("--vm-console-output").arg(&console_output);
         command.arg("--vm-vcpus").arg(plan.vcpus.to_string());
         command.arg("--vm-mem-mib").arg(plan.mem_mib.to_string());
@@ -4745,7 +4744,6 @@ impl VmDriver {
         command.arg("--vm-overlay-disk").arg(prep_disk);
         command.arg("--vm-exec").arg(sandbox_guest_init_path());
         command.arg("--vm-arg").arg(sandbox_guest_init_arg());
-        command.arg("--vm-workdir").arg("/");
         command.arg("--vm-console-output").arg(&console_output);
         command.arg("--vm-vcpus").arg(self.config.vcpus.to_string());
         command

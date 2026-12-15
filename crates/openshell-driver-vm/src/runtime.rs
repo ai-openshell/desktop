@@ -13,7 +13,6 @@ use std::time::Duration;
 use crate::{procguard, rootfs};
 
 pub const VM_RUNTIME_DIR_ENV: &str = "OPENSHELL_VM_RUNTIME_DIR";
-const KRUN_INIT_PID1_ENV: &str = "KRUN_INIT_PID1=1";
 
 /// PID of the VM worker process (libkrun fork or QEMU). Zero when not running.
 /// Used by the SIGTERM/SIGINT handler to forward signals to the VM.
@@ -50,7 +49,6 @@ pub struct VmLaunchConfig {
     pub exec_path: String,
     pub args: Vec<String>,
     pub env: Vec<String>,
-    pub workdir: String,
     pub log_level: u32,
     pub console_output: PathBuf,
     pub backend: VmBackend,
@@ -278,24 +276,27 @@ fn qemu_console_arg() -> &'static str {
 }
 
 fn build_kernel_cmdline(config: &VmLaunchConfig) -> String {
-    let mut parts = vec![
-        qemu_console_arg().to_string(),
-        "root=/dev/vda".to_string(),
-        "rootfstype=ext4".to_string(),
-        "ro".to_string(),
-        "panic=-1".to_string(),
-        format!("init={}", config.exec_path),
-    ];
+    let console_and_options = match config.backend {
+        // Guest init redirects to /dev/null before it can mount any filesystems.
+        VmBackend::Libkrun => {
+            "console=hvc0 reboot=k panic_print=0 nomodule quiet no-kvmapf rootwait devtmpfs.mount=1"
+        }
+        VmBackend::Qemu => qemu_console_arg(),
+    };
+    let mut cmdline = format!(
+        "{console_and_options} root=/dev/vda rootfstype=ext4 ro panic=-1 init={}",
+        config.exec_path
+    );
 
     if config.gpu_bdf.is_some() {
-        parts.push("firmware_class.path=/lib/firmware".to_string());
+        cmdline.push_str(" firmware_class.path=/lib/firmware");
     }
-    if !config.args.is_empty() {
-        parts.push("--".to_string());
-        parts.extend(config.args.iter().cloned());
+    if config.backend == VmBackend::Qemu && !config.args.is_empty() {
+        cmdline.push_str(" -- ");
+        cmdline.push_str(&config.args.join(" "));
     }
 
-    parts.join(" ")
+    cmdline
 }
 
 /// Shared procguard cleanup callback for both libkrun and QEMU paths.
@@ -349,14 +350,13 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     raise_nofile_limit();
 
     let vm = VmContext::create(config.log_level)?;
-    vm.set_kernel(kernel)?;
+    vm.set_kernel(kernel, &build_kernel_cmdline(config))?;
     vm.set_vm_config(config.vcpus, config.mem_mib)?;
     vm.set_disks(
         &config.root_disk,
         &config.overlay_disk,
         config.image_disk.as_deref(),
     )?;
-    vm.set_workdir(&config.workdir)?;
 
     vm.disable_implicit_vsock()?;
     vm.add_vsock(0)?;
@@ -418,7 +418,7 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
 }
 
 fn libkrun_guest_env(config: &VmLaunchConfig) -> Vec<String> {
-    let mut env = if config.env.is_empty() {
+    if config.env.is_empty() {
         vec![
             "HOME=/root".to_string(),
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
@@ -426,15 +426,7 @@ fn libkrun_guest_env(config: &VmLaunchConfig) -> Vec<String> {
         ]
     } else {
         config.env.clone()
-    };
-
-    // libkrun normally keeps /init.krun as PID 1 and forks the configured
-    // executable. OpenShell's guest init is itself an init process and ends
-    // by exec'ing the supervisor, so ask libkrun to exec it directly. Keep
-    // this driver-owned setting authoritative over sandbox image/user env.
-    env.retain(|value| !value.starts_with("KRUN_INIT_PID1="));
-    env.push(KRUN_INIT_PID1_ENV.to_string());
-    env
+    }
 }
 
 fn qemu_runtime_dir() -> Result<PathBuf, String> {
@@ -515,10 +507,10 @@ impl VmContext {
         })
     }
 
-    fn set_kernel(&self, kernel_image: &Path) -> Result<(), String> {
+    fn set_kernel(&self, kernel_image: &Path, cmdline: &str) -> Result<(), String> {
         let kernel_c = path_to_cstring(kernel_image)?;
-        // A null initramfs and cmdline keep libkrun's own boot flow: its init
-        // on a virtiofs root, then the switch to the block root.
+        let cmdline =
+            CString::new(cmdline).map_err(|e| format!("invalid kernel command line: {e}"))?;
         check(
             unsafe {
                 krun::krun_set_kernel(
@@ -526,7 +518,7 @@ impl VmContext {
                     kernel_c.as_ptr(),
                     KRUN_KERNEL_FORMAT,
                     ptr::null(),
-                    ptr::null(),
+                    cmdline.as_ptr(),
                 )
             },
             "krun_set_kernel",
@@ -587,31 +579,7 @@ impl VmContext {
             )?;
         }
 
-        let device_c =
-            CString::new("/dev/vda").map_err(|e| format!("invalid root disk device: {e}"))?;
-        let fstype_c =
-            CString::new("ext4").map_err(|e| format!("invalid root disk fstype: {e}"))?;
-        let options_c =
-            CString::new("ro").map_err(|e| format!("invalid root disk options: {e}"))?;
-        check(
-            unsafe {
-                krun::krun_set_root_disk_remount(
-                    self.ctx_id,
-                    device_c.as_ptr(),
-                    fstype_c.as_ptr(),
-                    options_c.as_ptr(),
-                )
-            },
-            "krun_set_root_disk_remount",
-        )
-    }
-
-    fn set_workdir(&self, workdir: &str) -> Result<(), String> {
-        let workdir_c = CString::new(workdir).map_err(|e| format!("invalid workdir: {e}"))?;
-        check(
-            unsafe { krun::krun_set_workdir(self.ctx_id, workdir_c.as_ptr()) },
-            "krun_set_workdir",
-        )
+        Ok(())
     }
 
     fn disable_implicit_vsock(&self) -> Result<(), String> {
@@ -803,7 +771,6 @@ mod tests {
             exec_path: "/opt/openshell/bin/openshell-sandbox".to_string(),
             args: vec!["vm-init".to_string()],
             env: vec!["OPENSHELL_ENDPOINT=http://10.0.128.1:8080".to_string()],
-            workdir: "/".to_string(),
             log_level: 0,
             console_output: PathBuf::from("/console.log"),
             backend: VmBackend::Qemu,
@@ -824,29 +791,32 @@ mod tests {
     }
 
     #[test]
-    fn libkrun_guest_env_runs_guest_init_as_pid_one() {
-        let env = libkrun_guest_env(&qemu_config());
+    fn libkrun_boots_guest_init_directly_from_the_read_only_root_disk() {
+        let config = VmLaunchConfig {
+            backend: VmBackend::Libkrun,
+            gpu_bdf: None,
+            ..qemu_config()
+        };
+        let cmdline = build_kernel_cmdline(&config);
+        let args: Vec<_> = cmdline.split_ascii_whitespace().collect();
 
-        assert!(env.contains(&"OPENSHELL_ENDPOINT=http://10.0.128.1:8080".to_string()));
-        assert!(env.contains(&KRUN_INIT_PID1_ENV.to_string()));
+        for arg in [
+            "console=hvc0",
+            "root=/dev/vda",
+            "rootfstype=ext4",
+            "ro",
+            "devtmpfs.mount=1",
+            "init=/opt/openshell/bin/openshell-sandbox",
+        ] {
+            assert!(args.contains(&arg), "missing {arg} in {cmdline}");
+        }
+        assert!(!args.contains(&"--"));
     }
 
     #[test]
-    fn libkrun_guest_env_overrides_caller_pid_one_setting() {
-        let mut config = qemu_config();
-        config.env.extend([
-            "KRUN_INIT_PID1=0".to_string(),
-            "KRUN_INIT_PID1=unexpected".to_string(),
-        ]);
-
-        let env = libkrun_guest_env(&config);
-        let pid_one_settings = env
-            .iter()
-            .filter(|value| value.starts_with("KRUN_INIT_PID1="))
-            .collect::<Vec<_>>();
-
-        assert_eq!(pid_one_settings.len(), 1);
-        assert_eq!(pid_one_settings[0], KRUN_INIT_PID1_ENV);
+    fn libkrun_guest_env_preserves_explicit_environment() {
+        let config = qemu_config();
+        assert_eq!(libkrun_guest_env(&config), config.env);
     }
 
     #[test]
@@ -858,7 +828,6 @@ mod tests {
 
         assert!(env.contains(&"HOME=/root".to_string()));
         assert!(env.contains(&"TERM=xterm".to_string()));
-        assert!(env.contains(&KRUN_INIT_PID1_ENV.to_string()));
     }
 
     #[test]

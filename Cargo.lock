@@ -3155,12 +3155,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "krun-init-blob"
-version = "0.1.0-1.19.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6b034554357d06666fe468d47ba2e71dcca46b8c2ed0c2416dc361a0bc5a0d8"
-
-[[package]]
 name = "krun-kernel"
 version = "0.1.0-1.19.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3396,7 +3390,6 @@ dependencies = [
  "env_logger",
  "krun-devices",
  "krun-hvf",
- "krun-init-blob",
  "krun-polly",
  "krun-utils",
  "krun-vmm",

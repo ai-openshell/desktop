@@ -44,7 +44,7 @@ flowchart LR
     end
 
     subgraph guest["Per-sandbox microVM"]
-        init["/srv/openshell-vm-<br/>sandbox-init.sh"]
+        init["openshell-sandbox vm-init"]
         sandbox["openshell-sandbox<br/>capability-free guest PID 1"]
         workload["sandbox workload"]
         init --> sandbox --> workload
@@ -64,8 +64,7 @@ VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transpor
 ## Building and starting the VM driver
 
 From the repository root, stage the four [runtime artifacts](runtime/README.md)
-in `target/vm-runtime-compressed/`. The Linux Nix shell sets `CC_LINUX` for
-libkrun's static init.
+in `target/vm-runtime-compressed/`.
 
 ```shell
 nix develop
@@ -73,8 +72,7 @@ OPENSHELL_VM_RUNTIME_COMPRESSED_DIR="$PWD/target/vm-runtime-compressed" \
   cargo build --locked -p openshell-desktop -p openshell-driver-vm
 ```
 
-Outside the Linux Nix shell, supply the [init build inputs](runtime/README.md#build-inputs)
-before building. On Linux, find the pinned kernel with the following commands.
+On Linux, find the pinned kernel with the following commands.
 
 ```shell
 nix build .#vm-kernel --out-link target/vm-kernel
