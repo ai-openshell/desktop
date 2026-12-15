@@ -12,7 +12,6 @@ use std::time::Duration;
 
 use crate::{embedded_runtime, ffi, procguard, rootfs};
 
-pub const VM_RUNTIME_DIR_ENV: &str = "OPENSHELL_VM_RUNTIME_DIR";
 const KRUN_INIT_PID1_ENV: &str = "KRUN_INIT_PID1=1";
 
 /// PID of the VM worker process (libkrun fork or QEMU). Zero when not running.
@@ -41,6 +40,7 @@ pub struct VmMount {
 }
 
 pub struct VmLaunchConfig {
+    pub runtime_dir: Option<PathBuf>,
     pub root_disk: PathBuf,
     pub overlay_disk: PathBuf,
     pub image_disk: Option<PathBuf>,
@@ -110,7 +110,7 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
     let vmlinux = if let Some(kernel_image) = &config.kernel_image {
         kernel_image.clone()
     } else {
-        qemu_runtime_dir()?.join("vmlinux")
+        configured_runtime_dir(config.runtime_dir.as_deref())?.join("vmlinux")
     };
     if !vmlinux.is_file() {
         return Err(format!("VM kernel not found: {}", vmlinux.display()));
@@ -328,7 +328,7 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     check_kvm_access()?;
 
-    let runtime_dir = configured_runtime_dir()?;
+    let runtime_dir = configured_runtime_dir(config.runtime_dir.as_deref())?;
     validate_runtime_dir(&runtime_dir)?;
     configure_runtime_loader_env(&runtime_dir)?;
     raise_nofile_limit();
@@ -424,7 +424,7 @@ fn libkrun_guest_env(config: &VmLaunchConfig) -> Vec<String> {
 pub fn validate_runtime_dir(dir: &Path) -> Result<(), String> {
     if !dir.is_dir() {
         return Err(format!(
-            "VM runtime not found at {}. Run `mise run vm:setup` or set {VM_RUNTIME_DIR_ENV}",
+            "VM runtime not found at {}. Run `mise run vm:setup` or configure runtime_dir",
             dir.display()
         ));
     }
@@ -432,18 +432,9 @@ pub fn validate_runtime_dir(dir: &Path) -> Result<(), String> {
     embedded_runtime::validate_runtime_dir(dir)
 }
 
-pub fn configured_runtime_dir() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os(VM_RUNTIME_DIR_ENV) {
-        return Ok(PathBuf::from(path));
-    }
-    embedded_runtime::ensure_runtime_extracted()
-}
-
-fn qemu_runtime_dir() -> Result<PathBuf, String> {
-    configured_runtime_dir().map_err(|_| {
-        "QEMU backend requires OPENSHELL_VM_RUNTIME_DIR to be set (pointing to a directory \
-         containing vmlinux). Set the env var or run `mise run vm:setup`."
-            .to_string()
+pub fn configured_runtime_dir(path: Option<&Path>) -> Result<PathBuf, String> {
+    path.map_or_else(embedded_runtime::ensure_runtime_extracted, |dir| {
+        Ok(dir.to_path_buf())
     })
 }
 
@@ -805,6 +796,7 @@ mod tests {
 
     fn qemu_config() -> VmLaunchConfig {
         VmLaunchConfig {
+            runtime_dir: None,
             root_disk: PathBuf::from("/rootfs.ext4"),
             overlay_disk: PathBuf::from("/overlay.ext4"),
             image_disk: None,

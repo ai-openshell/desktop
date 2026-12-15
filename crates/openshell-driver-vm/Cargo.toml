@@ -15,11 +15,6 @@ name = "openshell_driver_vm"
 path = "src/lib.rs"
 
 [[bin]]
-name = "openshell-driver-vm"
-path = "src/main.rs"
-required-features = ["compute-driver"]
-
-[[bin]]
 name = "openshell-vm-init"
 path = "src/bin/openshell-vm-init.rs"
 
@@ -27,7 +22,6 @@ path = "src/bin/openshell-vm-init.rs"
 openshell-core = { workspace = true, default-features = false, features = ["clap"] }
 openshell-isolation-interface = { workspace = true }
 openshell-sandbox-backend = { workspace = true }
-openshell-driver-launch = { workspace = true, optional = true }
 openshell-container-runtime = { workspace = true, optional = true }
 openshell-driver-sdk = { workspace = true, optional = true }
 openshell-otel = { workspace = true, optional = true }
@@ -38,7 +32,6 @@ base64 = { workspace = true, optional = true }
 bollard = { version = "0.20", features = ["ssh"], optional = true }
 tokio = { workspace = true }
 tonic = { workspace = true, features = ["transport"], optional = true }
-tower-http = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 prost = { workspace = true, optional = true }
 prost-types = { workspace = true, optional = true }
@@ -51,7 +44,6 @@ tracing-subscriber = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
-miette = { workspace = true, optional = true }
 openshell-crypto = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 serde = { workspace = true }
@@ -68,7 +60,7 @@ zstd = { version = "0.14", optional = true }
 
 [features]
 default = ["compute-driver", "telemetry"]
-## Build the standalone compute driver and its host runtime implementation.
+## Build the in-process compute driver and its host runtime.
 compute-driver = [
     "dep:base64",
     "dep:bollard",
@@ -77,10 +69,8 @@ compute-driver = [
     "dep:futures",
     "dep:http",
     "dep:libloading",
-    "dep:miette",
     "dep:nix",
     "dep:oci-client",
-    "dep:openshell-driver-launch",
     "dep:openshell-container-runtime",
     "dep:openshell-driver-sdk",
     "dep:openshell-otel",
@@ -98,7 +88,6 @@ compute-driver = [
     "dep:tar",
     "dep:tokio-stream",
     "dep:tonic",
-    "dep:tower-http",
     "dep:tracing",
     "dep:tracing-opentelemetry",
     "dep:tracing-subscriber",
@@ -120,8 +109,6 @@ telemetry = ["openshell-core/telemetry"]
 defaults-without-telemetry = ["compute-driver"]
 
 [dev-dependencies]
-hyper-util = { workspace = true }
-tower = { workspace = true }
 openshell-otel-test-support = { workspace = true }
 temp-env = "0.3"
 tempfile = "3"

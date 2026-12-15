@@ -294,20 +294,10 @@ impl DockerComputeConfig {
         Ok(())
     }
 
-    /// Resolve the required binary after applying flag and environment overrides.
     pub fn required_sandbox_bin_path(&self) -> Result<&Path, String> {
         self.sandbox_bin_path.as_deref().ok_or_else(|| {
-            "sandbox_bin_path is required: set it in [openshell.drivers.docker], pass \
-             --sandbox-bin-path, or set OPENSHELL_SANDBOX_BIN_PATH"
-                .to_string()
+            "sandbox_bin_path is required: set it in [openshell.drivers.docker]".to_string()
         })
-    }
-
-    /// Apply the flag or `OPENSHELL_SANDBOX_BIN_PATH` over the table.
-    pub fn override_sandbox_bin_path(&mut self, value: Option<PathBuf>) {
-        if let Some(path) = value.filter(|path| !path.as_os_str().is_empty()) {
-            self.sandbox_bin_path = Some(path);
-        }
     }
 
     /// The checks that need neither the gateway nor Docker: everything about
@@ -902,20 +892,7 @@ impl ComputeDriverService {
 /// Return the first responsive local Docker API socket.
 #[must_use]
 pub fn detect_socket() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(host) = std::env::var("DOCKER_HOST")
-        && let Some(path) = host.trim().strip_prefix("unix://")
-        && !path.is_empty()
-    {
-        candidates.push(PathBuf::from(path));
-    }
-    candidates.push(PathBuf::from("/var/run/docker.sock"));
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(PathBuf::from(home).join(".docker/run/docker.sock"));
-    }
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        candidates.push(PathBuf::from(runtime_dir).join("docker.sock"));
-    }
+    let candidates = openshell_container_runtime::docker_socket_candidates();
     openshell_core::local_api_socket::first_responsive_socket(&candidates, |response| {
         openshell_core::local_api_socket::http_response_is_success(response)
             && openshell_core::local_api_socket::contains_ascii(response, b"Api-Version:")
@@ -1002,7 +979,7 @@ impl DockerComputeDriver {
         let supervisor_image = docker_config
             .supervisor_image
             .clone()
-            .unwrap_or_else(openshell_core::config::default_supervisor_image);
+            .unwrap_or_else(openshell_container_runtime::default_supervisor_image);
         let supervisor_image_id = ensure_supervisor_image(&docker, &supervisor_image).await?;
         let host_gateway_ip = if let Some(ip) = docker_config.host_gateway_ip {
             Some(validate_docker_host_gateway_ip(

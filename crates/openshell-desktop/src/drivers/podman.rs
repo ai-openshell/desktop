@@ -38,16 +38,7 @@ fn parse_table(table: &toml::map::Map<String, toml::Value>) -> Result<PodmanComp
     }
     let rendered = toml::to_string(&table)
         .map_err(|error| Error::config(format!("invalid podman driver table: {error}")))?;
-    let mut config = settings_from_table(&rendered).map_err(Error::config)?;
-    if let Ok(path) = std::env::var("OPENSHELL_PODMAN_SOCKET")
-        && !path.trim().is_empty()
-    {
-        config.socket_path = Some(path.into());
-    }
-    config.override_sandbox_bin_path(
-        std::env::var_os("OPENSHELL_SANDBOX_BIN_PATH").map(std::path::PathBuf::from),
-    );
-    Ok(config)
+    settings_from_table(&rendered).map_err(Error::config)
 }
 
 fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
@@ -74,8 +65,7 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         DriverDetection::Available(None)
     } else {
         DriverDetection::Unavailable(
-            "no responsive Podman API socket found; set OPENSHELL_PODMAN_SOCKET or configure socket_path"
-                .to_string(),
+            "no responsive Podman API socket found; configure socket_path".to_string(),
         )
     }
 }
@@ -115,11 +105,6 @@ impl ComputeDriverFactory for PodmanFactory {
         }
         config.allow_driver_config = admission.allow_driver_config;
         config.resource_admission = admission.resource_admission;
-        if let Ok(image) = std::env::var(openshell_core::config::SUPERVISOR_IMAGE_ENV)
-            && !image.trim().is_empty()
-        {
-            config.supervisor_image = image;
-        }
         config.supervisor_otlp = context
             .otlp_config()
             .map(OtlpConfig::supervisor_otlp)
@@ -131,5 +116,40 @@ impl ComputeDriverFactory for PodmanFactory {
             .map_err(|error| Error::execution(error.to_string()))?;
         let service = Arc::new(ComputeDriverService::new_in_process(driver));
         Ok(ComputeDriverInstance::InProcess(service))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inherited_settings_cannot_select_a_socket_or_change_image_defaults() {
+        temp_env::with_vars(
+            [
+                ("OPENSHELL_PODMAN_SOCKET", Some("/inherited.sock")),
+                ("OPENSHELL_SANDBOX_BIN_PATH", Some("/inherited-bin")),
+                ("OPENSHELL_SUPERVISOR_IMAGE", Some("inherited-supervisor")),
+            ],
+            || {
+                let mut table = toml::Table::new();
+                let defaults = parse_table(&table).unwrap();
+                assert!(defaults.socket_path.is_none());
+                assert!(defaults.sandbox_bin_path.is_none());
+                assert_ne!(defaults.supervisor_image, "inherited-supervisor");
+
+                table.insert("socket_path".into(), "/configured.sock".into());
+                table.insert("sandbox_bin_path".into(), "/configured-bin".into());
+                let config = parse_table(&table).unwrap();
+                assert_eq!(
+                    config.sandbox_bin_path.unwrap(),
+                    std::path::Path::new("/configured-bin")
+                );
+                assert_eq!(
+                    config.socket_path.unwrap(),
+                    std::path::Path::new("/configured.sock")
+                );
+            },
+        );
     }
 }

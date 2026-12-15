@@ -21,7 +21,6 @@ openshell-isolation-interface = { git = "https://github.com/ai-openshell/openshe
 openshell-sandbox-backend = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
 openshell-otel = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
 openshell-driver-sdk = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
-openshell-driver-launch = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
 openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
 openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }
 openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "238e7ad868efd595e3f8df467493a0766724dba2" }

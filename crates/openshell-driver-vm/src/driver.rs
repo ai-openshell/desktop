@@ -355,6 +355,11 @@ pub struct VmDriverConfig {
     pub supervisor_gateway_name: Option<String>,
     pub state_dir: PathBuf,
     pub launcher_bin: Option<PathBuf>,
+    pub runtime_dir: Option<PathBuf>,
+    pub supervisor_bin_path: Option<PathBuf>,
+    pub image_pull_concurrency: Option<std::num::NonZeroUsize>,
+    pub registry_username: Option<String>,
+    pub registry_token_file: Option<PathBuf>,
     pub default_image: String,
     pub bootstrap_image: String,
     /// Host path to the static Linux `openshell-sandbox` binary installed in
@@ -373,9 +378,7 @@ pub struct VmDriverConfig {
     pub guest_tls_ca: Option<PathBuf>,
     pub guest_tls_cert: Option<PathBuf>,
     pub guest_tls_key: Option<PathBuf>,
-    /// Gateway-owned, normalized destination-trust artifact path received on
-    /// the private gateway-to-driver argv. It is consumed exactly once during
-    /// driver initialization and then cleared.
+    /// Gateway-staged destination trust, consumed once at driver startup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_ca_bundle: Option<PathBuf>,
     /// SHA-256 generation expected for `additional_ca_bundle`.
@@ -518,6 +521,11 @@ impl Default for VmDriverConfig {
                 openshell_core::resource_admission::ResourceAdmissionConfig::default(),
             state_dir: PathBuf::from("target/openshell-vm-driver"),
             launcher_bin: None,
+            runtime_dir: None,
+            supervisor_bin_path: None,
+            image_pull_concurrency: None,
+            registry_username: None,
+            registry_token_file: None,
             default_image: String::new(),
             bootstrap_image: String::new(),
             sandbox_bin_path: None,
@@ -648,15 +656,12 @@ impl VmDriverConfig {
 
     fn tls_paths(&self) -> Result<Option<VmDriverTlsPaths>, String> {
         if self.guest_tls_cert.is_some() || self.guest_tls_key.is_some() {
-            return Err(
-                "sandbox client certificates are no longer supported; remove OPENSHELL_VM_TLS_CERT and OPENSHELL_VM_TLS_KEY"
-                    .to_string(),
-            );
+            return Err("sandbox client certificates are no longer supported".to_string());
         }
         if self.guest_tls_ca.is_none() {
             return if self.requires_tls_materials() {
                 Err(
-                    "https:// openshell endpoint requires OPENSHELL_VM_TLS_CA so the host supervisor can authenticate the gateway"
+                    "https:// openshell endpoint requires openshell.gateway.guest_tls_ca so the host supervisor can authenticate the gateway"
                         .to_string(),
                 )
             } else {
@@ -666,7 +671,8 @@ impl VmDriverConfig {
 
         let Some(ca) = self.guest_tls_ca.clone() else {
             return Err(
-                "OPENSHELL_VM_TLS_CA is required when TLS materials are configured".to_string(),
+                "openshell.gateway.guest_tls_ca is required when TLS materials are configured"
+                    .to_string(),
             );
         };
         if !ca.is_file() {
@@ -680,16 +686,8 @@ impl VmDriverConfig {
     }
 }
 
-/// Consume the gateway's private launch metadata and retain only a
-/// driver-owned immutable trust snapshot.
-///
-/// The standalone VM driver cannot receive the bundle bytes over the gateway
-/// RPC, so the in-process gateway passes a path, digest, and count on its
-/// authenticated child-process argv. Treat those three values as one atomic
-/// contract: accepting a partial set would make it possible to read a mutable
-/// path without an authenticated generation or to silently lose a trust
-/// anchor. The source is read only here; launches use the resulting bytes and
-/// never re-open the gateway artifact.
+/// Snapshot the gateway's staged bundle once. Its path, digest and certificate
+/// count must agree before any launch can use the bytes.
 fn initialize_additional_ca_snapshot(config: &mut VmDriverConfig) -> Result<(), String> {
     if config.additional_ca_snapshot.is_some() {
         return Err(
@@ -1179,7 +1177,7 @@ impl VmDriver {
         Self::new_with_extensions(config, LifecycleExtensionRegistry::new()).await
     }
 
-    /// Override the host supervisor command used when `OPENSHELL_VM_SUPERVISOR_BIN`
+    /// Override the host supervisor command used when `supervisor_bin_path`
     /// is unset, allowing composite binaries such as `openshelld` to re-exec
     /// themselves with a supervisor subcommand instead of extracting an embedded
     /// supervisor executable.
@@ -1348,10 +1346,9 @@ impl VmDriver {
     }
 
     async fn host_supervisor_command(&self) -> Result<(PathBuf, Vec<String>), Status> {
-        if let Some(configured) = std::env::var_os("OPENSHELL_VM_SUPERVISOR_BIN") {
-            let configured = PathBuf::from(configured);
+        if let Some(configured) = &self.config.supervisor_bin_path {
             if configured.is_file() {
-                return Ok((configured, Vec::new()));
+                return Ok((configured.clone(), Vec::new()));
             }
             return Err(Status::failed_precondition(format!(
                 "configured host supervisor does not exist: {}",
@@ -1368,17 +1365,6 @@ impl VmDriver {
     }
 
     async fn host_supervisor_binary(&self) -> Result<PathBuf, Status> {
-        if let Some(configured) = std::env::var_os("OPENSHELL_VM_SUPERVISOR_BIN") {
-            let configured = PathBuf::from(configured);
-            if configured.is_file() {
-                return Ok(configured);
-            }
-            return Err(Status::failed_precondition(format!(
-                "configured host supervisor does not exist: {}",
-                configured.display()
-            )));
-        }
-
         let destination = self.config.state_dir.join(HOST_SUPERVISOR_BINARY);
         if validate_host_supervisor(&destination).is_ok() {
             return Ok(destination);
@@ -2201,6 +2187,9 @@ impl VmDriver {
         command.stdout(Stdio::inherit());
         command.stderr(Stdio::inherit());
         command.arg("--internal-run-vm");
+        if let Some(dir) = &self.config.runtime_dir {
+            command.arg("--vm-runtime-dir").arg(dir);
+        }
         command.arg("--vm-root-disk").arg(&root_disk);
         command.arg("--vm-overlay-disk").arg(&overlay_disk);
         if let Some(image_disk) = &image_disk {
@@ -3796,7 +3785,7 @@ impl VmDriver {
                 sandbox_id,
                 image_ref,
                 &registry_client(),
-                &registry_auth(image_ref)?,
+                &registry_auth(&self.config, image_ref).await?,
                 &sandbox_binary,
             )
             .await,
@@ -4186,7 +4175,7 @@ impl VmDriver {
             image_ref,
             bootstrap_root_disk,
             &registry_client(),
-            &registry_auth(image_ref)?,
+            &registry_auth(&self.config, image_ref).await?,
         )
         .await
     }
@@ -4526,7 +4515,9 @@ impl VmDriver {
                     .await
                 }
             })
-            .buffer_unordered(registry_layer_download_concurrency())
+            .buffer_unordered(registry_layer_download_concurrency(
+                self.config.image_pull_concurrency,
+            ))
             .try_collect::<Vec<_>>()
             .await?;
 
@@ -4707,6 +4698,9 @@ impl VmDriver {
         command.stdout(Stdio::from(std::io::stderr()));
         command.stderr(Stdio::inherit());
         command.arg("--internal-run-vm");
+        if let Some(dir) = &self.config.runtime_dir {
+            command.arg("--vm-runtime-dir").arg(dir);
+        }
         command.arg("--vm-root-disk").arg(bootstrap_root_disk);
         command.arg("--vm-overlay-disk").arg(prep_disk);
         command.arg("--vm-exec").arg(sandbox_guest_init_path());
@@ -5922,14 +5916,15 @@ fn parse_registry_reference(image_ref: &str) -> Result<Reference, Status> {
 
 /// Try to connect to a local container engine (Docker or Podman).
 ///
-/// Tries Docker first (`connect_with_local_defaults`, which respects
-/// `DOCKER_HOST`). If Docker is unavailable, falls back to the Podman
-/// socket, which exposes a Docker-compatible API.
+/// Check Docker's usual local sockets before Podman's compatible API.
 async fn connect_local_container_engine() -> Option<Docker> {
-    if let Ok(docker) = Docker::connect_with_local_defaults()
-        && docker.ping().await.is_ok()
-    {
-        return Some(docker);
+    for socket in openshell_container_runtime::docker_socket_candidates() {
+        if let Some(path) = socket.to_str()
+            && let Ok(docker) = Docker::connect_with_unix(path, 120, bollard::API_DEFAULT_VERSION)
+            && docker.ping().await.is_ok()
+        {
+            return Some(docker);
+        }
     }
 
     let podman_socket = detect_podman_socket()?;
@@ -6242,36 +6237,36 @@ fn linux_oci_arch() -> &'static str {
     }
 }
 
-#[allow(clippy::result_large_err)]
-fn registry_auth(image_ref: &str) -> Result<RegistryAuth, Status> {
-    let username = env_non_empty("OPENSHELL_REGISTRY_USERNAME");
-    let token = env_non_empty("OPENSHELL_REGISTRY_TOKEN");
-
-    match token {
-        Some(token) => {
-            let username = match username {
-                Some(username) => username,
-                None if image_reference_registry_host(image_ref)
-                    .eq_ignore_ascii_case("ghcr.io") =>
-                {
-                    "__token__".to_string()
-                }
-                None => {
-                    return Err(Status::failed_precondition(
-                        "OPENSHELL_REGISTRY_USERNAME is required when OPENSHELL_REGISTRY_TOKEN is set for non-GHCR registries",
-                    ));
-                }
-            };
-            Ok(RegistryAuth::Basic(username, token))
+async fn registry_auth(config: &VmDriverConfig, image_ref: &str) -> Result<RegistryAuth, Status> {
+    let Some(path) = &config.registry_token_file else {
+        return Ok(RegistryAuth::Anonymous);
+    };
+    let username = match config
+        .registry_username
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        Some(name) => name,
+        None if image_reference_registry_host(image_ref).eq_ignore_ascii_case("ghcr.io") => {
+            "__token__"
         }
-        None => Ok(RegistryAuth::Anonymous),
+        None => {
+            return Err(Status::failed_precondition(
+                "registry_username is required with registry_token_file for non-GHCR registries",
+            ));
+        }
+    };
+    let token = tokio::fs::read_to_string(path).await.map_err(|err| {
+        Status::failed_precondition(format!(
+            "read registry_token_file '{}': {err}",
+            path.display()
+        ))
+    })?;
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(Status::failed_precondition("registry_token_file is empty"));
     }
-}
-
-fn env_non_empty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
+    Ok(RegistryAuth::Basic(username.to_owned(), token.to_owned()))
 }
 
 fn image_reference_registry_host(image_ref: &str) -> &str {
@@ -6351,7 +6346,9 @@ impl VmDriver {
                 )
                 .await
             })
-            .buffer_unordered(registry_layer_download_concurrency())
+            .buffer_unordered(registry_layer_download_concurrency(
+                self.config.image_pull_concurrency,
+            ))
             .try_collect::<Vec<_>>()
             .await?;
         layers.sort_by_key(|layer| layer.index);
@@ -7376,18 +7373,10 @@ fn prepared_image_cache_identity(image_identity: &str, config: &VmDriverConfig) 
     )
 }
 
-fn registry_layer_download_concurrency() -> usize {
-    let value = std::env::var("OPENSHELL_VM_IMAGE_PULL_CONCURRENCY").ok();
-    registry_layer_download_concurrency_value(value.as_deref())
-}
-
-fn registry_layer_download_concurrency_value(value: Option<&str>) -> usize {
-    value
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .map_or(DEFAULT_REGISTRY_LAYER_DOWNLOAD_CONCURRENCY, |value| {
-            value.min(MAX_REGISTRY_LAYER_DOWNLOAD_CONCURRENCY)
-        })
+fn registry_layer_download_concurrency(value: Option<std::num::NonZeroUsize>) -> usize {
+    value.map_or(DEFAULT_REGISTRY_LAYER_DOWNLOAD_CONCURRENCY, |n| {
+        n.get().min(MAX_REGISTRY_LAYER_DOWNLOAD_CONCURRENCY)
+    })
 }
 
 fn sanitize_image_identity(image_identity: &str) -> String {
@@ -12720,7 +12709,7 @@ mod tests {
         let err = config
             .tls_paths()
             .expect_err("https endpoint should require TLS materials");
-        assert!(err.contains("OPENSHELL_VM_TLS_CA"));
+        assert!(err.contains("openshell.gateway.guest_tls_ca"));
     }
 
     #[tokio::test]
@@ -13221,19 +13210,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    #[tokio::test]
+    async fn registry_token_is_read_from_the_configured_file_at_pull_time() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let config = VmDriverConfig {
+            registry_token_file: Some(file.path().into()),
+            ..VmDriverConfig::default()
+        };
+        let image = "ghcr.io/example/image:latest";
+        assert!(registry_auth(&config, image).await.is_err());
+        std::fs::write(file.path(), "example-token\n").unwrap();
+        let auth = registry_auth(&config, image).await.unwrap();
+        assert!(matches!(auth, RegistryAuth::Basic(user, token)
+            if user == "__token__" && token == "example-token"));
+        assert!(
+            registry_auth(&config, "example.org/image:latest")
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn registry_layer_download_concurrency_is_bounded() {
         assert_eq!(
-            registry_layer_download_concurrency_value(None),
+            registry_layer_download_concurrency(None),
             DEFAULT_REGISTRY_LAYER_DOWNLOAD_CONCURRENCY
         );
         assert_eq!(
-            registry_layer_download_concurrency_value(Some("0")),
-            DEFAULT_REGISTRY_LAYER_DOWNLOAD_CONCURRENCY
+            registry_layer_download_concurrency(std::num::NonZeroUsize::new(8)),
+            8
         );
-        assert_eq!(registry_layer_download_concurrency_value(Some("8")), 8);
         assert_eq!(
-            registry_layer_download_concurrency_value(Some("999")),
+            registry_layer_download_concurrency(std::num::NonZeroUsize::new(999)),
             MAX_REGISTRY_LAYER_DOWNLOAD_CONCURRENCY
         );
     }

@@ -1,6 +1,6 @@
 # openshell-driver-podman
 
-The Podman compute driver runs as a subprocess of the gateway and uses the native libpod
+The Podman compute driver runs inside `openshelld` and uses the native libpod
 REST API over a Unix socket. Each sandbox has two independent containers:
 
 - `openshell-sandbox` owns the agent process in the workload container.
@@ -98,9 +98,7 @@ Set `sandbox_bin_path` to the host path of the static Linux
 the gateway and supervisor. The driver checks the ELF header only and
 cannot detect a version mismatch.
 
-`OPENSHELL_SANDBOX_BIN_PATH` overrides the table, and the standalone
-driver's `--sandbox-bin-path` flag takes precedence over both. Restart the
-driver after replacing the file.
+Restart `openshelld` after replacing the file.
 
 At startup the driver copies the binary into
 `$XDG_DATA_HOME/openshell/podman-sandbox/`, keyed by its SHA-256.
@@ -176,15 +174,13 @@ When `[openshell.gateway.otlp.agent]` is enabled, the driver sets
 agent trace relay. On Podman Machine it rewrites a loopback agent endpoint to
 the desktop host, as it does for the supervisor's trace endpoint.
 
-## Launched mode
+## Configuration
 
-```text
-openshell-driver-podman serve --bind-socket <path> --expected-peer-pid <pid> --log-level <level>   < table.toml
-openshell-driver-podman preflight                                                                  < table.toml
-```
+Set `socket_path` to use a specific Podman API socket. With no path configured,
+the driver probes local sockets and asks Podman for its default connection.
+This includes rootless sockets and forwarded Podman Machine sockets.
 
-The gateway passes the `[openshell.drivers.podman]` table on stdin and gateway metadata in a `Configure` call (`proto/driver_launch.proto`). `settings_from_table` in `src/config.rs` is the only place the table is parsed and validated.
-
-`serve` resolves the Podman socket from `OPENSHELL_PODMAN_SOCKET`, `socket_path`, or discovery, and pings it before it binds. The ping gets 20 seconds, so the gateway, which waits 30 seconds for a driver to start, receives the report instead of killing the driver. It exits 69 when Podman is not reachable and 78 when the table is invalid. Until `Configure` succeeds, `ComputeDriver` calls return `UNAVAILABLE` and the driver creates no networks, volumes, or secrets. `preflight` validates the table without contacting Podman.
-
-The gateway port and name, supervisor image override, and OTLP settings come from `Configure`. The supervisor image override takes precedence over the table. The gateway supplies `gateway_port` and the CA, so the table rejects `gateway_port`, `guest_tls_ca` and the admission keys (`allow_driver_config`, `resource_admission`), which the gateway delivers in `Configure`. `grpc_endpoint` remains an optional override, and an `https://` endpoint needs the gateway CA.
+`openshelld` reads `[openshell.drivers.podman]` from the gateway configuration.
+The gateway supplies the listener address, CA, admission policy, destination
+trust and OTLP settings. Validate the configuration with
+`openshelld config preflight --config gateway.toml`.

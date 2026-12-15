@@ -22,9 +22,6 @@ pub fn detect_socket() -> Option<PathBuf> {
 
 fn socket_candidates() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Some(path) = env_var_nonempty("OPENSHELL_PODMAN_SOCKET") {
-        candidates.push(PathBuf::from(path));
-    }
     if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
         candidates.push(PathBuf::from(runtime_dir).join("podman/podman.sock"));
     }
@@ -46,17 +43,6 @@ fn socket_candidates() -> Vec<PathBuf> {
 fn discover_socket() -> Option<PathBuf> {
     let stdout = run_podman_capture(&["info", "--format", "json"])?;
 
-    // A successful `podman info` proves this explicit socket is usable. A named
-    // connection has higher precedence, so only honor CONTAINER_HOST directly
-    // when no CONTAINER_CONNECTION is set.
-    if env_var_nonempty("CONTAINER_CONNECTION").is_none()
-        && let Some(path) = env_var_nonempty("CONTAINER_HOST")
-            .as_deref()
-            .and_then(unix_url_socket_path)
-    {
-        return Some(path);
-    }
-
     let info: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
     if !info["host"]["serviceIsRemote"].as_bool().unwrap_or(false) {
         return parse_info_socket(&info);
@@ -66,12 +52,8 @@ fn discover_socket() -> Option<PathBuf> {
 }
 
 fn discover_machine_socket() -> Option<PathBuf> {
-    let connections = connection_list();
-    let active = active_machine(
-        env_var_nonempty("CONTAINER_CONNECTION").as_deref(),
-        env_var_nonempty("CONTAINER_HOST").as_deref(),
-        connections.as_ref(),
-    )?;
+    let active = default_machine_connection(connection_list().as_ref())
+        .unwrap_or_else(|| "podman-machine-default".to_string());
     machine_inspect_targets(&active)
         .into_iter()
         .find_map(|name| {
@@ -79,22 +61,6 @@ fn discover_machine_socket() -> Option<PathBuf> {
             let machines: serde_json::Value = serde_json::from_slice(&stdout).ok()?;
             parse_machine_socket(&machines)
         })
-}
-
-fn active_machine(
-    container_connection: Option<&str>,
-    container_host: Option<&str>,
-    connections: Option<&serde_json::Value>,
-) -> Option<String> {
-    if let Some(name) = container_connection.filter(|name| !name.trim().is_empty()) {
-        return Some(name.to_string());
-    }
-    if let Some(host) = container_host.filter(|host| !host.trim().is_empty()) {
-        // An explicit non-machine endpoint must not fall back to an unrelated
-        // local machine.
-        return connection_name_for_uri(connections?, host);
-    }
-    default_machine_connection(connections).or_else(|| Some("podman-machine-default".to_string()))
 }
 
 fn machine_inspect_targets(connection: &str) -> Vec<String> {
@@ -124,18 +90,6 @@ fn default_machine_connection(connections: Option<&serde_json::Value>) -> Option
         .map(str::to_string)
 }
 
-fn connection_name_for_uri(connections: &serde_json::Value, uri: &str) -> Option<String> {
-    connections
-        .as_array()?
-        .iter()
-        .find(|connection| {
-            connection["IsMachine"].as_bool().unwrap_or(false)
-                && connection["URI"].as_str() == Some(uri)
-        })
-        .and_then(|connection| connection["Name"].as_str())
-        .map(str::to_string)
-}
-
 fn parse_info_socket(info: &serde_json::Value) -> Option<PathBuf> {
     let path = info["host"]["remoteSocket"]["path"].as_str()?;
     unix_url_socket_path(path).or_else(|| (!path.is_empty()).then(|| PathBuf::from(path)))
@@ -151,12 +105,6 @@ fn unix_url_socket_path(url: &str) -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
-fn env_var_nonempty(key: &str) -> Option<String> {
-    std::env::var(key)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-}
-
 fn run_podman_capture(args: &[&str]) -> Option<Vec<u8>> {
     run_bounded_command("podman", args, DISCOVERY_TIMEOUT)
 }
@@ -170,6 +118,8 @@ fn run_bounded_command(program: &str, args: &[&str], timeout: Duration) -> Optio
     let mut command = Command::new(program);
     command
         .args(args)
+        .env_remove("CONTAINER_HOST")
+        .env_remove("CONTAINER_CONNECTION")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -278,44 +228,12 @@ mod tests {
             {"Name": "remote", "URI": "ssh://remote", "Default": false, "IsMachine": false}
         ]);
         assert_eq!(
-            active_machine(Some("team-machine-root"), None, Some(&connections)),
-            Some("team-machine-root".to_string())
-        );
-        assert_eq!(
             machine_inspect_targets("team-machine-root"),
             ["team-machine-root", "team-machine"]
         );
         assert_eq!(
-            active_machine(None, None, Some(&connections)),
+            default_machine_connection(Some(&connections)),
             Some("team-machine-root".to_string())
-        );
-    }
-
-    #[test]
-    fn explicit_non_machine_endpoint_does_not_guess_a_machine() {
-        let connections = json!([
-            {"Name": "local", "URI": "ssh://local", "Default": true, "IsMachine": true},
-            {"Name": "remote", "URI": "ssh://remote", "Default": false, "IsMachine": false}
-        ]);
-        assert_eq!(
-            active_machine(None, Some("ssh://remote"), Some(&connections)),
-            None
-        );
-    }
-
-    #[test]
-    fn container_host_maps_to_the_matching_machine_connection() {
-        let connections = json!([
-            {"Name": "work", "URI": "ssh://core@127.0.0.1:5555/run/podman.sock", "Default": false, "IsMachine": true},
-            {"Name": "podman-machine-default", "URI": "ssh://core@127.0.0.1:4444/run/podman.sock", "Default": true, "IsMachine": true}
-        ]);
-        assert_eq!(
-            active_machine(
-                None,
-                Some("ssh://core@127.0.0.1:5555/run/podman.sock"),
-                Some(&connections),
-            ),
-            Some("work".to_string())
         );
     }
 

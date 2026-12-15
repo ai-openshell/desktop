@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Smoke test: start the gateway with the VM driver, create a sandbox, then
-# signal the gateway (SIGTERM then SIGKILL) and verify that no driver,
+# signal the gateway (SIGTERM then SIGKILL) and verify that no
 # launcher or libkrun worker processes survive.
 #
 # Exit codes:
@@ -36,16 +36,14 @@ cleanup_stray() {
 }
 trap cleanup_stray EXIT
 
-build_binaries() {
-    echo "==> Ensuring binaries are built"
-    if [ ! -x "$ROOT/target/debug/openshell-gateway" ] || [ ! -x "$ROOT/target/debug/openshell-driver-vm" ]; then
-        cargo build -p openshell-gateway -p openshell-driver-vm >&2
-    fi
+build_daemon() {
+    OPENSHELL_VM_RUNTIME_COMPRESSED_DIR="$ROOT/target/vm-runtime-compressed" \
+        cargo build -p openshell-desktop --bin openshelld >&2
     if [ "$(uname -s)" = "Darwin" ]; then
         codesign \
             --entitlements "$ROOT/crates/openshell-driver-vm/entitlements.plist" \
             --force -s - \
-            "$ROOT/target/debug/openshell-driver-vm" >/dev/null 2>&1 || true
+            "$ROOT/target/debug/openshelld" >/dev/null 2>&1 || true
     fi
 }
 
@@ -60,20 +58,17 @@ version = 2
 
 [openshell.gateway]
 compute_driver = "vm"
-driver_dir = "$ROOT/target/debug"
 disable_tls = true
 
 [openshell.drivers.vm]
+sandbox_bin_path = "$OPENSHELL_SANDBOX_BIN_PATH"
 grpc_endpoint = "http://host.containers.internal:$PORT"
 state_dir = "$STATE_DIR"
 EOF
     OPENSHELL_SERVER_PORT="$PORT" \
     OPENSHELL_HEALTH_PORT="$health_port" \
     OPENSHELL_DB_URL="sqlite:$STATE_DIR/openshell.db" \
-    OPENSHELL_COMPUTE_DRIVER=vm \
-    OPENSHELL_GATEWAY_CONFIG="$config" \
-    OPENSHELL_VM_RUNTIME_COMPRESSED_DIR="$ROOT/target/vm-runtime-compressed" \
-    nohup "$ROOT/target/debug/openshell-gateway" --disable-tls \
+    nohup "$ROOT/target/debug/openshelld" --config "$config" \
         > "$LOG" 2>&1 &
     GATEWAY_PID=$!
     echo "gateway pid=$GATEWAY_PID"
@@ -98,18 +93,18 @@ EOF
 create_sandbox() {
     echo "==> Creating sandbox (long-running)"
     mkdir -p "$XDG"
-    XDG_CONFIG_HOME="$XDG" "$ROOT/scripts/bin/openshell" gateway add \
+    XDG_CONFIG_HOME="$XDG" openshell gateway add \
         --name vm-orphan http://127.0.0.1:"$PORT" >/dev/null
-    XDG_CONFIG_HOME="$XDG" "$ROOT/scripts/bin/openshell" gateway select vm-orphan >/dev/null
+    XDG_CONFIG_HOME="$XDG" openshell gateway select vm-orphan >/dev/null
 
     # Run the CLI in the background; it blocks waiting for sleep to finish.
-    XDG_CONFIG_HOME="$XDG" "$ROOT/scripts/bin/openshell" sandbox create \
+    XDG_CONFIG_HOME="$XDG" openshell sandbox create \
         --name "orphan-$$" -- sleep 99999 \
         > "$LOG.create" 2>&1 &
     CLI_PID=$!
 
     for _ in $(seq 1 60); do
-        if pgrep -f "openshell-vm-orphan-$$|$STATE_DIR/sandboxes/" >/dev/null 2>&1; then
+        if pgrep -f "$STATE_DIR/sandboxes/" >/dev/null 2>&1; then
             echo "sandbox came up (cli pid=$CLI_PID)"
             return 0
         fi
@@ -182,12 +177,8 @@ run_scenario() {
 }
 
 main() {
-    build_binaries
+    build_daemon
     local overall=0
-
-    # Clean starting state.
-    pkill -9 -f 'openshell-gateway|openshell-driver-vm' 2>/dev/null || true
-    sleep 1
 
     if ! run_scenario TERM "graceful SIGTERM"; then
         overall=1

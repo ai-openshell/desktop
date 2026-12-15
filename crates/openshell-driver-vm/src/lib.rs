@@ -50,8 +50,8 @@ pub use lifecycle::{
 };
 #[cfg(feature = "compute-driver")]
 pub use runtime::{
-    VM_RUNTIME_DIR_ENV, VmBackend, VmLaunchConfig, VmMount, VsockPortMap, configured_runtime_dir,
-    run_vm, validate_runtime_dir,
+    VmBackend, VmLaunchConfig, VmMount, VsockPortMap, configured_runtime_dir, run_vm,
+    validate_runtime_dir,
 };
 #[cfg(feature = "compute-driver")]
 pub use sandbox_binary::validate_sandbox_bin_path;

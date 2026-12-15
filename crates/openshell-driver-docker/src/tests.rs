@@ -4295,28 +4295,6 @@ fn docker_guest_tls_paths_allows_plain_http_without_tls_flags() {
     assert!(result.is_none());
 }
 
-#[test]
-fn the_sandbox_bin_path_override_wins_over_the_table() {
-    let mut config = DockerComputeConfig {
-        sandbox_bin_path: Some("/table/openshell-sandbox".into()),
-        ..Default::default()
-    };
-
-    config.override_sandbox_bin_path(None);
-    config.override_sandbox_bin_path(Some(PathBuf::new()));
-    assert_eq!(
-        config.sandbox_bin_path,
-        Some("/table/openshell-sandbox".into()),
-        "an absent or empty override keeps the table's value"
-    );
-
-    config.override_sandbox_bin_path(Some("/flag/openshell-sandbox".into()));
-    assert_eq!(
-        config.sandbox_bin_path,
-        Some("/flag/openshell-sandbox".into())
-    );
-}
-
 #[tokio::test]
 async fn load_sandbox_binary_returns_the_bytes_of_a_linux_elf_file() {
     let dir = TempDir::new().unwrap();
@@ -4343,7 +4321,7 @@ async fn load_sandbox_binary_rejects_a_missing_or_non_elf_file() {
 
 #[test]
 fn default_docker_supervisor_image_uses_quay_repo() {
-    let image = openshell_core::config::default_supervisor_image();
+    let image = openshell_container_runtime::default_supervisor_image();
     assert!(
         image.starts_with("quay.io/ai-openshell/supervisor:"),
         "unexpected default image reference: {image}",

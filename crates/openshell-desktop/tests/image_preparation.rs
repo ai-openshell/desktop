@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-#![cfg(feature = "compute-driver")]
+#![cfg(feature = "driver-vm")]
 #![allow(unsafe_code)]
 
 use std::fs::{self, File};
@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
+use nix::libc;
 use openshell_driver_vm::VmDriverConfig;
 
 /// Exercise the actual worker entry point and a real sparse-file copy without
@@ -86,7 +87,7 @@ fn worker_overlay_case(interrupt_retry: bool) {
         .unwrap(),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_openshell-driver-vm"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_openshelld"));
     command
         .arg("--internal-prepare-image")
         .arg(&request)
@@ -280,7 +281,7 @@ fn spawn_overlay_fixture(
         .unwrap(),
     )
     .unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_openshell-driver-vm"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_openshelld"));
     command
         .arg("--internal-prepare-image")
         .arg(request)

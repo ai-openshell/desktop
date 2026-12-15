@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
-use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
+use openshell_driver_vm::settings::{VmSettings, settings_from_table};
 use openshell_driver_vm::{
     VmDriver, VmDriverConfig, configured_runtime_dir, validate_runtime_dir,
     validate_sandbox_bin_path,
@@ -35,8 +35,7 @@ fn parse_table(table: &toml::map::Map<String, toml::Value>) -> Result<VmSettings
     crate::drivers::strip_gateway_owned_keys(&mut table);
     let rendered = toml::to_string(&table)
         .map_err(|error| Error::config(format!("invalid vm driver table: {error}")))?;
-    settings_with_environment(&rendered, &|name| std::env::var(name).ok())
-        .map_err(|error| Error::config(error.to_string()))
+    settings_from_table(&rendered).map_err(|error| Error::config(error.to_string()))
 }
 
 fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
@@ -44,11 +43,11 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         Ok(settings) => settings,
         Err(error) => return DriverDetection::InvalidConfig(error.to_string()),
     };
-    check_availability(settings.sandbox_bin_path.as_deref())
+    check_availability(&settings)
 }
 
-fn check_availability(sandbox_bin_path: Option<&std::path::Path>) -> DriverDetection {
-    if let Err(reason) = validate_sandbox_bin_path(sandbox_bin_path) {
+fn check_availability(settings: &VmSettings) -> DriverDetection {
+    if let Err(reason) = validate_sandbox_bin_path(settings.sandbox_bin_path.as_deref()) {
         return DriverDetection::Unavailable(reason);
     }
 
@@ -57,32 +56,12 @@ fn check_availability(sandbox_bin_path: Option<&std::path::Path>) -> DriverDetec
         return DriverDetection::Unavailable(format!("KVM is not accessible at /dev/kvm: {error}"));
     }
 
-    match configured_runtime_dir().and_then(|dir| validate_runtime_dir(&dir)) {
+    match configured_runtime_dir(settings.runtime_dir.as_deref())
+        .and_then(|dir| validate_runtime_dir(&dir))
+    {
         Ok(()) => DriverDetection::Available(None),
         Err(reason) => DriverDetection::Unavailable(reason),
     }
-}
-
-fn gpu_settings_from_env() -> Result<(bool, u32, u8)> {
-    let enabled = std::env::var("OPENSHELL_VM_GPU").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes"
-        )
-    });
-    let mem_mib = match std::env::var("OPENSHELL_VM_GPU_MEM_MIB") {
-        Ok(raw) => raw.parse::<u32>().map_err(|error| {
-            Error::config(format!("invalid OPENSHELL_VM_GPU_MEM_MIB '{raw}': {error}"))
-        })?,
-        Err(_) => 8192,
-    };
-    let vcpus = match std::env::var("OPENSHELL_VM_GPU_VCPUS") {
-        Ok(raw) => raw.parse::<u8>().map_err(|error| {
-            Error::config(format!("invalid OPENSHELL_VM_GPU_VCPUS '{raw}': {error}"))
-        })?,
-        Err(_) => 4,
-    };
-    Ok((enabled, mem_mib, vcpus))
 }
 
 #[derive(Clone, Copy)]
@@ -110,7 +89,6 @@ impl ComputeDriverFactory for VmFactory {
     fn validate_config(&self, context: ComputeDriverConfigContext<'_>) -> Result<()> {
         self.admission_policy(context)?;
         let _ = parse_table(&context.driver_table()?)?;
-        let _ = gpu_settings_from_env()?;
         Ok(())
     }
 
@@ -118,7 +96,6 @@ impl ComputeDriverFactory for VmFactory {
         crate::drivers::require_guest_tls_for_local_driver(&context, "vm")?;
         let admission = self.admission_policy(context.config_context())?;
         let settings = parse_table(&context.config_context().driver_table()?)?;
-        let (gpu_enabled, gpu_mem_mib, gpu_vcpus) = gpu_settings_from_env()?;
 
         let tls_enabled = context.guest_tls_ca().is_some();
         let grpc_endpoint = if settings.grpc_endpoint.trim().is_empty() {
@@ -170,9 +147,14 @@ impl ComputeDriverFactory for VmFactory {
             provider_spiffe_workload_api_tcp_endpoint: settings
                 .provider_spiffe_workload_api_tcp_endpoint,
             provider_spiffe_allow_guest_tcp: settings.provider_spiffe_allow_guest_tcp,
-            gpu_enabled,
-            gpu_mem_mib,
-            gpu_vcpus,
+            gpu_enabled: settings.gpu,
+            gpu_mem_mib: settings.gpu_mem_mib,
+            gpu_vcpus: settings.gpu_vcpus,
+            runtime_dir: settings.runtime_dir,
+            supervisor_bin_path: settings.supervisor_bin_path,
+            image_pull_concurrency: settings.image_pull_concurrency,
+            registry_username: settings.registry_username,
+            registry_token_file: settings.registry_token_file,
             sandbox_uid: settings.sandbox_uid,
             sandbox_gid: settings.sandbox_gid,
             rootfs_tar_staging_dir: settings.rootfs_tar_staging_dir,
@@ -200,7 +182,10 @@ mod tests {
         let script = dir.path().join("openshell-sandbox");
         std::fs::write(&script, b"#!/bin/sh\n").unwrap();
 
-        let DriverDetection::Unavailable(reason) = check_availability(Some(&script)) else {
+        let DriverDetection::Unavailable(reason) = check_availability(&VmSettings {
+            sandbox_bin_path: Some(script),
+            ..VmSettings::default()
+        }) else {
             panic!("a non-ELF sandbox binary must make the driver unavailable");
         };
         assert!(reason.contains("sandbox_bin_path"), "{reason}");

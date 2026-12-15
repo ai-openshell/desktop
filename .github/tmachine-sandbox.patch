@@ -25,8 +25,30 @@ diff --git a/tests/tmachine/ansible/playbooks/openshell.yaml b/tests/tmachine/an
 diff --git a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway.service.j2 b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway.service.j2
 --- a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway.service.j2
 +++ b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway.service.j2
-@@ -12,3 +12,3 @@
+@@ -11,6 +11,4 @@
+ Group={{ openshell_gateway_user }}
  Environment=HOME={{ openshell_gateway_home }}
 -Environment=OPENSHELL_SANDBOX_RUNTIME_IMAGE=docker.io/openshell/sandbox:tmachine
-+Environment=OPENSHELL_SANDBOX_BIN_PATH=/usr/local/bin/openshell-sandbox
- Environment=OPENSHELL_SUPERVISOR_IMAGE=docker.io/openshell/supervisor:tmachine
+-Environment=OPENSHELL_SUPERVISOR_IMAGE=docker.io/openshell/supervisor:tmachine
+ {% block service %}{% endblock %}
+ ExecStart=openshell-gateway --config /etc/openshell/gateway.toml
+diff --git a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-docker.toml.j2 b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-docker.toml.j2
+--- a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-docker.toml.j2
++++ b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-docker.toml.j2
+@@ -5,4 +5,6 @@
+ [openshell.drivers.docker]
+ socket_path = "{{ openshell_runtime_socket }}"
++sandbox_bin_path = "/usr/local/bin/openshell-sandbox"
++supervisor_image = "docker.io/openshell/supervisor:tmachine"
+ image_pull_policy = "if_not_present"
+ sandbox_label = "openshell"
+diff --git a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-podman.toml.j2 b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-podman.toml.j2
+--- a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-podman.toml.j2
++++ b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-podman.toml.j2
+@@ -5,4 +5,6 @@
+ [openshell.drivers.podman]
+ socket_path = "{{ openshell_runtime_socket }}"
++sandbox_bin_path = "/usr/local/bin/openshell-sandbox"
++supervisor_image = "docker.io/openshell/supervisor:tmachine"
+ image_pull_policy = "if_not_present"
+ network_name = "openshell"

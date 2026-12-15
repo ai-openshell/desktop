@@ -3,9 +3,8 @@
 
 //! Internal worker entrypoints spawned by [`crate::VmDriver`].
 //!
-//! Both `openshell-driver-vm` and composite binaries such as `openshelld`
-//! dispatch `--internal-run-vm` and `--internal-prepare-image` through this
-//! module so VM launcher and image preparation subprocesses behave identically.
+//! `openshelld` re-executes itself with `--internal-run-vm` or
+//! `--internal-prepare-image` to run these workers.
 
 use std::path::PathBuf;
 
@@ -24,6 +23,9 @@ pub struct InternalWorkerArgs {
 
     #[arg(long)]
     pub internal_prepare_image: Option<PathBuf>,
+
+    #[arg(long)]
+    pub vm_runtime_dir: Option<PathBuf>,
 
     #[arg(long = "vm-root-disk", alias = "vm-rootfs")]
     pub vm_root_disk: Option<PathBuf>,
@@ -100,7 +102,8 @@ pub fn is_prepare_image_invocation(args: &[String]) -> bool {
 /// `libkrun`'s `fork(2)` strictly single-threaded.
 pub fn run_vm_from_args(args: &[String]) -> Result<(), String> {
     let parsed = InternalWorkerArgs::try_parse_from(args).map_err(|err| err.to_string())?;
-    maybe_reexec_internal_vm_with_runtime_env()?;
+    #[cfg(target_os = "macos")]
+    maybe_reexec_internal_vm_with_runtime_env(parsed.vm_runtime_dir.as_deref())?;
     let config = build_vm_launch_config(&parsed)?;
     run_vm(&config)
 }
@@ -146,6 +149,7 @@ pub fn build_vm_launch_config(args: &InternalWorkerArgs) -> Result<VmLaunchConfi
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(VmLaunchConfig {
+        runtime_dir: args.vm_runtime_dir.clone(),
         root_disk,
         overlay_disk,
         image_disk,
@@ -212,7 +216,7 @@ pub fn parse_vm_mount_arg(arg: &str) -> Result<VmMount, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
+fn maybe_reexec_internal_vm_with_runtime_env(path: Option<&std::path::Path>) -> Result<(), String> {
     use std::os::unix::process::CommandExt as _;
 
     const REEXEC_ENV: &str = "__OPENSHELL_DRIVER_VM_REEXEC";
@@ -221,7 +225,7 @@ pub fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
         return Ok(());
     }
 
-    let runtime_dir = crate::configured_runtime_dir()?;
+    let runtime_dir = crate::configured_runtime_dir(path)?;
     let runtime_str = runtime_dir.to_string_lossy();
     let needs_reexec = std::env::var_os("DYLD_LIBRARY_PATH")
         .is_none_or(|value| !value.to_string_lossy().contains(runtime_str.as_ref()));
@@ -241,14 +245,7 @@ pub fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
     let err = std::process::Command::new(exe)
         .args(&args)
         .env("DYLD_LIBRARY_PATH", &joined)
-        .env(crate::VM_RUNTIME_DIR_ENV, runtime_dir)
         .env(REEXEC_ENV, "1")
         .exec();
     Err(format!("failed to re-exec with runtime env: {err}"))
-}
-
-#[cfg(not(target_os = "macos"))]
-#[allow(clippy::unnecessary_wraps)]
-pub fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
-    Ok(())
 }

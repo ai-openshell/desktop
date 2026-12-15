@@ -1,16 +1,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! What a gateway-launched Docker driver needs before it serves: the one place
-//! the operator's table is parsed, and the backend check.
+//! TOML settings for the in-process Docker driver.
 
-use bollard::Docker;
+use crate::DockerComputeConfig;
 
-use crate::{DockerComputeConfig, detect_socket};
-
-/// Settings the gateway supplies through `Configure`, or owns itself, so the
-/// table cannot set them. The standalone driver still takes some as flags, so
-/// the struct keeps the fields.
+/// The gateway supplies these values separately from the driver's table.
 const GATEWAY_SUPPLIED_KEYS: &[&str] = &[
     "allow_driver_config",
     "resource_admission",
@@ -42,33 +37,6 @@ pub fn settings_from_table(table: &str) -> Result<DockerComputeConfig, String> {
     }
     config.validate_table().map_err(|error| error.to_string())?;
     Ok(config)
-}
-
-/// Check that Docker is reachable with `config`: resolve the socket (the
-/// configured one, else the first responsive one) and ping it. Creates
-/// nothing.
-pub async fn check_backend(config: &DockerComputeConfig) -> Result<(), String> {
-    let socket = config
-        .socket_path
-        .clone()
-        .or_else(detect_socket)
-        .ok_or_else(|| {
-            "no responsive Docker API socket found; set DOCKER_HOST or configure socket_path"
-                .to_string()
-        })?;
-    let socket = socket.to_str().ok_or_else(|| {
-        format!(
-            "Docker socket path is not valid UTF-8: {}",
-            socket.display()
-        )
-    })?;
-    let docker = Docker::connect_with_socket(socket, 30, bollard::API_DEFAULT_VERSION)
-        .map_err(|error| format!("failed to create Docker client: {error}"))?;
-    docker
-        .ping()
-        .await
-        .map(|_| ())
-        .map_err(|error| format!("Docker is not reachable at {socket}: {error}"))
 }
 
 #[cfg(test)]
@@ -129,12 +97,5 @@ mod tests {
         let error =
             settings_from_table("sandbox_bin_path = \"/a\"\nsupervisor_bin = \"/b\"").unwrap_err();
         assert!(error.contains("sandbox_bin_path"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn an_unreachable_socket_is_reported_not_created() {
-        let config = settings_from_table("socket_path = \"/nonexistent/docker.sock\"").unwrap();
-        let error = check_backend(&config).await.unwrap_err();
-        assert!(error.contains("/nonexistent/docker.sock"), "{error}");
     }
 }

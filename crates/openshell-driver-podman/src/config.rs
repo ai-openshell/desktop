@@ -181,32 +181,6 @@ pub struct PodmanComputeConfig {
     /// and upstream verification. Only meaningful with `https_proxy` set; the
     /// bundle must exist and contain at least one certificate.
     pub proxy_ca_bundle: Option<String>,
-    /// Path (on the gateway host) to a PEM CA bundle trusted for direct
-    /// (non-proxied), policy-inspected HTTPS egress to destinations signed by
-    /// a private CA.
-    ///
-    /// Unlike [`proxy_ca_bundle`](Self::proxy_ca_bundle), this applies
-    /// regardless of whether `https_proxy` is configured: it addresses
-    /// supervisors that run as their own container, separate from the
-    /// workload image, and therefore cannot inherit a private CA baked into
-    /// the workload's system trust store. The gateway bind-mounts this file
-    /// read-only into the supervisor container (at
-    /// [`ADDITIONAL_CA_MOUNT_PATH`](openshell_core::driver_utils::ADDITIONAL_CA_MOUNT_PATH))
-    /// and passes its path via `--additional-ca-bundle`. The supervisor folds
-    /// it into its upstream TLS trust store alongside (not instead of) the
-    /// system CA bundle. The bundle must exist and contain at least one
-    /// certificate; this is validated on the gateway host at sandbox-create
-    /// time, not deferred until the supervisor container starts.
-    ///
-    /// Populated only from the `--sandbox-additional-ca-bundle` CLI argument
-    /// (or `OPENSHELL_SANDBOX_ADDITIONAL_CA_BUNDLE`) for standalone drivers.
-    /// Deliberately excluded from driver JSON config (`#[serde(skip)]` +
-    /// `deny_unknown_fields`): gateway-managed deployments must use the
-    /// global `[openshell.supervisor.network]` setting so every driver
-    /// receives the same staged bundle, and a per-driver path in operator
-    /// JSON is rejected instead of silently diverging from it.
-    #[serde(skip)]
-    pub additional_ca_bundle: Option<String>,
     /// AAAA handling for the supervisor's mediated policy DNS (`auto`,
     /// `enabled` or `disabled`). Unset means the supervisor default, `auto`.
     pub policy_dns_ipv6_egress: Option<openshell_core::PolicyDnsIpv6Egress>,
@@ -269,8 +243,6 @@ pub fn parse_id_map_entry(
 /// needs neither the gateway context nor Podman. An empty table selects the
 /// defaults.
 pub fn settings_from_table(table: &str) -> Result<PodmanComputeConfig, String> {
-    // The gateway supplies these through `Configure`. The standalone driver
-    // still takes them as flags, so the struct keeps the fields.
     let keys: toml::Table =
         toml::from_str(table).map_err(|error| format!("invalid podman driver table: {error}"))?;
     if let Some(key) = GATEWAY_SUPPLIED_KEYS
@@ -292,7 +264,7 @@ pub fn settings_from_table(table: &str) -> Result<PodmanComputeConfig, String> {
     Ok(config)
 }
 
-/// Settings the gateway supplies through `Configure` instead of the table.
+/// The gateway supplies these values separately from the driver's table.
 const GATEWAY_SUPPLIED_KEYS: &[&str] = &[
     "gateway_port",
     "guest_tls_ca",
@@ -340,20 +312,10 @@ impl PodmanComputeConfig {
         self.validate_userns_mappings()
     }
 
-    /// Resolve the required binary after applying flag and environment overrides.
     pub fn required_sandbox_bin_path(&self) -> Result<&Path, String> {
         self.sandbox_bin_path.as_deref().ok_or_else(|| {
-            "sandbox_bin_path is required: set it in [openshell.drivers.podman], pass \
-             --sandbox-bin-path, or set OPENSHELL_SANDBOX_BIN_PATH"
-                .to_string()
+            "sandbox_bin_path is required: set it in [openshell.drivers.podman]".to_string()
         })
-    }
-
-    /// Apply the flag or `OPENSHELL_SANDBOX_BIN_PATH` over the table.
-    pub fn override_sandbox_bin_path(&mut self, value: Option<PathBuf>) {
-        if let Some(path) = value.filter(|path| !path.as_os_str().is_empty()) {
-            self.sandbox_bin_path = Some(path);
-        }
     }
 
     /// Supervisor IPv6 egress settings in their shared form.
@@ -441,21 +403,6 @@ impl PodmanComputeConfig {
                     "proxy_ca_bundle is set but no https_proxy is configured".to_string(),
                 ));
             }
-        }
-        // additional_ca_bundle is independent of the corporate proxy setting
-        // above: it applies to direct, inspected egress and has no
-        // https_proxy dependency. Read and validate the actual host file
-        // here (this path is not yet mounted into any container), rather
-        // than only checking it is non-empty: an operator with a mistyped
-        // path or a certificate-free bundle should see a config-validation
-        // error when the driver starts, not a failed/crash-looping sandbox
-        // once the supervisor container starts and tries to read it.
-        if let Some(path) = self.additional_ca_bundle.as_deref() {
-            openshell_core::driver_utils::read_upstream_proxy_ca_bundle_file(
-                path,
-                "additional_ca_bundle",
-            )
-            .map_err(crate::client::PodmanApiError::InvalidInput)?;
         }
         Ok(())
     }
@@ -630,7 +577,7 @@ impl Default for PodmanComputeConfig {
             host_gateway_ip: Self::default_host_gateway_ip(),
             stop_timeout_secs: DEFAULT_PODMAN_STOP_TIMEOUT_SECS,
             sandbox_bin_path: None,
-            supervisor_image: openshell_core::config::default_supervisor_image(),
+            supervisor_image: openshell_container_runtime::default_supervisor_image(),
             guest_tls_ca: None,
             guest_tls_cert: None,
             guest_tls_key: None,
@@ -645,7 +592,6 @@ impl Default for PodmanComputeConfig {
             proxy_auth_allow_insecure: None,
             proxy_connect_by_hostname: None,
             proxy_ca_bundle: None,
-            additional_ca_bundle: None,
             policy_dns_ipv6_egress: None,
             nat64_prefixes: Vec::new(),
             userns: None,
@@ -755,28 +701,6 @@ mod tests {
 
         let error = settings_from_table("sandbox_bin_path = \"\"").unwrap_err();
         assert!(error.contains("sandbox_bin_path"), "{error}");
-    }
-
-    #[test]
-    fn the_sandbox_bin_path_override_wins_over_the_table() {
-        let mut config = PodmanComputeConfig {
-            sandbox_bin_path: Some("/table/openshell-sandbox".into()),
-            ..Default::default()
-        };
-
-        config.override_sandbox_bin_path(None);
-        config.override_sandbox_bin_path(Some(PathBuf::new()));
-        assert_eq!(
-            config.sandbox_bin_path,
-            Some("/table/openshell-sandbox".into()),
-            "an absent or empty override keeps the table's value"
-        );
-
-        config.override_sandbox_bin_path(Some("/flag/openshell-sandbox".into()));
-        assert_eq!(
-            config.sandbox_bin_path,
-            Some("/flag/openshell-sandbox".into())
-        );
     }
 
     #[test]
@@ -1034,67 +958,6 @@ mod tests {
         };
         let err = cfg.validate_proxy_config().unwrap_err();
         assert!(err.to_string().contains("proxy_ca_bundle"), "{err}");
-    }
-
-    #[test]
-    fn validate_configuration_accepts_additional_ca_bundle_without_proxy() {
-        // #3781: unlike proxy_ca_bundle, this must work with no corporate
-        // proxy configured at all.
-        let directory = tempfile::tempdir().unwrap();
-        let ca_path = directory.path().join("additional-ca.pem");
-        std::fs::write(&ca_path, generate_test_ca_pem()).unwrap();
-
-        let cfg = PodmanComputeConfig {
-            additional_ca_bundle: Some(ca_path.to_str().unwrap().to_string()),
-            ..PodmanComputeConfig::default()
-        };
-        assert!(cfg.validate_proxy_config().is_ok());
-        assert!(cfg.https_proxy.is_none());
-    }
-
-    #[test]
-    fn validate_configuration_rejects_empty_additional_ca_bundle() {
-        let cfg = PodmanComputeConfig {
-            additional_ca_bundle: Some("  ".to_string()),
-            ..PodmanComputeConfig::default()
-        };
-        let err = cfg.validate_proxy_config().unwrap_err();
-        assert!(err.to_string().contains("additional_ca_bundle"), "{err}");
-    }
-
-    #[test]
-    fn validate_configuration_rejects_nonexistent_additional_ca_bundle() {
-        // #3781 fix requirement: an operator with a mistyped path must see
-        // this at config-validation time, not a failed sandbox later.
-        let cfg = PodmanComputeConfig {
-            additional_ca_bundle: Some("/nonexistent/additional-ca.pem".to_string()),
-            ..PodmanComputeConfig::default()
-        };
-        let err = cfg.validate_proxy_config().unwrap_err();
-        assert!(err.to_string().contains("additional_ca_bundle"), "{err}");
-    }
-
-    #[test]
-    fn validate_configuration_rejects_certificate_free_additional_ca_bundle() {
-        let directory = tempfile::tempdir().unwrap();
-        let ca_path = directory.path().join("not-a-cert.pem");
-        std::fs::write(&ca_path, "not a certificate\n").unwrap();
-
-        let cfg = PodmanComputeConfig {
-            additional_ca_bundle: Some(ca_path.to_str().unwrap().to_string()),
-            ..PodmanComputeConfig::default()
-        };
-        let err = cfg.validate_proxy_config().unwrap_err();
-        assert!(err.to_string().contains("additional_ca_bundle"), "{err}");
-    }
-
-    /// Generate a real, valid self-signed CA certificate PEM for tests.
-    fn generate_test_ca_pem() -> String {
-        let key_pair = openshell_crypto::pki::generate_keypair().unwrap();
-        let params = rcgen::CertificateParams::new(Vec::new()).unwrap();
-        openshell_crypto::pki::self_signed(params, &key_pair)
-            .unwrap()
-            .pem()
     }
 
     #[test]

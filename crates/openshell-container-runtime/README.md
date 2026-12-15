@@ -1,10 +1,10 @@
 # openshell-container-runtime
 
-Code used only by the desktop compute drivers (Docker, Podman, and VM). It
-moves with those drivers when they leave this repository. Code that the
-gateway, supervisor, or Kubernetes driver also uses does not belong here.
+Code shared by the Docker, Podman and VM drivers.
 
 ## Contents
 
+- Build-time default for the supervisor image.
+- Local Docker socket candidates shared by Docker and the VM image importer.
 - `podman_socket`: Podman API socket discovery for native and machine-backed
   installations.

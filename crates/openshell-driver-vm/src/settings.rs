@@ -2,11 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The operator's `[openshell.drivers.vm]` table.
-//!
-//! [`settings_from_table`] is the only place the table is parsed and
-//! validated. `serve` and `preflight` both call it, so they agree on whether a
-//! table is valid. It has no side effects and needs neither the gateway
-//! context nor the backend.
 
 use std::path::PathBuf;
 
@@ -34,6 +29,14 @@ impl std::error::Error for ConfigError {}
 pub struct VmSettings {
     /// Working directory for VM driver sandbox state.
     pub state_dir: PathBuf,
+    pub runtime_dir: Option<PathBuf>,
+    pub supervisor_bin_path: Option<PathBuf>,
+    pub image_pull_concurrency: Option<std::num::NonZeroUsize>,
+    pub registry_username: Option<String>,
+    pub registry_token_file: Option<PathBuf>,
+    pub gpu: bool,
+    pub gpu_mem_mib: u32,
+    pub gpu_vcpus: u8,
     /// Default sandbox image the driver should use when a request omits one.
     pub default_image: String,
     /// Optional override of the gateway gRPC endpoint the sandbox guest
@@ -95,6 +98,15 @@ impl VmSettings {
 
     /// Checks that need neither the gateway context nor the backend.
     fn validate(&self) -> Result<(), ConfigError> {
+        for (key, path) in [
+            ("runtime_dir", &self.runtime_dir),
+            ("supervisor_bin_path", &self.supervisor_bin_path),
+            ("registry_token_file", &self.registry_token_file),
+        ] {
+            if path.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
+                return Err(ConfigError(format!("{key} must not be empty")));
+            }
+        }
         self.ipv6_egress.validate().map_err(ConfigError)?;
         if !self.grpc_endpoint.trim().is_empty() {
             openshell_driver_sdk::validate_grpc_endpoint(&self.grpc_endpoint)
@@ -175,6 +187,14 @@ impl Default for VmSettings {
     fn default() -> Self {
         Self {
             state_dir: Self::default_state_dir(),
+            runtime_dir: None,
+            supervisor_bin_path: None,
+            image_pull_concurrency: None,
+            registry_username: None,
+            registry_token_file: None,
+            gpu: false,
+            gpu_mem_mib: 8192,
+            gpu_vcpus: 4,
             default_image: openshell_core::image::default_sandbox_image(),
             grpc_endpoint: String::new(),
             bootstrap_image: String::new(),
@@ -201,156 +221,13 @@ impl Default for VmSettings {
 /// Parse and validate the driver table. An empty table is valid and selects
 /// the defaults.
 pub fn settings_from_table(table: &str) -> Result<VmSettings, ConfigError> {
-    settings_with_environment(table, &|_| None)
-}
-
-/// [`settings_from_table`] with the standalone driver's environment fallbacks.
-///
-/// The gateway used to pass only the settings an operator wrote, so a setting
-/// left out of the table fell back to the driver's own environment variable.
-/// Existing installs rely on that, so a setting the table leaves unset still
-/// reads its variable. The table wins when both are set.
-pub fn settings_with_environment(
-    table: &str,
-    env: &dyn Fn(&str) -> Option<String>,
-) -> Result<VmSettings, ConfigError> {
     let mut settings: VmSettings = toml::from_str(table)
         .map_err(|error| ConfigError(format!("invalid vm driver table: {error}")))?;
-    settings.apply_environment(env)?;
     if settings.state_dir.as_os_str().is_empty() {
         settings.state_dir = VmSettings::default_state_dir();
     }
     settings.validate()?;
     Ok(settings)
-}
-
-impl VmSettings {
-    /// Fill settings the table left unset from their environment variables.
-    /// `OPENSHELL_SANDBOX_BIN_PATH` is the exception: it overrides the table.
-    ///
-    /// For `enable_bind_mounts`, `provider_spiffe_allow_guest_tcp` and
-    /// `nat64_prefixes`, a `false` or an empty list in the table cannot be told
-    /// from an omitted key, so the environment can still enable them, as it
-    /// could when the gateway passed flags. #6002 tracks one precedence rule
-    /// for these settings.
-    fn apply_environment(
-        &mut self,
-        env: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<(), ConfigError> {
-        fn parse<T: std::str::FromStr>(name: &str, value: &str) -> Result<T, ConfigError>
-        where
-            T::Err: std::fmt::Display,
-        {
-            value
-                .trim()
-                .parse()
-                .map_err(|error| ConfigError(format!("invalid {name}={value:?}: {error}")))
-        }
-        let get = |name: &str| env(name).filter(|value| !value.trim().is_empty());
-
-        if self.bootstrap_image.trim().is_empty()
-            && let Some(value) = get("OPENSHELL_VM_BOOTSTRAP_IMAGE")
-        {
-            self.bootstrap_image = value;
-        }
-        // The one variable that wins over the table, as it does in the Docker
-        // and Podman drivers.
-        if let Some(value) = get("OPENSHELL_SANDBOX_BIN_PATH") {
-            self.sandbox_bin_path = Some(value.into());
-        }
-        if self.bootstrap_extraction_max_bytes.is_none()
-            && let Some(value) = get("OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES")
-        {
-            self.bootstrap_extraction_max_bytes = Some(parse(
-                "OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES",
-                &value,
-            )?);
-        }
-        if self.sandbox_uid.is_none()
-            && let Some(value) = get("OPENSHELL_VM_SANDBOX_UID")
-        {
-            self.sandbox_uid = Some(parse("OPENSHELL_VM_SANDBOX_UID", &value)?);
-        }
-        if self.sandbox_gid.is_none()
-            && let Some(value) = get("OPENSHELL_VM_SANDBOX_GID")
-        {
-            self.sandbox_gid = Some(parse("OPENSHELL_VM_SANDBOX_GID", &value)?);
-        }
-        if self.rootfs_tar_staging_dir.is_none()
-            && let Some(value) = get("OPENSHELL_VM_ROOTFS_TAR_STAGING_DIR")
-        {
-            self.rootfs_tar_staging_dir = Some(value.into());
-        }
-        if self.rootfs_tar_max_bytes.is_none()
-            && let Some(value) = get("OPENSHELL_VM_ROOTFS_TAR_MAX_BYTES")
-        {
-            self.rootfs_tar_max_bytes = Some(parse("OPENSHELL_VM_ROOTFS_TAR_MAX_BYTES", &value)?);
-        }
-
-        let proxy = &mut self.upstream_proxy;
-        if proxy.https_proxy.is_none() {
-            proxy.https_proxy = get("OPENSHELL_VM_UPSTREAM_PROXY");
-        }
-        if proxy.no_proxy.is_none() {
-            proxy.no_proxy = get("OPENSHELL_VM_UPSTREAM_NO_PROXY");
-        }
-        if proxy.proxy_auth_file.is_none() {
-            proxy.proxy_auth_file = get("OPENSHELL_VM_UPSTREAM_PROXY_AUTH_FILE").map(Into::into);
-        }
-        // These two acknowledge a proxy setting, and the table validation
-        // rejects them when that setting is absent. A `false` in the
-        // environment has always meant "not set", so only `true` sets them.
-        if proxy.proxy_auth_allow_insecure.is_none()
-            && let Some(value) = get("OPENSHELL_VM_UPSTREAM_PROXY_AUTH_ALLOW_INSECURE")
-            && parse::<bool>("OPENSHELL_VM_UPSTREAM_PROXY_AUTH_ALLOW_INSECURE", &value)?
-        {
-            proxy.proxy_auth_allow_insecure = Some(true);
-        }
-        if proxy.proxy_connect_by_hostname.is_none()
-            && let Some(value) = get("OPENSHELL_VM_UPSTREAM_PROXY_CONNECT_BY_HOSTNAME")
-            && parse::<bool>("OPENSHELL_VM_UPSTREAM_PROXY_CONNECT_BY_HOSTNAME", &value)?
-        {
-            proxy.proxy_connect_by_hostname = Some(true);
-        }
-        if self.proxy_ca_bundle.is_none() {
-            self.proxy_ca_bundle = get("OPENSHELL_VM_UPSTREAM_PROXY_CA_BUNDLE").map(Into::into);
-        }
-
-        if self.provider_spiffe_workload_api_tcp_endpoint.is_none() {
-            self.provider_spiffe_workload_api_tcp_endpoint =
-                get("OPENSHELL_PROVIDER_SPIFFE_WORKLOAD_API_TCP_ENDPOINT");
-        }
-        if !self.provider_spiffe_allow_guest_tcp
-            && let Some(value) = get("OPENSHELL_PROVIDER_SPIFFE_ALLOW_GUEST_TCP")
-        {
-            self.provider_spiffe_allow_guest_tcp =
-                parse("OPENSHELL_PROVIDER_SPIFFE_ALLOW_GUEST_TCP", &value)?;
-        }
-        if !self.enable_bind_mounts
-            && let Some(value) = get("OPENSHELL_VM_ENABLE_BIND_MOUNTS")
-        {
-            self.enable_bind_mounts = parse("OPENSHELL_VM_ENABLE_BIND_MOUNTS", &value)?;
-        }
-
-        if self.ipv6_egress.policy_dns_ipv6_egress.is_none()
-            && let Some(value) = get("OPENSHELL_VM_POLICY_DNS_IPV6_EGRESS")
-        {
-            self.ipv6_egress.policy_dns_ipv6_egress =
-                Some(value.trim().parse().map_err(|error| {
-                    ConfigError(format!("OPENSHELL_VM_POLICY_DNS_IPV6_EGRESS: {error}"))
-                })?);
-        }
-        if self.ipv6_egress.nat64_prefixes.is_empty()
-            && let Some(value) = get("OPENSHELL_VM_NAT64_PREFIXES")
-        {
-            self.ipv6_egress.nat64_prefixes = value
-                .split(',')
-                .map(|prefix| prefix.trim().to_string())
-                .filter(|prefix| !prefix.is_empty())
-                .collect();
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
@@ -363,6 +240,28 @@ mod tests {
         assert_eq!(settings.vcpus, 2);
         assert_eq!(settings.mem_mib, 2048);
         assert!(settings.grpc_endpoint.is_empty());
+    }
+
+    #[test]
+    fn host_settings_come_from_the_vm_table() {
+        let settings = settings_from_table(
+            r#"
+            gpu = true
+            gpu_vcpus = 8
+            gpu_mem_mib = 16384
+            runtime_dir = "/opt/vm"
+            supervisor_bin_path = "/opt/supervisor"
+            image_pull_concurrency = 6
+            registry_username = "reader"
+            registry_token_file = "/run/secrets/registry"
+            "#,
+        )
+        .unwrap();
+        assert!(settings.gpu);
+        assert_eq!(settings.gpu_vcpus, 8);
+        assert_eq!(settings.gpu_mem_mib, 16384);
+        assert_eq!(settings.registry_username.as_deref(), Some("reader"));
+        assert!(settings_from_table("image_pull_concurrency = 0").is_err());
     }
 
     #[test]
@@ -403,108 +302,12 @@ mod tests {
         assert!(settings_from_table("nat64_prefixes = [\"not-a-prefix\"]").is_err());
     }
 
-    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
-        move |name| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).to_string())
-        }
-    }
-
-    #[test]
-    fn unset_settings_fall_back_to_the_environment() {
-        let settings = settings_with_environment(
-            "bootstrap_image = \"\"",
-            &env(&[
-                ("OPENSHELL_VM_UPSTREAM_PROXY", "http://proxy.test:3128"),
-                ("OPENSHELL_VM_ROOTFS_TAR_MAX_BYTES", "1048576"),
-                ("OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES", "33554432"),
-                ("OPENSHELL_VM_ENABLE_BIND_MOUNTS", "true"),
-                ("OPENSHELL_VM_BOOTSTRAP_IMAGE", "example.test/bootstrap:1"),
-                (
-                    "OPENSHELL_VM_NAT64_PREFIXES",
-                    "2001:db8:64::/96, 64:ff9b::/96",
-                ),
-            ]),
-        )
-        .unwrap();
-        assert_eq!(
-            settings.upstream_proxy.https_proxy.as_deref(),
-            Some("http://proxy.test:3128")
-        );
-        assert_eq!(settings.rootfs_tar_max_bytes, Some(1_048_576));
-        assert_eq!(
-            settings.bootstrap_extraction_max_bytes,
-            std::num::NonZeroU64::new(33_554_432)
-        );
-        assert!(settings.enable_bind_mounts);
-        assert_eq!(settings.bootstrap_image, "example.test/bootstrap:1");
-        assert_eq!(
-            settings.ipv6_egress.nat64_prefixes,
-            ["2001:db8:64::/96", "64:ff9b::/96"]
-        );
-    }
-
-    #[test]
-    fn an_environment_false_leaves_the_proxy_acknowledgements_unset() {
-        let settings = settings_with_environment(
-            "",
-            &env(&[
-                ("OPENSHELL_VM_UPSTREAM_PROXY_AUTH_ALLOW_INSECURE", "false"),
-                ("OPENSHELL_VM_UPSTREAM_PROXY_CONNECT_BY_HOSTNAME", "false"),
-            ]),
-        )
-        .unwrap();
-        assert_eq!(settings.upstream_proxy.proxy_auth_allow_insecure, None);
-        assert_eq!(settings.upstream_proxy.proxy_connect_by_hostname, None);
-    }
-
-    #[test]
-    fn an_environment_true_sets_the_proxy_acknowledgements() {
-        let settings = settings_with_environment(
-            "https_proxy = \"http://proxy.test:3128\"\nproxy_auth_file = \"/etc/proxy-auth\"",
-            &env(&[
-                ("OPENSHELL_VM_UPSTREAM_PROXY_AUTH_ALLOW_INSECURE", "true"),
-                ("OPENSHELL_VM_UPSTREAM_PROXY_CONNECT_BY_HOSTNAME", "true"),
-            ]),
-        )
-        .unwrap();
-        assert_eq!(
-            settings.upstream_proxy.proxy_auth_allow_insecure,
-            Some(true)
-        );
-        assert_eq!(
-            settings.upstream_proxy.proxy_connect_by_hostname,
-            Some(true)
-        );
-    }
-
     #[test]
     fn an_explicit_table_false_is_kept_and_still_needs_its_setting() {
-        // The table's value wins over the environment, and `false` with no
-        // auth file is rejected, as it was before the driver read the table.
-        let error = settings_with_environment(
-            "proxy_auth_allow_insecure = false",
-            &env(&[("OPENSHELL_VM_UPSTREAM_PROXY_AUTH_ALLOW_INSECURE", "true")]),
-        )
-        .unwrap_err();
+        let error = settings_from_table("proxy_auth_allow_insecure = false").unwrap_err();
         assert!(
             error.to_string().contains("proxy_auth_allow_insecure"),
             "{error}"
-        );
-    }
-
-    #[test]
-    fn the_table_wins_over_the_environment() {
-        let settings = settings_with_environment(
-            "https_proxy = \"http://table.test:1\"",
-            &env(&[("OPENSHELL_VM_UPSTREAM_PROXY", "http://env.test:2")]),
-        )
-        .unwrap();
-        assert_eq!(
-            settings.upstream_proxy.https_proxy.as_deref(),
-            Some("http://table.test:1")
         );
     }
 
@@ -520,30 +323,6 @@ mod tests {
 
         let error = settings_from_table("sandbox_bin_path = \"\"").unwrap_err();
         assert!(error.0.contains("sandbox_bin_path"), "{error}");
-    }
-
-    #[test]
-    fn the_sandbox_bin_path_environment_variable_wins_over_the_table() {
-        let variable = [("OPENSHELL_SANDBOX_BIN_PATH", "/env/openshell-sandbox")];
-        for table in ["", "sandbox_bin_path = \"/table/openshell-sandbox\""] {
-            let settings = settings_with_environment(table, &env(&variable)).unwrap();
-            assert_eq!(
-                settings.sandbox_bin_path,
-                Some("/env/openshell-sandbox".into()),
-                "table: {table:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_malformed_environment_value_is_invalid_config() {
-        let error =
-            settings_with_environment("", &env(&[("OPENSHELL_VM_ROOTFS_TAR_MAX_BYTES", "lots")]))
-                .unwrap_err();
-        assert!(
-            error.0.contains("OPENSHELL_VM_ROOTFS_TAR_MAX_BYTES"),
-            "{error}"
-        );
     }
 
     #[test]

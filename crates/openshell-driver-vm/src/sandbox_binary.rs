@@ -10,8 +10,7 @@ use openshell_core::driver_utils::validate_linux_elf_binary;
 fn required(path: Option<&Path>) -> Result<&Path, String> {
     path.ok_or_else(|| {
         "sandbox_bin_path is required when using the vm compute driver: set it in \
-         [openshell.drivers.vm], pass --sandbox-bin-path, or set OPENSHELL_SANDBOX_BIN_PATH \
-         to the static Linux openshell-sandbox binary"
+         [openshell.drivers.vm] to the static Linux openshell-sandbox binary"
             .to_string()
     })
 }
@@ -42,14 +41,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_unset_path_names_the_key_the_flag_and_the_variable() {
+    fn an_unset_path_names_the_key_and_driver_table() {
         for error in [
             validate_sandbox_bin_path(None).unwrap_err(),
             load_sandbox_binary(None).unwrap_err(),
         ] {
             assert!(error.contains("sandbox_bin_path is required"), "{error}");
-            assert!(error.contains("--sandbox-bin-path"), "{error}");
-            assert!(error.contains("OPENSHELL_SANDBOX_BIN_PATH"), "{error}");
+            assert!(error.contains("[openshell.drivers.vm]"), "{error}");
         }
     }
 

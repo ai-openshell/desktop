@@ -114,8 +114,7 @@ jobs:
 
       - uses: ./.github/actions/setup-nix
 
-      # Drop this once the pinned binaries installer supplies openshell-sandbox.
-      - name: Install the host sandbox binary in tmachine guests
+      - name: Install the sandbox binary and configure tmachine driver tables
         run: git apply desktop/.github/tmachine-sandbox.patch
 
       - name: Cache tmachine disks

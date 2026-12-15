@@ -33,7 +33,7 @@ from `nix shell nixpkgs#e2fsprogs` or your package manager.
 ## OpenShell versions
 
 The drivers build against OpenShell's platform crates (`openshell-core`, `openshell-driver-sdk`,
-`openshell-driver-launch` and others) at one `ai-openshell/openshell` commit. It is the `rev` of the
+`openshell-server` and others) at one `ai-openshell/openshell` commit. It is the `rev` of the
 OpenShell git dependencies, which must be a full commit SHA, in:
 
 - the root `Cargo.toml`, and its `Cargo.lock`;

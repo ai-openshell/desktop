@@ -9,17 +9,11 @@ falls back to `/var/run/docker.sock` when no candidate responds.
 
 When the gateway configures `[openshell.gateway.otlp]`, the in-process driver
 exports spans to the same OTLP collector, over its configured protocol, as
-`openshell-driver-docker`. The standalone driver accepts
-`OPENSHELL_OTLP_ENDPOINT` and `OPENSHELL_OTLP_PROTOCOL`, with
-`OPENSHELL_OTLP_CA_FILE`, `OPENSHELL_OTLP_CERT_FILE`, and
-`OPENSHELL_OTLP_KEY_FILE` for an `https://` collector, continues W3C trace
-context from gateway RPC
-metadata, and flushes spans during graceful shutdown. When
+`openshell-driver-docker`. When
 `[openshell.gateway.otlp.agent]` is enabled, the driver also sets
 `OPENSHELL_OTLP_AGENT_ENDPOINT` on the supervisor container, plus
 `OPENSHELL_OTLP_AGENT_PROTOCOL` for a non-gRPC collector, which starts the
-agent trace relay. The standalone driver takes them as `--otlp-agent-endpoint`
-and `--otlp-agent-protocol`.
+agent trace relay.
 
 ## Runtime Model
 
@@ -200,8 +194,9 @@ cargo test --locked -p openshell-driver-docker --lib \
   live_stopped_image_replacement -- --ignored --nocapture
 ```
 
-The Docker CLI must be on `PATH` and use the same daemon as the SDK. On Docker
-Desktop, set `DOCKER_HOST` to the socket reported by `docker context inspect`.
+The live test uses the Docker CLI and SDK directly. On Docker Desktop, set
+`DOCKER_HOST` for the test to the socket reported by `docker context inspect`.
+`openshelld` uses `socket_path` in the Docker table for an explicit socket.
 
 For authenticated gateway/supervisor qualification, including SSH exec,
 replacement, gateway restart, interrupted credential-publication repair and
@@ -254,9 +249,7 @@ Set `sandbox_bin_path` to the host path of the static Linux
 the gateway and supervisor. The driver checks the ELF header only and
 cannot detect a version mismatch.
 
-`OPENSHELL_SANDBOX_BIN_PATH` overrides the table, and the standalone
-driver's `--sandbox-bin-path` flag takes precedence over both. Restart the
-driver after replacing the file.
+Restart `openshelld` after replacing the file.
 
 Docker reads the file at startup and stages those bytes in each workload.
 The deprecated `supervisor_bin` alias is still accepted. Setting both keys
@@ -326,15 +319,9 @@ Template and sandbox environment is encoded in the protected bootstrap and
 exposed only to workload children. Workload input cannot override
 security-critical supervisor variables.
 
-## Launched mode
+## Configuration
 
-```text
-openshell-driver-docker serve --bind-socket <path> --expected-peer-pid <pid> --log-level <level>   < table.toml
-openshell-driver-docker preflight                                                                  < table.toml
-```
-
-The gateway passes the `[openshell.drivers.docker]` table on stdin and gateway metadata in a `Configure` call (`proto/driver_launch.proto`). `settings_from_table` in `src/launch.rs` is the only place the table is parsed and validated.
-
-`serve` resolves the Docker socket from `socket_path`, then `DOCKER_HOST` and the usual locations, and pings it before it binds. The ping gets 20 seconds, so the gateway, which waits 30 seconds for a driver to start, receives the report instead of killing the driver. It exits 69 when Docker is not reachable and 78 when the table is invalid. Until `Configure` succeeds, both gRPC services (`ComputeDriver` and `ComputeDriverConfigurationUpdates`) return `UNAVAILABLE` and the driver creates no volumes, networks or containers. `preflight` validates the table without contacting Docker.
-
-The gateway supplies the CA, the admission policy, its listener address, the supervisor image override, destination trust, and OTLP settings through `Configure`, so the table rejects `guest_tls_ca`, `allow_driver_config` and `resource_admission`. `grpc_endpoint` remains an optional override, and an `https://` endpoint needs the gateway CA.
+`openshelld` reads `[openshell.drivers.docker]` from the gateway configuration.
+The gateway supplies the listener address, CA, admission policy, destination
+trust and OTLP settings. Validate the configuration with
+`openshelld config preflight --config gateway.toml`.

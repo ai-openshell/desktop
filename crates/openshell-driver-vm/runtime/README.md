@@ -47,10 +47,7 @@ mise run vm:supervisor
 
 # Build the VM driver with the staged runtime
 OPENSHELL_VM_RUNTIME_COMPRESSED_DIR=$PWD/target/vm-runtime-compressed \
-  cargo build -p openshell-driver-vm
-
-# Set this when launching the gateway outside the Nix development shell
-export OPENSHELL_SANDBOX_BIN_PATH=/path/to/openshell-sandbox
+  cargo build -p openshell-desktop --bin openshelld
 ```
 
 Use `FROM_SOURCE=1 mise run vm:setup` to build the runtime from source instead
@@ -64,9 +61,7 @@ of downloading `vm-runtime-<platform>.tar.zst`.
 - `vm-runtime-linux-x86_64.tar.zst`
 - `vm-runtime-darwin-aarch64.tar.zst`
 
-Those artifacts stay on the rolling `vm-runtime` release. Normal `dev` and `v*`
-release workflows download them, embed them into `openshell-driver-vm`, and
-publish the driver binary next to `openshell-gateway`.
+Those artifacts stay on the rolling `vm-runtime` release for VM-enabled builds of `openshelld`.
 
 ## Provenance
 
