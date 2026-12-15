@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::CString;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::ptr;
@@ -451,9 +452,51 @@ pub fn validate_kernel_path(path: Option<&Path>) -> Result<&Path, String> {
             path.display()
         ));
     }
-    std::fs::File::open(path)
+    let file = std::fs::File::open(path)
         .map_err(|error| format!("cannot read kernel_path {}: {error}", path.display()))?;
+    check_kernel_format(&file)
+        .map_err(|error| format!("invalid kernel_path {}: {error}", path.display()))?;
     Ok(path)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn check_kernel_format(file: &std::fs::File) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind::InvalidData};
+
+    // Linux x86 boot protocol: payload_offset is relative to the protected-mode
+    // kernel, after the boot sector and setup_sects (zero historically means four).
+    let mut header = [0; 0x24c];
+    file.read_exact_at(&mut header, 0)?;
+    if &header[0x202..0x206] != b"HdrS" {
+        return Err(Error::new(InvalidData, "expected an x86_64 Linux bzImage"));
+    }
+    let setup_sects = match header[0x1f1] {
+        0 => 4,
+        n => u64::from(n),
+    };
+    let offset = u32::from_le_bytes(header[0x248..0x24c].try_into().unwrap());
+    let mut magic = [0; 3];
+    file.read_exact_at(&mut magic, (setup_sects + 1) * 512 + u64::from(offset))?;
+    if magic != [0x1f, 0x8b, 0x08] {
+        return Err(Error::new(
+            InvalidData,
+            "expected a gzip-compressed bzImage payload (CONFIG_KERNEL_GZIP=y)",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+fn check_kernel_format(file: &std::fs::File) -> std::io::Result<()> {
+    let mut magic = [0; 4];
+    file.read_exact_at(&mut magic, 0x38)?;
+    if &magic != b"ARM\x64" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "expected an uncompressed arm64 Linux Image",
+        ));
+    }
+    Ok(())
 }
 
 struct VmContext {
@@ -765,6 +808,26 @@ mod tests {
         assert!(env.contains(&"OPENSHELL_ENDPOINT=http://10.0.128.1:8080".to_string()));
         assert!(!env.iter().any(|value| value.starts_with("VM_NET_")));
         assert!(env.contains(&"GPU_ENABLED=true".to_string()));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn kernel_path_checks_gzip_at_the_declared_payload_offset() {
+        let kernel = tempfile::NamedTempFile::new().unwrap();
+        let mut image = [0u8; 2048];
+        image[0x1f1] = 1;
+        image[0x202..0x206].copy_from_slice(b"HdrS");
+        image[0x248..0x24c].copy_from_slice(&32u32.to_le_bytes());
+        image[768..771].copy_from_slice(b"\x1f\x8b\x08");
+        image[1056..1060].copy_from_slice(b"\x28\xb5\x2f\xfd");
+        std::fs::write(kernel.path(), image).unwrap();
+
+        let error = validate_kernel_path(Some(kernel.path())).unwrap_err();
+        assert!(error.contains("gzip"), "{error}");
+
+        image[1056..1059].copy_from_slice(b"\x1f\x8b\x08");
+        std::fs::write(kernel.path(), image).unwrap();
+        validate_kernel_path(Some(kernel.path())).unwrap();
     }
 
     #[test]

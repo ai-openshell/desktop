@@ -3145,9 +3145,11 @@ impl VmDriver {
                 feature.as_str()
             )));
         }
+        // libkrun uses the operator's kernel_path for both image preparation and
+        // sandbox boot. A launch extension only controls the latter.
         if plan.kernel_image.is_some() && plan.backend != VmBackend::Qemu {
             return Err(Status::failed_precondition(
-                "selected kernel image requires a VM backend that supports external kernel images",
+                "extension-provided external kernel images require the QEMU backend",
             ));
         }
         if let Some(kernel_image) = &plan.kernel_image
@@ -13935,6 +13937,20 @@ while :; do sleep 0.05; done"#,
 
         let mut driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
         let kernel = tempfile::NamedTempFile::new().unwrap();
+        #[cfg(target_arch = "x86_64")]
+        {
+            // With setup_sects unset the payload follows five 512-byte sectors.
+            let mut image = [0u8; 2563];
+            image[0x202..0x206].copy_from_slice(b"HdrS");
+            image[2560..].copy_from_slice(b"\x1f\x8b\x08");
+            std::fs::write(kernel.path(), image).unwrap();
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut image = [0u8; 64];
+            image[0x38..0x3c].copy_from_slice(b"ARM\x64");
+            std::fs::write(kernel.path(), image).unwrap();
+        }
         driver.config.kernel_path = Some(kernel.path().to_owned());
         let worker = |backend| {
             let command = driver.vm_launch_command(&backend).unwrap();
