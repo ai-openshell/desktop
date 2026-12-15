@@ -12,6 +12,8 @@
 
 set -euo pipefail
 
+: "${OPENSHELL_SANDBOX_BIN_PATH:?Set OPENSHELL_SANDBOX_BIN_PATH to the static Linux openshell-sandbox binary}"
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$ROOT"
 

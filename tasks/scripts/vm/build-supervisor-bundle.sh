@@ -10,19 +10,10 @@ OUTPUT_DIR="${OPENSHELL_VM_RUNTIME_COMPRESSED_DIR:-${ROOT}/target/vm-runtime-com
 # shellcheck source=tasks/scripts/build-env.sh
 source "${ROOT}/tasks/scripts/build-env.sh"
 
-GUEST_ARCH=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --arch)
-            GUEST_ARCH="$2"
-            shift 2
-            ;;
-        --arch=*)
-            GUEST_ARCH="${1#--arch=}"
-            shift
-            ;;
         --help|-h)
-            echo "Usage: $0 [--arch aarch64|x86_64]"
+            echo "Usage: $0"
             exit 0
             ;;
         *)
@@ -32,42 +23,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [ -z "${GUEST_ARCH}" ]; then
-    case "$(uname -m)" in
-        aarch64|arm64) GUEST_ARCH="aarch64" ;;
-        x86_64|amd64)  GUEST_ARCH="x86_64" ;;
-        *)
-            echo "ERROR: Unsupported host architecture: $(uname -m)" >&2
-            echo "       Use --arch aarch64 or --arch x86_64 to override." >&2
-            exit 1
-            ;;
-    esac
-fi
-
-case "${GUEST_ARCH}" in
-    aarch64|arm64)
-        SANDBOX_RUST_TARGET="aarch64-unknown-linux-musl"
-        ;;
-    x86_64|amd64)
-        SANDBOX_RUST_TARGET="x86_64-unknown-linux-musl"
-        ;;
-    *)
-        echo "ERROR: Unsupported guest architecture: ${GUEST_ARCH}" >&2
-        echo "       Supported: aarch64, x86_64" >&2
-        exit 1
-        ;;
-esac
-
-SUPERVISOR_BIN="${ROOT}/target/${SANDBOX_RUST_TARGET}/release/openshell-sandbox"
-SUPERVISOR_OUTPUT="${OUTPUT_DIR}/openshell-sandbox.zst"
 HOST_SUPERVISOR_BIN="${ROOT}/target/release/openshell-supervisor"
 HOST_SUPERVISOR_OUTPUT="${OUTPUT_DIR}/openshell-supervisor.zst"
 
-echo "==> Building openshell-sandbox supervisor bundle"
-echo "    Guest arch: ${GUEST_ARCH}"
-echo "    Sandbox target: ${SANDBOX_RUST_TARGET} (static musl)"
+echo "==> Building the host supervisor bundle"
 echo "    Host supervisor target: native"
-echo "    Output: ${SUPERVISOR_OUTPUT}"
+echo "    Output: ${HOST_SUPERVISOR_OUTPUT}"
 
 mkdir -p "${OUTPUT_DIR}"
 ensure_build_nofile_limit
@@ -81,14 +42,6 @@ run_supervisor_build() {
         cargo_prefix=(env -u RUSTC_WRAPPER)
     fi
 
-    if command -v cargo-zigbuild >/dev/null 2>&1; then
-        ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo zigbuild --release -p openshell-sandbox --target "${SANDBOX_RUST_TARGET}" \
-            --manifest-path "${ROOT}/Cargo.toml"
-    else
-        echo "    cargo-zigbuild not found, falling back to cargo build..."
-        ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo build --release -p openshell-sandbox --target "${SANDBOX_RUST_TARGET}" \
-            --manifest-path "${ROOT}/Cargo.toml"
-    fi
     ${cargo_prefix[@]+"${cargo_prefix[@]}"} cargo build --release -p openshell-supervisor \
         --manifest-path "${ROOT}/Cargo.toml"
 }
@@ -121,19 +74,12 @@ else
     fi
 fi
 
-if [ ! -f "${SUPERVISOR_BIN}" ] || [ ! -f "${HOST_SUPERVISOR_BIN}" ]; then
-    echo "ERROR: sandbox or supervisor binary not found after build" >&2
+if [ ! -f "${HOST_SUPERVISOR_BIN}" ]; then
+    echo "ERROR: supervisor binary not found after build" >&2
     exit 1
 fi
 
-if readelf -l "${SUPERVISOR_BIN}" 2>/dev/null | grep -q 'Requesting program interpreter'; then
-    echo "ERROR: VM guest openshell-sandbox must be statically linked" >&2
-    exit 1
-fi
-
-zstd -19 -T0 -f "${SUPERVISOR_BIN}" -o "${SUPERVISOR_OUTPUT}"
 zstd -19 -T0 -f "${HOST_SUPERVISOR_BIN}" -o "${HOST_SUPERVISOR_OUTPUT}"
 
 echo "==> Bundled supervisor ready"
-echo "    Binary: $(du -sh "${SUPERVISOR_BIN}" | cut -f1)"
-echo "    Compressed: $(du -sh "${SUPERVISOR_OUTPUT}" | cut -f1)"
+echo "    Host supervisor: $(du -sh "${HOST_SUPERVISOR_OUTPUT}" | cut -f1)"

@@ -256,6 +256,10 @@ dynamically linked glibc `/openshell-supervisor` binary that runs in the
 supervisor companion container. Release and gateway image builds bake
 matching image tags into the binary.
 
+Use a static Linux binary from the same OpenShell release or commit as the
+gateway and supervisor. The driver checks the ELF header only and cannot
+detect a version mismatch.
+
 Set `sandbox_bin_path` to use an `openshell-sandbox` binary from the host
 instead: the driver validates that the file is a Linux ELF executable, reads
 it once at startup, and does not pull `sandbox_runtime_image`. A changed file

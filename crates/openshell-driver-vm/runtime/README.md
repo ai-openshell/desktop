@@ -10,12 +10,15 @@ individually zstd-compressed executables before running Cargo.
 
 | File | Target |
 |---|---|
-| `openshell-sandbox.zst` | Linux guest |
 | `openshell-supervisor.zst` | Native host |
 | `umoci.zst` | Linux guest |
 
 Without this directory, a clean build uses empty resources for development
 and tests.
+
+The guest sandbox is not embedded. Configure `sandbox_bin_path` with the host
+path to a static Linux `openshell-sandbox` built for the guest architecture from
+the same OpenShell release or commit as the gateway and supervisor.
 
 The guest kernel mounts the read-only ext4 disk at `/dev/vda` and runs
 `/opt/openshell/bin/openshell-sandbox vm-init` as PID 1.

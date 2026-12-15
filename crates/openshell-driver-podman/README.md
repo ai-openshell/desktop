@@ -100,10 +100,15 @@ binary extraction path. `supervisor_image` supplies the dynamically linked
 glibc `/openshell-supervisor` binary outside the workload. Image and request
 environment belong to agent children, never the supervisor process.
 
+Use a static Linux binary from the same OpenShell release or commit as the
+gateway and supervisor. The driver checks the ELF header only and cannot
+detect a version mismatch.
+
 Set `sandbox_bin_path` to use an `openshell-sandbox` binary from the host
 instead. At startup the driver validates that the file is a Linux ELF
 executable and copies it into its cache under
 `$XDG_DATA_HOME/openshell/podman-sandbox/`, keyed by the file's SHA-256.
+It replaces a cached copy if its contents differ from the configured file.
 Sandboxes mount that copy read-only, so the SELinux relabel never touches the
 configured file, and `sandbox_runtime_image` is neither pulled nor inspected.
 A changed file takes effect after a driver restart. The standalone driver also

@@ -65,8 +65,12 @@ VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transpor
 
 ## Building and starting the VM driver
 
-From the repository root, stage the three [runtime artifacts](runtime/README.md)
-in `target/vm-runtime-compressed/`.
+From the repository root, stage the two [runtime artifacts](runtime/README.md)
+in `target/vm-runtime-compressed/`. The guest sandbox is supplied separately
+through `sandbox_bin_path`, which the Nix development shell sets when the pinned
+sandbox matches the OpenShell revision. Outside the shell, export
+`OPENSHELL_SANDBOX_BIN_PATH=/path/to/openshell-sandbox` before starting the
+gateway.
 
 ```shell
 nix develop

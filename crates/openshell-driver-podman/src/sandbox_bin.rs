@@ -25,7 +25,7 @@ pub fn stage_sandbox_bin(cache_base: &Path, source: &Path) -> Result<PathBuf, St
     })?;
     let digest = format!("host-sha256:{:x}", Sha256::digest(&bytes));
     let staged = supervisor_cache_path_with_base(cache_base, "podman-sandbox", &digest);
-    if !staged.is_file() {
+    if !staged.is_file() || !std::fs::read(&staged).is_ok_and(|cached| cached == bytes) {
         write_cache_binary_atomic(&staged, &bytes)?;
     }
     Ok(staged)
@@ -52,6 +52,19 @@ mod tests {
         assert!(staged.starts_with(cache.join("openshell/podman-sandbox")));
         assert_eq!(std::fs::read(&staged).unwrap(), b"\x7fELFone");
         assert_eq!(stage_sandbox_bin(&cache, &source).unwrap(), staged);
+    }
+
+    #[test]
+    fn staging_repairs_a_cached_binary_with_different_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = write(dir.path(), "openshell-sandbox", b"\x7fELFone");
+        let staged = stage_sandbox_bin(dir.path(), &source).unwrap();
+        std::fs::write(&staged, b"\x7fELFtwo").unwrap();
+
+        let restaged = stage_sandbox_bin(dir.path(), &source).unwrap();
+
+        assert_eq!(restaged, staged);
+        assert_eq!(std::fs::read(restaged).unwrap(), b"\x7fELFone");
     }
 
     #[test]
