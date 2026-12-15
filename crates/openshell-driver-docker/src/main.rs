@@ -9,6 +9,7 @@ use miette::{IntoDiagnostic, Result};
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdatesServer;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
+use openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferencesServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
 use openshell_driver_docker::{DockerComputeConfig, DockerComputeDriver};
 use tracing::info;
@@ -105,7 +106,8 @@ async fn main() -> Result<()> {
     tonic::transport::Server::builder()
         .layer(openshell_otel::compute_driver_rpc_layer())
         .add_service(ComputeDriverServer::new(driver.clone()))
-        .add_service(ComputeDriverConfigurationUpdatesServer::new(driver))
+        .add_service(ComputeDriverConfigurationUpdatesServer::new(driver.clone()))
+        .add_service(ComputeDriverWorkloadReferencesServer::new(driver))
         .serve_with_incoming_shutdown(
             openshell_core::external_driver_socket::SameUidUnixIncoming::new(listener),
             shutdown_signal(),

@@ -43,13 +43,13 @@ runs:
         save-cache: ${{ github.ref == 'refs/heads/main' }}
 
     - name: Set version
-      shell: nix develop -c bash -euo pipefail {0}
+      shell: nix develop .#driver-binaries -c bash -euo pipefail {0}
       env:
         INPUTS_CARGO_VERSION: ${{ inputs.cargo-version }}
       run: sed -i "s/^version = \"0\\.0\\.0\"$/version = \"${INPUTS_CARGO_VERSION}\"/" Cargo.toml
 
     - name: Build ${{ inputs.binary }}
-      shell: nix develop -c bash -euo pipefail {0}
+      shell: nix develop .#driver-binaries -c bash -euo pipefail {0}
       env:
         GIT_DIR: /nonexistent
         INPUTS_PACKAGE: ${{ inputs.package }}
@@ -59,7 +59,7 @@ runs:
       run: cargo auditable build --release --target "${INPUTS_TRIPLE}" --package "${INPUTS_PACKAGE}" --bin "${INPUTS_BINARY}" ${INPUTS_EXTRA_CARGO_FLAGS}
 
     - name: Verify ${{ inputs.binary }}
-      shell: nix develop -c bash -euo pipefail {0}
+      shell: nix develop .#driver-binaries -c bash -euo pipefail {0}
       env:
         INPUTS_BINARY: ${{ inputs.binary }}
         INPUTS_TRIPLE: ${{ inputs.triple }}

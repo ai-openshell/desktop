@@ -5,6 +5,7 @@
 
 use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdatesServer;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
+use openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferencesServer;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_docker::launch::settings_from_table;
@@ -124,7 +125,8 @@ impl ComputeDriverFactory for DockerFactory {
         )
         .await?;
         let routes = Routes::new(ComputeDriverServer::new(driver.clone()))
-            .add_service(ComputeDriverConfigurationUpdatesServer::new(driver));
+            .add_service(ComputeDriverConfigurationUpdatesServer::new(driver.clone()))
+            .add_service(ComputeDriverWorkloadReferencesServer::new(driver));
         Ok(super::in_process::serve_in_process_grpc(
             "docker",
             routes,
