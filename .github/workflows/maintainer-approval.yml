@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Maintainer Approval
+
+on:
+  merge_group:
+    types: [checks_requested]
+  # The check runs on reviews, not pushes. After a push, GitHub waits for the
+  # required check until a review runs it on the new head.
+  pull_request_review:
+    types: [submitted, dismissed]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  maintainer-approval:
+    # The required status check. Renaming it breaks the ruleset and Gator.
+    name: OpenShell / Maintainer Approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: ai-openshell/workflows/maintainer-approval@68ca63741e568329a6879b832c99cdc29d536759
