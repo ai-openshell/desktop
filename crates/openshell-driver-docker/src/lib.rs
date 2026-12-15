@@ -2591,7 +2591,7 @@ impl DockerComputeDriver {
             .map_err(|error| internal_status("inspect Docker sandbox outer fence", error))?;
         validate_docker_outer_fence(&inspected)?;
         self.admit_container_resources(&inspected).await?;
-        let state = container.state.unwrap_or(ContainerSummaryStateEnum::EMPTY);
+        let mut state = container.state.unwrap_or(ContainerSummaryStateEnum::EMPTY);
         let validation = if container_state_needs_start(state) && !launch_authentication.is_empty()
         {
             image_update::LaunchValidation::BeforeStoppedRotation
@@ -2604,7 +2604,7 @@ impl DockerComputeDriver {
             &inspected,
             validation,
         )?;
-        let previous_finished_at = if state == ContainerSummaryStateEnum::EXITED {
+        let mut previous_finished_at = if state == ContainerSummaryStateEnum::EXITED {
             inspected
                 .state
                 .as_ref()
@@ -2619,6 +2619,95 @@ impl DockerComputeDriver {
             .as_ref()
             .and_then(|labels| labels.get(LABEL_SANDBOX_ID))
             .map_or(sandbox_id, String::as_str);
+        if state == ContainerSummaryStateEnum::RUNNING && !launch_authentication.is_empty() {
+            let authentication = decode_docker_launch_authentication(launch_authentication)?;
+            if authentication.supervisor.runtime_generation != *generation {
+                return Err(Status::invalid_argument(
+                    "Docker launch authentication does not match requested generation",
+                ));
+            }
+            let descriptor = read_docker_runtime_descriptor(resolved_sandbox_id, &self.config)
+                .await?
+                .ok_or_else(|| {
+                    Status::failed_precondition("Docker runtime descriptor is missing")
+                })?;
+            if descriptor.session_id != authentication.supervisor.session_id
+                || descriptor.generation != authentication.supervisor.runtime_generation.as_str()
+            {
+                let bootstrap: BoundaryConfig = serde_json::from_slice(
+                    &tokio::fs::read(
+                        docker_boundary_state_dir_by_id(resolved_sandbox_id, &self.config)?
+                            .join(BOUNDARY_CONFIG_FILE),
+                    )
+                    .await
+                    .map_err(|error| {
+                        Status::failed_precondition(format!(
+                            "read Docker bootstrap for restart: {error}"
+                        ))
+                    })?,
+                )
+                .map_err(|error| {
+                    Status::failed_precondition(format!(
+                        "decode Docker bootstrap for restart: {error}"
+                    ))
+                })?;
+                if authentication.supervisor.auth_epoch <= bootstrap.auth_epoch {
+                    return Err(Status::failed_precondition(
+                        "new Docker runtime session requires a newer authentication epoch",
+                    ));
+                }
+                // A main-process exit can retain the running control plane. A new
+                // launch must rotate both peers, unlike a same-session reconnect.
+                self.stop_control_process(resolved_sandbox_id).await;
+                match self
+                    .docker
+                    .stop_container(
+                        &target,
+                        Some(
+                            StopContainerOptionsBuilder::default()
+                                .t(docker_stop_timeout_secs(self.config.stop_timeout_secs))
+                                .build(),
+                        ),
+                    )
+                    .await
+                {
+                    Ok(()) => {}
+                    Err(error) if is_not_modified_error(&error) => {}
+                    Err(error) if is_not_found_error(&error) => return Ok(false),
+                    Err(error) => {
+                        return Err(internal_status(
+                            "stop Docker sandbox for new runtime session",
+                            error,
+                        ));
+                    }
+                }
+                let stopped = self
+                    .docker
+                    .inspect_container(&target, None)
+                    .await
+                    .map_err(|error| internal_status("inspect stopped Docker sandbox", error))?;
+                let stopped_state = stopped
+                    .state
+                    .as_ref()
+                    .filter(|state| {
+                        state.status == Some(ContainerStateStatusEnum::EXITED)
+                            && state.running == Some(false)
+                    })
+                    .ok_or_else(|| {
+                        Status::failed_precondition(
+                            "Docker sandbox must be stopped before rotating runtime authentication",
+                        )
+                    })?;
+                previous_finished_at.clone_from(&stopped_state.finished_at);
+                image_update::validate_committed_resource(
+                    &self.config,
+                    resolved_sandbox_id,
+                    &stopped,
+                    image_update::LaunchValidation::BeforeStoppedRotation,
+                )?;
+                state = ContainerSummaryStateEnum::EXITED;
+            }
+        }
         // No destination-trust gating here: the trusted supervisor container
         // is re-created from the gateway's current configuration on every
         // start (see `ensure_control_process_for_container`), so stop/start

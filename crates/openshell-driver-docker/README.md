@@ -58,6 +58,13 @@ through the Docker archive API. No workload launch depends on a host bind
 mount or a tool supplied by the workload image, so the same path works with
 local, remote, and VM-backed Docker daemons.
 
+When restarting after the main process exits, the workload container may still
+be running to retain control access. A new session with a newer authentication
+epoch stops that container before rotating the sandbox bootstrap, TLS material,
+runtime descriptor, and supervisor credentials together. The container and its
+workspace volume are retained. Same-session gateway reconnects refresh only the
+supervisor credentials; stale session requests cannot stop the active workload.
+
 ## Corporate Proxy Egress
 
 `[openshell.drivers.docker]` accepts the operator-owned corporate proxy fields
