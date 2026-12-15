@@ -16,14 +16,12 @@ individually zstd-compressed executables before running Cargo.
 | `umoci.zst` | Linux guest |
 
 Without this directory, a clean build uses empty resources for development
-and tests. The Linux Nix shell supplies the guest compiler.
+and tests.
 
-Libkrun embeds its own Linux init (`/init.krun`) even for builds with empty
-resources. This is a separate program from `openshell-vm-init`. Set
-`CC_LINUX` to a C compiler that can statically link for the guest architecture,
-or set `KRUN_INIT_BINARY_PATH` to the absolute path of a matching prebuilt
-libkrun init before invoking Cargo. Without either, the build tries `CC` and
-then `cc` with `-static`. The native macOS compiler cannot build a Linux init.
+The guest kernel mounts the read-only ext4 disk at `/dev/vda` and runs
+`/srv/openshell-vm-sandbox-init.sh` as PID 1. The script mounts the writable
+overlay and calls `openshell-vm-init prepare-network` to bring up loopback.
+This boot path needs no separate libkrun init binary.
 
 ## Guest kernel
 
@@ -48,7 +46,7 @@ The scripts under `tasks/scripts/vm/` and the on-demand
 `release-vm-kernel.yml` workflow still package libkrun and libkrunfw with
 umoci. Their `pins.env` and `kernel/openshell.kconfig` apply to those archives.
 The direct boot path uses neither shared library. The archives provide umoci
-but omit the standalone kernel image and libkrun init.
+but omit the standalone kernel image.
 
 `package-vm-runtime.sh` records the archive's build inputs in `provenance.json`.
 For archives from the `ai-openshell/openshell` repository, verify the release

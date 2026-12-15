@@ -40,9 +40,6 @@ pub struct InternalWorkerArgs {
     #[arg(long)]
     pub vm_exec: Option<String>,
 
-    #[arg(long, default_value = "/")]
-    pub vm_workdir: String,
-
     #[arg(long)]
     pub vm_env: Vec<String>,
 
@@ -154,7 +151,6 @@ pub fn build_vm_launch_config(args: &InternalWorkerArgs) -> Result<VmLaunchConfi
         exec_path,
         args: Vec::new(),
         env: args.vm_env.clone(),
-        workdir: args.vm_workdir.clone(),
         log_level: args.vm_krun_log_level,
         console_output,
         backend,
