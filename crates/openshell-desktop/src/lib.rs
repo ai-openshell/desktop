@@ -23,17 +23,25 @@ pub mod shared_supervisor;
 #[cfg(feature = "supervisor")]
 pub mod supervisor;
 
+use std::sync::LazyLock;
+
 use openshell_server::ComputeDriverRegistry;
 
 /// Subcommand name used when `openshelld` re-execs itself as a supervisor.
 pub const SUPERVISOR_SUBCOMMAND: &str = "supervisor";
 
-/// Build the gateway CLI with the `openshelld` binary name.
+/// Build the gateway CLI with the `openshelld` name and the linked core revision in `--version`.
 #[must_use]
 pub fn command() -> clap::Command {
+    static LONG_VERSION: LazyLock<Option<String>> = LazyLock::new(|| {
+        option_env!("OPENSHELL_DESKTOP_CORE_REV")
+            .map(|rev| format!("{}\ncore: {rev}", openshell_core::VERSION))
+    });
+
     openshell_server::cli::command()
         .name("openshelld")
         .bin_name("openshelld")
+        .long_version(LONG_VERSION.as_deref())
 }
 
 /// Install all compiled desktop compute drivers into a gateway registry.
@@ -43,6 +51,11 @@ pub fn install_desktop_compute_drivers() -> ComputeDriverRegistry {
     drivers::install(&mut registry);
     registry
 }
+
+// Run the lockfile parser tests with the library tests.
+#[cfg(test)]
+#[path = "../build.rs"]
+mod build_script;
 
 #[cfg(test)]
 mod tests {
@@ -54,7 +67,7 @@ mod tests {
         assert_eq!(cmd.get_name(), "openshelld");
         assert_eq!(cmd.get_bin_name(), Some("openshelld"));
         assert_eq!(
-            cmd.render_long_version(),
+            cmd.render_version(),
             format!("openshelld {}\n", openshell_core::VERSION)
         );
     }
