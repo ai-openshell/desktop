@@ -24,7 +24,7 @@
     };
     # The guest kernel the VM driver boots. It keeps its own nixpkgs so the kernel is the one
     # that repository builds and tests.
-    sandbox-kernels.url = "github:ai-openshell/sandbox-kernels/feat/kernel-options";
+    sandbox-kernels.url = "github:ai-openshell/sandbox-kernels/main";
   };
 
   outputs =
