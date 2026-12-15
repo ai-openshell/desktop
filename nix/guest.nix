@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
+{ inputs, ... }:
 {
   perSystem =
     {
@@ -9,9 +10,7 @@
       ...
     }:
     let
-      manifest = builtins.fromTOML (builtins.readFile ../Cargo.toml);
-      inherit (manifest.workspace.dependencies.openshell-core) rev;
-      openshell = builtins.getFlake "github:ai-openshell/openshell/${rev}";
+      inherit (inputs) openshell;
       inherit (openshell.inputs.nixpkgs.legacyPackages.${system}) pkgsCross;
       inherit (import "${openshell}/nix/toolchain") mkToolchain;
 

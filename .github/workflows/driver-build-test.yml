@@ -33,19 +33,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The OpenShell commit the lanes test against is the one the drivers build against: the `rev` of
-  # the OpenShell git dependencies in Cargo.toml, which hack/openshell-rev.sh reads (and ci.yml
-  # checks is the same in every workspace and lockfile). A manual run can override the commit that
-  # provides tmachine, the gateway and the conformance suite, and the commit whose published
-  # test-inputs bundle (ghcr.io/ai-openshell/openshell/test-inputs:<sha>) is reused. The bundle holds
-  # tmachine inputs, the gateway binary and the prebuilt openshell-conformance; it is published
-  # for OpenShell's Release Dev runs on main and for Branch E2E runs, and does not expire.
-  # The script checks the pins before it prints one, so this job fails on a disagreement even
-  # though ci.yml checks it too: the lanes below must never start from an inconsistent pin.
+  # Check the Cargo lockfiles here too so the suites cannot start with inconsistent pins.
+  # Manual runs can override the tmachine and test-inputs revisions independently.
   pin:
     name: OpenShell pin
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: openshell-ci-amd64
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -55,6 +48,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Check the OpenShell pins agree
+        run: nix build --no-link --no-update-lock-file --print-build-logs .#checks.x86_64-linux.openshell-pins
 
       - name: Read the pinned OpenShell commit
         id: pin
