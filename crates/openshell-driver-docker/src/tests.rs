@@ -26,10 +26,13 @@ use tempfile::TempDir;
 
 #[test]
 fn runtime_dir_socket_skips_empty_and_unset_values() {
-    assert_eq!(runtime_dir_socket(None), None);
-    assert_eq!(runtime_dir_socket(Some(std::ffi::OsStr::new(""))), None);
+    assert_eq!(runtime_dir_socket_from(None), None);
     assert_eq!(
-        runtime_dir_socket(Some(std::ffi::OsStr::new("/run/user/1000"))),
+        runtime_dir_socket_from(Some(std::ffi::OsStr::new(""))),
+        None
+    );
+    assert_eq!(
+        runtime_dir_socket_from(Some(std::ffi::OsStr::new("/run/user/1000"))),
         Some(std::path::PathBuf::from("/run/user/1000/docker.sock"))
     );
 }

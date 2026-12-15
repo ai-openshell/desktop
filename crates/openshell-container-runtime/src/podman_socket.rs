@@ -25,7 +25,7 @@ fn socket_candidates() -> Vec<PathBuf> {
     if let Some(path) = env_var_nonempty("OPENSHELL_PODMAN_SOCKET") {
         candidates.push(PathBuf::from(path));
     }
-    if let Some(candidate) = runtime_dir_socket(std::env::var_os("XDG_RUNTIME_DIR").as_deref()) {
+    if let Some(candidate) = runtime_dir_socket() {
         candidates.push(candidate);
     }
     #[cfg(target_os = "linux")]
@@ -44,7 +44,11 @@ fn socket_candidates() -> Vec<PathBuf> {
 /// value as unset. The XDG Base Directory Specification defines no default for
 /// `XDG_RUNTIME_DIR`, and joining an empty value would produce a relative path
 /// under the current working directory.
-fn runtime_dir_socket(runtime_dir: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+fn runtime_dir_socket() -> Option<PathBuf> {
+    runtime_dir_socket_from(std::env::var_os("XDG_RUNTIME_DIR").as_deref())
+}
+
+fn runtime_dir_socket_from(runtime_dir: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let runtime_dir = runtime_dir.filter(|dir| !dir.is_empty())?;
     Some(PathBuf::from(runtime_dir).join("podman/podman.sock"))
 }
@@ -267,10 +271,13 @@ mod tests {
 
     #[test]
     fn runtime_dir_socket_skips_empty_and_unset_values() {
-        assert_eq!(runtime_dir_socket(None), None);
-        assert_eq!(runtime_dir_socket(Some(std::ffi::OsStr::new(""))), None);
+        assert_eq!(runtime_dir_socket_from(None), None);
         assert_eq!(
-            runtime_dir_socket(Some(std::ffi::OsStr::new("/run/user/1000"))),
+            runtime_dir_socket_from(Some(std::ffi::OsStr::new(""))),
+            None
+        );
+        assert_eq!(
+            runtime_dir_socket_from(Some(std::ffi::OsStr::new("/run/user/1000"))),
             Some(PathBuf::from("/run/user/1000/podman/podman.sock"))
         );
     }
