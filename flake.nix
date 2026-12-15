@@ -35,6 +35,7 @@
         ./nix/rust.nix
         ./nix/devshell.nix
         ./nix/formatter.nix
+        ./nix/guest.nix
       ];
     };
 }

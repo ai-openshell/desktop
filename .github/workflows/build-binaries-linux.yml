@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Builds the Linux binaries of this repository the way OpenShell's build-binaries-linux.yml builds
-# its release binaries: release profile, cargo-auditable, in the flake's development shell with the
-# cross toolchains. openshelld is built natively for x86_64 and aarch64.
+# Build openshelld on each architecture with the guest toolchain so it runs outside the Nix store.
 
 name: Build Linux Binaries
 
@@ -50,9 +48,11 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           prepare-shell: "true"
+          shell-installable: .#guest
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - uses: ./.github/actions/build-rust-binary
         with:
+          dev-shell: guest
           package: ${{ matrix.package }}
           binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
