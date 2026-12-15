@@ -11,6 +11,9 @@
 use std::path::PathBuf;
 
 use openshell_core::UpstreamProxyConfig;
+use openshell_core::driver_mounts::{
+    DEFAULT_WORKSPACE_ROOT, VmWorkspaceMode, resolve_vm_managed_workspace_root,
+};
 
 /// Why a driver table was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +59,10 @@ pub struct VmSettings {
     pub sandbox_uid: Option<u32>,
     /// Optional GID override for the VM guest sandbox account.
     pub sandbox_gid: Option<u32>,
+    /// Choose a managed directory or the image's working directory.
+    pub workspace_mode: VmWorkspaceMode,
+    /// Guest directory to prepare in managed mode.
+    pub workspace_root: String,
     /// Directory shared with the gateway for request-scoped rootfs tar staging.
     pub rootfs_tar_staging_dir: Option<PathBuf>,
     /// Maximum accepted rootfs tar size, in bytes, before and after decompression.
@@ -100,6 +107,10 @@ impl VmSettings {
             return Err(ConfigError(
                 "bootstrap_image or default_image is required when using the vm compute driver; sandbox images cannot be used as VM bootstrap images".to_string(),
             ));
+        }
+        if self.workspace_mode == VmWorkspaceMode::Managed {
+            resolve_vm_managed_workspace_root(&self.workspace_root)
+                .map_err(|error| ConfigError(format!("invalid workspace_root: {error}")))?;
         }
         let range = openshell_policy::MIN_SANDBOX_UID..=openshell_policy::MAX_SANDBOX_UID;
         for (field, value) in [
@@ -172,6 +183,8 @@ impl Default for VmSettings {
             overlay_disk_mib: 4096,
             sandbox_uid: None,
             sandbox_gid: None,
+            workspace_mode: VmWorkspaceMode::default(),
+            workspace_root: DEFAULT_WORKSPACE_ROOT.to_string(),
             rootfs_tar_staging_dir: None,
             rootfs_tar_max_bytes: None,
             upstream_proxy: UpstreamProxyConfig::default(),
@@ -359,6 +372,8 @@ mod tests {
             overlay_disk_mib = 8192
             sandbox_uid = 10001
             sandbox_gid = 10001
+            workspace_mode = "managed"
+            workspace_root = "/home/agent"
             https_proxy = "http://proxy.test:3128"
             proxy_ca_bundle = "/etc/openshell/proxy-ca.pem"
             enable_bind_mounts = true
@@ -367,6 +382,7 @@ mod tests {
         .unwrap();
         assert_eq!(settings.vcpus, 4);
         assert_eq!(settings.sandbox_uid, Some(10001));
+        assert_eq!(settings.workspace_root, "/home/agent");
         assert_eq!(
             settings.upstream_proxy.https_proxy.as_deref(),
             Some("http://proxy.test:3128")

@@ -250,6 +250,8 @@ fn driver_config(
         gpu_vcpus,
         sandbox_uid: settings.sandbox_uid,
         sandbox_gid: settings.sandbox_gid,
+        workspace_mode: settings.workspace_mode,
+        workspace_root: settings.workspace_root,
         rootfs_tar_staging_dir: settings.rootfs_tar_staging_dir,
         rootfs_tar_max_bytes: settings.rootfs_tar_max_bytes,
         enable_bind_mounts: settings.enable_bind_mounts,
