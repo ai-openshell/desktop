@@ -113,7 +113,7 @@ LSM decisions remain authoritative.
 | `cap_drop = ALL`, no `cap_add`, no-new-privileges | Prevents either container from acquiring Linux capabilities. |
 | Docker default seccomp and AppArmor profiles | Retains runtime hardening; startup confirmation fails closed if nested seccomp notification is unavailable. |
 | `network_mode = none` on the workload | Removes direct external routes. |
-| `network_mode = host` on the supervisor | Lets the trusted supervisor reach the gateway's primary loopback listener and originate approved upstream connections. |
+| `network_mode = host` on the supervisor | Lets the trusted supervisor reach the gateway and originate approved upstream connections. |
 | `restart_policy = no` | Keeps canonical main-process exit terminal. |
 | `PidsLimit` | Applies the configured sandbox PID budget. Omit `sandbox_pids_limit` to use OpenShell's default. Explicit zero is invalid. |
 | Private named volumes | Separate volumes carry sandbox bootstrap keys, the runtime-initiated Unix socket, and supervisor-only credentials. The supervisor mounts bootstrap keys read-only and only the socket volume writable. |
@@ -262,21 +262,16 @@ matching image tags into the binary.
 the supervisor companion. The workload never receives the sandbox JWT, gateway
 client TLS key, policy authority, or interception CA private key.
 
-When no endpoint is configured, the supervisor connects to
-`127.0.0.1:<gateway-port>`. Set `grpc_endpoint` when the gateway is not on the
-Docker daemon host. A configured HTTPS server certificate must include the
-endpoint host in its subject alternative names.
+On Docker Desktop, the supervisor defaults to `host.docker.internal:<gateway-port>` in both host and bridge modes. You can leave host networking off in Docker Desktop settings. On other engines, host mode defaults to `127.0.0.1:<gateway-port>`. Set `grpc_endpoint` when the gateway runs on a different host.
 
-In host mode, the driver publishes host loopback as the backend address for
-`host.openshell.internal`. Policy DNS resolves that reserved name through the
-mediated path, so policies can reach host services without a Docker bridge,
-container DNS alias, or another gateway listener.
+For HTTPS, the gateway certificate must be valid for the endpoint host. If you supply your own certificate and use the Docker Desktop default, include `host.docker.internal` in its subject alternative names. The generated certificate covers both `host.docker.internal` and `127.0.0.1`.
+
+With the default host mode endpoint, the driver maps `host.openshell.internal` to Docker's host gateway on Docker Desktop and to loopback on other engines. Policy DNS resolves this reserved name so policies can reach host services without a Docker bridge, container DNS alias, or another gateway listener.
 
 For HTTPS endpoints, the supervisor receives only the gateway CA and
 uses its sandbox-scoped bearer token to authenticate RPCs. User client
 certificates and private keys are not delivered to either container.
 
-Host mode on Docker Desktop requires host networking enabled in Settings.
 For bridge mode or a gateway endpoint using `host.docker.internal`, the driver
 resolves Docker's `host-gateway` once during initialization and caches it.
 A temporary container runs `--help` from the immutable supervisor image with
