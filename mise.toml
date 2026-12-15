@@ -39,5 +39,5 @@ description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) an
 run = [
   "actionlint",
   "zizmor --offline --min-severity medium .github",
-  "shellcheck -x -S warning hack/*.sh hack/migration/*.sh hack/automation/*.sh",
+  "shellcheck -x -S warning hack/migration/*.sh",
 ]

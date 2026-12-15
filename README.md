@@ -30,5 +30,5 @@ built here replacing the ones in OpenShell's packaged gateway: the Docker driver
 Nothing from OpenShell is built here. The gateway packages, the runtime images and
 `openshell-conformance` come from OpenShell's published test-inputs bundle
 (`ghcr.io/ai-openshell/openshell/test-inputs:<sha>`, which does not expire), and tmachine is checked
-out at the same commit. That commit is the one the drivers build against, read from `flake.lock` by
-`hack/openshell-rev.sh`; see [OpenShell versions](CONTRIBUTING.md#openshell-versions).
+out at the same commit. Driver Build and Test reads that commit from `flake.lock`.
+See [OpenShell versions](CONTRIBUTING.md#openshell-versions).

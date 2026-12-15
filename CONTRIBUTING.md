@@ -34,7 +34,7 @@ Use Nix with flakes enabled for the OpenShell pin and Nix formatting checks.
 ## OpenShell versions
 
 The `openshell` input in `flake.lock` pins the revision used by the drivers and test workspaces.
-`hack/openshell-rev.sh` prints that revision. Driver Build and Test uses it for tmachine, the
+Driver Build and Test reads that revision directly from the lockfile for tmachine, the
 gateway, the conformance suite and the published `ghcr.io/ai-openshell/openshell/test-inputs:<sha>`
 bundle.
 
@@ -45,21 +45,6 @@ To move the pin, choose a tag with a published test-inputs bundle and update `op
 A manual run of Driver Build and Test can override the commit (`openshell-rev`) and the bundle
 (`openshell-test-inputs`) to try another gateway, tmachine and test runner without moving the pin.
 The driver suites still build against the pinned testkit.
-
-### Legacy OpenShell Pin Bump workflow
-
-The manual bump workflow still expects revisions in Cargo manifests. Use the Nix command above
-until the automation supports the flake input.
-
-Setup of the workflow, once, by a repository admin:
-
-1. A GitHub App owned by `ai-openshell`, without a webhook, with the repository permissions
-   Contents and Pull requests (read and write) only, installed on this repository only.
-2. The environment `openshell-bump`, deployable from `main` only, with the App's client ID and
-   private key as the secrets `OPENSHELL_BUMP_CLIENT_ID` and `OPENSHELL_BUMP_PRIVATE_KEY`.
-3. Read access to the test-inputs package: the package grants this repository access, or the
-   `OPENSHELL_ARTIFACTS_TOKEN` secret has `read:packages`.
-4. A first run with `dry-run` checked.
 
 ## History
 

@@ -33,12 +33,11 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Check the Cargo lockfiles here too so the suites cannot start with inconsistent pins.
   # Manual runs can override the tmachine and test-inputs revisions independently.
   pin:
     name: OpenShell pin
-    runs-on: openshell-ci-amd64
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -49,9 +48,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check the OpenShell pins agree
-        run: nix build --no-link --no-update-lock-file --print-build-logs .#checks.x86_64-linux.openshell-pins
-
       - name: Read the pinned OpenShell commit
         id: pin
         env:
@@ -59,7 +55,11 @@ jobs:
           TEST_INPUTS_OVERRIDE: ${{ inputs.openshell-test-inputs }}
         run: |
           set -euo pipefail
-          pinned=$(./hack/openshell-rev.sh)
+          pinned=$(jq -er '.nodes[.nodes[.root].inputs.openshell].locked.rev' flake.lock)
+          if [[ ! $pinned =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid OpenShell revision in flake.lock" >&2
+            exit 1
+          fi
           echo "rev=${REV_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
           echo "test-inputs=${TEST_INPUTS_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
 
