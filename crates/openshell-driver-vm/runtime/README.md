@@ -36,6 +36,18 @@ for the guest architecture.
 | x86_64 | `bzImage` | gzip-compressed ELF payload (`CONFIG_KERNEL_GZIP=y`) |
 | aarch64 | `Image` | Uncompressed arm64 kernel |
 
+### Debian and macOS packaging
+
+The current Debian and macOS release binaries omit the VM driver. For a
+VM-enabled build, the Debian packaging or Homebrew formula should fetch the
+[upstream kernel artifact](https://github.com/ai-openshell/sandbox-kernels)
+for the guest architecture and install the file listed above. For example,
+`quay.io/ai-openshell/sandbox-kernel:linux-lts-6.18.67` contains `/bzImage`
+on `linux/amd64` and `/Image` on `linux/arm64` (including Apple silicon guests).
+Set `kernel_path` to the installed file. The driver never pulls the artifact.
+
+### QEMU
+
 QEMU uses the kernel selected by the launch plan or, by default,
 `$OPENSHELL_VM_RUNTIME_DIR/vmlinux`.
 
