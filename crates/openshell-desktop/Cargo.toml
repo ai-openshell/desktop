@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = "0.1"
+clap = { workspace = true }
 http = { workspace = true }
 hyper-util = { workspace = true }
 miette = { workspace = true }
@@ -43,7 +44,6 @@ openshell-driver-podman = { workspace = true, optional = true }
 openshell-driver-vm = { workspace = true, default-features = false, features = ["compute-driver"], optional = true }
 
 # Bundled supervisor runtime for multicall dispatch (VM host supervisor, health, debug-rpc, network-proxy).
-clap = { workspace = true, optional = true }
 openshell-crypto = { workspace = true, optional = true }
 openshell-isolation-interface = { workspace = true, optional = true }
 openshell-ocsf = { workspace = true, optional = true }
@@ -71,7 +71,6 @@ driver-docker = ["dep:openshell-driver-docker"]
 driver-podman = ["dep:openshell-driver-podman"]
 driver-vm = ["dep:openshell-driver-vm"]
 supervisor = [
-    "dep:clap",
     "dep:openshell-crypto",
     "dep:openshell-isolation-interface",
     "dep:openshell-ocsf",

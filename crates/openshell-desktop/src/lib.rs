@@ -28,6 +28,14 @@ use openshell_server::ComputeDriverRegistry;
 /// Subcommand name used when `openshelld` re-execs itself as a supervisor.
 pub const SUPERVISOR_SUBCOMMAND: &str = "supervisor";
 
+/// Build the gateway CLI with the `openshelld` binary name.
+#[must_use]
+pub fn command() -> clap::Command {
+    openshell_server::cli::command()
+        .name("openshelld")
+        .bin_name("openshelld")
+}
+
 /// Install all compiled desktop compute drivers into a gateway registry.
 #[must_use]
 pub fn install_desktop_compute_drivers() -> ComputeDriverRegistry {
@@ -39,6 +47,17 @@ pub fn install_desktop_compute_drivers() -> ComputeDriverRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_uses_openshelld_name_and_core_version() {
+        let cmd = command();
+        assert_eq!(cmd.get_name(), "openshelld");
+        assert_eq!(cmd.get_bin_name(), Some("openshelld"));
+        assert_eq!(
+            cmd.render_long_version(),
+            format!("openshelld {}\n", openshell_core::VERSION)
+        );
+    }
 
     #[test]
     fn desktop_registry_contains_compiled_drivers() {
