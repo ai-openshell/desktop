@@ -3238,6 +3238,88 @@ fn docker_supervisor_healthcheck_probes_fast_only_during_startup() {
 }
 
 #[test]
+fn docker_supervisor_selects_daemon_defaults() {
+    use DockerHostAddressSource::{Discover, Endpoint};
+    use DockerSupervisorNetworkMode::{Auto, Bridge, Host};
+
+    let desktop = Some("Docker Desktop");
+    let containerized = Some("Docker Desktop (containerized)");
+    let native = Some("Ubuntu 24.04.4 LTS");
+    let internal = "host.docker.internal";
+    let loopback = "127.0.0.1";
+    let local = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let bind = "192.168.1.2:17670".parse().unwrap();
+    for (os, mode, host, bridge_host, source) in [
+        (desktop, Host, internal, internal, Discover),
+        (containerized, Auto, internal, internal, Discover),
+        (desktop, Bridge, internal, internal, Discover),
+        (native, Host, loopback, "192.168.1.2", Endpoint(local)),
+        (None, Host, loopback, "192.168.1.2", Endpoint(local)),
+        (native, Bridge, loopback, "192.168.1.2", Discover),
+    ] {
+        let info = SystemInfo {
+            operating_system: os.map(str::to_owned),
+            ..Default::default()
+        };
+        for (guest_tls_ca, scheme) in [(None, "http"), (Some("ca.pem".into()), "https")] {
+            let config = DockerComputeConfig {
+                supervisor_network_mode: mode,
+                guest_tls_ca,
+                ..Default::default()
+            };
+            let selected = select_docker_supervisor_endpoint(&info, &config, bind).unwrap();
+            let case = format!("{os:?} {mode:?} {scheme}");
+            assert_eq!(
+                selected.grpc_endpoint,
+                format!("{scheme}://{host}:17670"),
+                "{case}"
+            );
+            assert!(!selected.explicit, "{case}");
+            assert_eq!(selected.host_address, source, "{case}");
+            assert_eq!(
+                selected.bridge_default,
+                Some(format!("{scheme}://{bridge_host}:17670")),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn docker_supervisor_respects_desktop_overrides() {
+    use DockerHostAddressSource::{Discover, Endpoint, Override};
+
+    let info = SystemInfo {
+        operating_system: Some("Docker Desktop".into()),
+        ..Default::default()
+    };
+    let bind = "127.0.0.1:17670".parse().unwrap();
+    let loopback = "https://127.0.0.1:9443";
+    let alias = "https://HOST.DOCKER.INTERNAL:9443";
+    let local = Endpoint(Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+    let ip = "192.168.65.254".parse().unwrap();
+    let default = "https://host.docker.internal:17670";
+    for (endpoint, host_gateway_ip, expected, explicit, source) in [
+        (loopback, None, loopback, true, local),
+        (alias, None, alias, true, Discover),
+        ("", Some(ip), default, false, Override(ip)),
+        (" \t", None, default, false, Discover),
+    ] {
+        let config = DockerComputeConfig {
+            grpc_endpoint: endpoint.into(),
+            host_gateway_ip,
+            guest_tls_ca: Some("ca.pem".into()),
+            ..Default::default()
+        };
+        let selected = select_docker_supervisor_endpoint(&info, &config, bind).unwrap();
+        assert_eq!(selected.grpc_endpoint, expected);
+        assert_eq!(selected.explicit, explicit);
+        assert_eq!(selected.host_address, source);
+        assert_eq!(selected.bridge_default.as_deref(), Some(default));
+    }
+}
+
+#[test]
 fn docker_supervisor_defaults_to_loopback_except_on_docker_desktop() {
     assert_eq!(
         default_docker_supervisor_grpc_endpoint(17_670, false, false),

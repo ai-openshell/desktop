@@ -932,46 +932,32 @@ impl DockerComputeDriver {
             wsl_all_gpu_fallback_enabled,
         };
         validate_docker_app_armor_profile(docker_config.app_armor_profile.as_ref(), &info)?;
-        let gateway_port = gateway_bind_address.port();
-        let supervisor_endpoint_explicit = !docker_config.grpc_endpoint.trim().is_empty();
-        let desktop = info
-            .operating_system
-            .as_deref()
-            .is_some_and(|os| os.to_ascii_lowercase().contains("docker desktop"));
-        let tls = docker_guest_tls_configured(docker_config);
-        let bridge_default_endpoint =
-            default_docker_bridge_endpoint(gateway_bind_address, tls, desktop);
-        let mut docker_config = docker_config.clone();
-        if !supervisor_endpoint_explicit {
-            docker_config.grpc_endpoint =
-                default_docker_supervisor_grpc_endpoint(gateway_port, tls, desktop);
-        }
-        Url::parse(&docker_config.grpc_endpoint).map_err(|error| {
-            Error::config(format!(
-                "invalid docker grpc_endpoint '{}': {error}",
-                docker_config.grpc_endpoint
-            ))
-        })?;
-        let supervisor_grpc_endpoint = docker_config.grpc_endpoint.clone();
+        let endpoint =
+            select_docker_supervisor_endpoint(&info, docker_config, gateway_bind_address)?;
+        let docker_config = DockerComputeConfig {
+            grpc_endpoint: endpoint.grpc_endpoint,
+            ..docker_config.clone()
+        };
         let supervisor_image = docker_config
             .supervisor_image
             .clone()
             .unwrap_or_else(openshell_core::config::default_supervisor_image);
         let supervisor_image_id =
             ensure_runtime_image(&docker, &supervisor_image, "supervisor").await?;
-        let host_gateway_ip = if let Some(ip) = docker_config.host_gateway_ip {
-            Some(validate_docker_host_gateway_ip(
+        let host_gateway_ip = match endpoint.host_address {
+            DockerHostAddressSource::Override(ip) => Some(validate_docker_host_gateway_ip(
                 ip,
                 docker_config.supervisor_network_mode,
-            )?)
-        } else if docker_config.supervisor_network_mode == DockerSupervisorNetworkMode::Bridge
-            || Url::parse(&supervisor_grpc_endpoint).is_ok_and(|endpoint| {
-                matches!(endpoint.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(HOST_DOCKER_INTERNAL))
-            })
-        {
-            Some(resolve_docker_host_gateway(&docker, &supervisor_image_id, &docker_config.sandbox_label).await?)
-        } else {
-            docker_supervisor_host_address(&supervisor_grpc_endpoint)
+            )?),
+            DockerHostAddressSource::Discover => Some(
+                resolve_docker_host_gateway(
+                    &docker,
+                    &supervisor_image_id,
+                    &docker_config.sandbox_label,
+                )
+                .await?,
+            ),
+            DockerHostAddressSource::Endpoint(ip) => ip,
         };
         let sandbox_binary = if let Some(path) = docker_config.supervisor_bin.as_deref() {
             validate_linux_elf_binary(path).map_err(Error::config)?;
@@ -1009,11 +995,11 @@ impl DockerComputeDriver {
                 log_level: gateway_log_level.to_string(),
                 sandbox_binary,
                 supervisor_image_id,
-                supervisor_grpc_endpoint,
+                supervisor_grpc_endpoint: docker_config.grpc_endpoint,
                 supervisor_otlp: docker_config.supervisor_otlp.clone(),
                 supervisor_network_mode: docker_config.supervisor_network_mode,
-                supervisor_endpoint_explicit,
-                bridge_default_endpoint,
+                supervisor_endpoint_explicit: endpoint.explicit,
+                bridge_default_endpoint: endpoint.bridge_default,
                 host_gateway_ip,
                 supervisor_gateway_name: docker_config.supervisor_gateway_name.clone(),
                 ssh_socket_path: docker_config.ssh_socket_path.clone(),
@@ -7053,6 +7039,58 @@ fn canonicalize_existing_file(path: &Path, description: &str) -> CoreResult<Path
 
 fn docker_guest_tls_configured(docker_config: &DockerComputeConfig) -> bool {
     docker_config.guest_tls_ca.is_some()
+}
+
+struct DockerSupervisorEndpoint {
+    grpc_endpoint: String,
+    explicit: bool,
+    bridge_default: Option<String>,
+    host_address: DockerHostAddressSource,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum DockerHostAddressSource {
+    Override(IpAddr),
+    Discover,
+    Endpoint(Option<IpAddr>),
+}
+
+fn select_docker_supervisor_endpoint(
+    info: &SystemInfo,
+    config: &DockerComputeConfig,
+    gateway_bind_address: SocketAddr,
+) -> CoreResult<DockerSupervisorEndpoint> {
+    let desktop = info
+        .operating_system
+        .as_deref()
+        .is_some_and(|os| os.to_ascii_lowercase().contains("docker desktop"));
+    let tls = docker_guest_tls_configured(config);
+    let explicit = !config.grpc_endpoint.trim().is_empty();
+    let grpc_endpoint = if explicit {
+        config.grpc_endpoint.clone()
+    } else {
+        default_docker_supervisor_grpc_endpoint(gateway_bind_address.port(), tls, desktop)
+    };
+    let url = Url::parse(&grpc_endpoint).map_err(|error| {
+        Error::config(format!(
+            "invalid docker grpc_endpoint '{grpc_endpoint}': {error}"
+        ))
+    })?;
+    let uses_host_gateway = config.supervisor_network_mode == DockerSupervisorNetworkMode::Bridge
+        || url
+            .domain()
+            .is_some_and(|host| host.eq_ignore_ascii_case(HOST_DOCKER_INTERNAL));
+    let host_address = match config.host_gateway_ip {
+        Some(ip) => DockerHostAddressSource::Override(ip),
+        None if uses_host_gateway => DockerHostAddressSource::Discover,
+        None => DockerHostAddressSource::Endpoint(docker_supervisor_host_address(&grpc_endpoint)),
+    };
+    Ok(DockerSupervisorEndpoint {
+        grpc_endpoint,
+        explicit,
+        bridge_default: default_docker_bridge_endpoint(gateway_bind_address, tls, desktop),
+        host_address,
+    })
 }
 
 fn default_docker_supervisor_grpc_endpoint(gateway_port: u16, tls: bool, desktop: bool) -> String {

@@ -262,11 +262,17 @@ matching image tags into the binary.
 the supervisor companion. The workload never receives the sandbox JWT, gateway
 client TLS key, policy authority, or interception CA private key.
 
-On Docker Desktop, the supervisor defaults to `host.docker.internal:<gateway-port>` in both host and bridge modes. You can leave host networking off in Docker Desktop settings. On other engines, host mode defaults to `127.0.0.1:<gateway-port>`. Set `grpc_endpoint` when the gateway runs on a different host.
+With no `grpc_endpoint`, the supervisor on Docker Desktop connects to `host.docker.internal:<gateway-port>` in host, auto and bridge modes. That connection doesn't need the host networking setting in Docker Desktop. On other engines, host mode connects to `127.0.0.1:<gateway-port>`. Set `grpc_endpoint` when the gateway runs on a different host.
 
 For HTTPS, the gateway certificate must be valid for the endpoint host. If you supply your own certificate and use the Docker Desktop default, include `host.docker.internal` in its subject alternative names. The generated certificate covers both `host.docker.internal` and `127.0.0.1`.
 
 With the default host mode endpoint, the driver maps `host.openshell.internal` to Docker's host gateway on Docker Desktop and to loopback on other engines. Policy DNS resolves this reserved name so policies can reach host services without a Docker bridge, container DNS alias, or another gateway listener.
+
+These cases need an explicit setting or a recreated sandbox:
+
+- `host_gateway_ip` replaces Docker's discovered address for both `host.openshell.internal` and `host.docker.internal`. With the Docker Desktop default, the supervisor connects to the gateway at that address. If the gateway doesn't listen there, set `grpc_endpoint`. This matters most with TLS disabled, where nothing verifies the peer.
+- For a gateway that is reachable only from inside Docker Desktop's VM, set the endpoint yourself in host or auto mode, for example `grpc_endpoint = "https://127.0.0.1:<gateway-port>"`. Bridge mode rejects a loopback endpoint.
+- A sandbox keeps the address of `host.openshell.internal` it was created with. The driver writes it to the sandbox's runtime descriptor at creation, and a restart doesn't rewrite it. A sandbox created while that address was loopback keeps loopback for the name until you recreate it.
 
 For HTTPS endpoints, the supervisor receives only the gateway CA and
 uses its sandbox-scoped bearer token to authenticate RPCs. User client
