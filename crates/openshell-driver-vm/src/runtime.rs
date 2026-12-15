@@ -13,8 +13,6 @@ use std::time::Duration;
 use crate::{procguard, rootfs};
 
 pub const VM_RUNTIME_DIR_ENV: &str = "OPENSHELL_VM_RUNTIME_DIR";
-/// Path of the guest kernel image libkrun boots.
-pub const VM_KERNEL_IMAGE_ENV: &str = "OPENSHELL_VM_KERNEL_IMAGE";
 const KRUN_INIT_PID1_ENV: &str = "KRUN_INIT_PID1=1";
 
 /// PID of the VM worker process (libkrun fork or QEMU). Zero when not running.
@@ -318,12 +316,7 @@ fn procguard_kill_children() {
 }
 
 fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
-    if let Some(kernel_image) = &config.kernel_image {
-        return Err(format!(
-            "selected kernel image is not supported by this VM backend: {}",
-            kernel_image.display()
-        ));
-    }
+    let kernel = validate_kernel_path(config.kernel_image.as_deref())?;
     if !config.root_disk.is_file() {
         return Err(format!(
             "root disk image not found: {}",
@@ -353,11 +346,10 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     check_kvm_access()?;
 
-    let kernel_image = configured_kernel_image()?;
     raise_nofile_limit();
 
     let vm = VmContext::create(config.log_level)?;
-    vm.set_kernel(&kernel_image)?;
+    vm.set_kernel(kernel)?;
     vm.set_vm_config(config.vcpus, config.mem_mib)?;
     vm.set_disks(
         &config.root_disk,
@@ -474,19 +466,24 @@ const KRUN_LOG_TARGET_DEFAULT: i32 = -1;
 const KRUN_LOG_LEVEL_TRACE: u32 = 5;
 const KRUN_LOG_STYLE_AUTO: u32 = 0;
 const KRUN_LOG_OPTION_NO_ENV: u32 = 1;
-// x86_64 takes the gzip-compressed ELF inside a bzImage, arm64 the raw Image.
+// libkrun's ImageGz (4) looks for a gzip-compressed ELF inside the x86_64
+// bzImage. Keep CONFIG_KERNEL_GZIP=y in sandbox-kernels and runtime overrides.
 #[cfg(target_arch = "x86_64")]
 const KRUN_KERNEL_FORMAT: u32 = 4;
+// Raw (0) expects the uncompressed arm64 Image.
 #[cfg(target_arch = "aarch64")]
 const KRUN_KERNEL_FORMAT: u32 = 0;
 
-pub fn configured_kernel_image() -> Result<PathBuf, String> {
-    let path = std::env::var_os(VM_KERNEL_IMAGE_ENV)
-        .map(PathBuf::from)
-        .ok_or_else(|| format!("{VM_KERNEL_IMAGE_ENV} must point at the guest kernel image"))?;
+pub fn validate_kernel_path(path: Option<&Path>) -> Result<&Path, String> {
+    let path = path.ok_or("kernel_path is required for libkrun in [openshell.drivers.vm]")?;
     if !path.is_file() {
-        return Err(format!("guest kernel image not found: {}", path.display()));
+        return Err(format!(
+            "kernel_path must point to a file: {}",
+            path.display()
+        ));
     }
+    std::fs::File::open(path)
+        .map_err(|error| format!("cannot read kernel_path {}: {error}", path.display()))?;
     Ok(path)
 }
 

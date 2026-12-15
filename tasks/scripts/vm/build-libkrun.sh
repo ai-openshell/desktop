@@ -117,7 +117,7 @@ ensure_python3_with_pyelftools_for_libkrunfw() {
   echo "                Fedora/RHEL:   sudo dnf install -y python3-pyelftools" >&2
   echo "                pip:         python3 -m pip install --user pyelftools" >&2
   echo "       If the package is installed but this still fails, PATH may point at another python3 (mise, venv)." >&2
-  echo "       Try:  PATH=/usr/bin:\$PATH mise run vm:setup" >&2
+  echo "       Try:  PATH=/usr/bin:\$PATH tasks/scripts/vm/build-libkrun.sh" >&2
   exit 1
 }
 
@@ -326,8 +326,7 @@ ensure_cargo_for_libkrun() {
 
   echo "ERROR: Cargo >= ${min_ver} is required to build libkrun (Rust edition 2024)." >&2
   echo "       Current: $(command -v cargo 2>/dev/null || echo '(no cargo in PATH)') $(cargo --version 2>/dev/null || true)" >&2
-  echo "       Typical fix: run vm:setup via mise from the repo so Rust 1.99.1 is on PATH," >&2
-  echo "       or:  rustup toolchain install 1.99.1 && rustup default 1.99.1 && export PATH=\"\$HOME/.cargo/bin:\$PATH\"" >&2
+  echo "       Put the toolchain specified in rust-toolchain.toml on PATH." >&2
   echo "       Override minimum: LIBKRUN_MIN_CARGO_VERSION=…" >&2
   exit 1
 }
@@ -409,7 +408,7 @@ ensure_libclang_for_libkrun() {
   if [ -n "$user_libclang" ]; then
     echo "       You had LIBCLANG_PATH='$user_libclang' (ignored after search failed)." >&2
   fi
-  echo "       Install LLVM/Clang development packages, then re-run vm:setup:" >&2
+  echo "       Install LLVM/Clang development packages, then rerun this script:" >&2
   echo "         Debian/Ubuntu: sudo apt-get install -y libclang-dev" >&2
   echo "         Fedora/RHEL:   sudo dnf install -y clang-devel" >&2
   echo "       Then unset LIBCLANG_PATH or set it to a directory that contains libclang.so." >&2
@@ -453,6 +452,3 @@ echo "    Output directory: ${OUTPUT_DIR}"
 echo ""
 echo "    Artifacts:"
 ls -lah "$OUTPUT_DIR"/*.so*
-
-echo ""
-echo "Next step: mise run vm:supervisor && cargo build -p openshell-driver-vm"

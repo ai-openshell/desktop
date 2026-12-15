@@ -6,8 +6,6 @@ use miette::{IntoDiagnostic, Result};
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
-#[cfg(target_os = "macos")]
-use openshell_driver_vm::internal_worker;
 use openshell_driver_vm::{
     VmBackend, VmDriver, VmDriverConfig, VmLaunchConfig, VsockPortMap, procguard, run_vm,
 };
@@ -117,6 +115,9 @@ struct Args {
 
     #[arg(long, env = "OPENSHELL_VM_BOOTSTRAP_IMAGE", default_value = "")]
     bootstrap_image: String,
+
+    #[arg(long)]
+    kernel_path: Option<PathBuf>,
 
     #[arg(long, env = "OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES")]
     bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
@@ -359,6 +360,7 @@ async fn main() -> Result<()> {
         launcher_bin: None,
         default_image: args.default_image.clone(),
         bootstrap_image: args.bootstrap_image.clone(),
+        kernel_path: args.kernel_path,
         bootstrap_extraction_max_bytes: args.bootstrap_extraction_max_bytes,
         log_level: args.log_level.clone(),
         krun_log_level: args.krun_log_level,

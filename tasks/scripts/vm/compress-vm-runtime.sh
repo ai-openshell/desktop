@@ -2,11 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Gather VM runtime artifacts from local sources and compress for embedding.
-#
-# This script collects libkrun, libkrunfw, and the guest OCI unpacker
-# from local sources or pinned releases and compresses them with zstd for
-# embedding into the openshell-driver-vm binary.
+# Compress the legacy runtime artifacts. The direct kernel build uses only
+# umoci from this set. See crates/openshell-driver-vm/runtime/README.md.
 #
 # Usage:
 #   ./compress-vm-runtime.sh
@@ -16,9 +13,7 @@
 #   VM_RUNTIME_TARBALL - Path to a pre-built vm-runtime-*.tar.zst tarball.
 #                        When set, the script extracts and re-compresses
 #                        artifacts from this tarball instead of looking for
-#                        local builds.  Used by CI and download-kernel-runtime.sh.
-#
-# The script sets OPENSHELL_VM_RUNTIME_COMPRESSED_DIR for use by build.rs.
+#                        local builds.
 
 set -euo pipefail
 
@@ -62,7 +57,7 @@ download_umoci_for_guest() {
     download_umoci_binary "$output" "${UMOCI_VERSION}" "$guest_arch"
 }
 
-# ── Fast path: compressed artifacts already present (e.g. from vm:setup) ──
+# ── Fast path: compressed artifacts already present ──────────────────────
 
 _check_compressed_artifacts() {
     local dir="$1"
@@ -104,8 +99,6 @@ if [ -z "${VM_RUNTIME_TARBALL:-}" ] && _check_compressed_artifacts "$OUTPUT_DIR"
     echo "    Decompressed files:"
     ls -lah "$WORK_DIR"
 
-    echo ""
-    echo "Next step: mise run vm:supervisor && cargo build -p openshell-driver-vm"
     exit 0
 fi
 
@@ -164,8 +157,6 @@ if [ -n "${VM_RUNTIME_TARBALL:-}" ]; then
     TOTAL=$(du -sh "$OUTPUT_DIR" | cut -f1)
     echo ""
     echo "==> Total compressed size: ${TOTAL}"
-    echo ""
-    echo "Next step: mise run vm:supervisor && cargo build -p openshell-driver-vm"
     exit 0
 fi
 
@@ -209,7 +200,7 @@ case "$(uname -s)-$(uname -m)" in
       cp "${CUSTOM_DIR}/libkrunfw.dylib" "$WORK_DIR/"
     else
       echo "Error: No portable libkrun build found." >&2
-      echo "       Run: FROM_SOURCE=1 mise run vm:setup" >&2
+      echo "       Run: tasks/scripts/vm/vm-setup.sh --from-source" >&2
       exit 1
     fi
     
@@ -239,7 +230,7 @@ case "$(uname -s)-$(uname -m)" in
     
     BUILD_DIR="${ROOT}/target/libkrun-build"
     if [ ! -f "${BUILD_DIR}/libkrun.so" ]; then
-      echo "Error: libkrun not found. Run: FROM_SOURCE=1 mise run vm:setup" >&2
+      echo "Error: libkrun not found. Run: tasks/scripts/vm/vm-setup.sh --from-source" >&2
       exit 1
     fi
     
@@ -294,5 +285,3 @@ ls -lah "$OUTPUT_DIR"
 TOTAL=$(du -sh "$OUTPUT_DIR" | cut -f1)
 echo ""
 echo "==> Total compressed size: ${TOTAL}"
-echo ""
-echo "Next step: mise run vm:supervisor && cargo build -p openshell-driver-vm"

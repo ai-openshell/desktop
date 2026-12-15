@@ -2,7 +2,11 @@
 
 > Status: Experimental. The VM compute driver is under active development.
 
-Standalone libkrun-backed [`ComputeDriver`](../../proto/compute_driver.proto) for OpenShell. The gateway spawns this binary as `serve`, passes the `[openshell.drivers.vm]` table on stdin and gateway metadata in a `Configure` call (`proto/driver_launch.proto`), and talks to it over the `openshell.compute.v1.ComputeDriver` Unix-socket surface. `openshell-supervisor` runs as a native host process, while `openshell-sandbox` runs as capability-free PID 1 inside each microVM and applies guest-local isolation over virtio-vsock.
+The default `openshelld` build includes the libkrun-backed VM compute driver.
+The driver can also run as a [standalone process](#launched-mode).
+`openshell-supervisor` runs on the host, while `openshell-sandbox` runs as
+capability-free PID 1 inside each microVM and applies guest-local isolation
+over virtio-vsock.
 
 New VM generations initiate the control connection to host CID 2 over vsock.
 Libkrun forwards that guest connection to the supervisor's protected Unix
@@ -12,7 +16,11 @@ unchanged. Running legacy generations retain their original descriptors;
 newly booted generations require matching embedded runtime and supervisor
 binaries.
 
-The driver embeds libkrun, libkrunfw, the guest OCI unpacker, the portable guest sandbox, and the custom kernel runtime. Each sandbox boots from a cached immutable bootstrap ext4 root disk plus a per-sandbox writable overlay disk. When the requested sandbox image differs from the bootstrap image, the driver prepares a read-only image ext4 disk inside a bootstrap VM and mounts that unpacked rootfs as the sandbox lowerdir.
+The driver links libkrun statically and boots a separate Linux kernel through
+`krun_set_kernel`. It embeds the guest sandbox, guest init helper, host
+supervisor and umoci when built with the [runtime artifacts](runtime/README.md).
+
+Each sandbox boots from a cached immutable bootstrap ext4 root disk plus a per-sandbox writable overlay disk. When the requested sandbox image differs from the bootstrap image, the driver prepares a read-only image ext4 disk inside a bootstrap VM and mounts that unpacked rootfs as the sandbox lowerdir.
 
 Guest init sets up missing `/dev/fd` and standard-stream links after attempting to mount procfs and devtmpfs. It preserves links to the matching `/proc/self/fd` paths and standard-stream links through absolute or relative `dev/fd` references such as `/dev/fd/0` and `fd/0`. These links refer to the process that opens them. Conflicting entries stop boot. If a missing link cannot be created, such as when `/dev` is read-only, guest init logs a warning and continues. Bash process substitution still needs a working `/dev/fd` when it reads the init manifest.
 
@@ -22,7 +30,7 @@ Caller driver config is disabled by default, including upload workflows
 encoded in driver JSON. GPU devices and their trusted VFIO plumbing are
 temporarily exempt from approval labels; existing GPU selection validation
 still applies. Private rootfs staging does not authorize arbitrary host paths.
-The gateway's table, which holds the common policy, reaches the managed VM subprocess unparsed on stdin.
+In standalone mode, the gateway passes the driver table to the VM subprocess on stdin.
 See [resource admission configuration](../../docs/how-it-works/gateways/configuration.mdx#external-resource-admission).
 
 ```mermaid
@@ -53,113 +61,53 @@ The supervisor owns gateway credentials, admitted policy, provider resolution, m
 
 VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transport and binds immutable VM generation and image claims into the protected guest config and host descriptor. Lifecycle, authentication, process control, binary identity, forwarding, and streaming come from `openshell-isolation-interface` and `openshell-sandbox`.
 
-## Quick start (recommended)
+## Building and starting the VM driver
+
+From the repository root, stage the four [runtime artifacts](runtime/README.md)
+in `target/vm-runtime-compressed/`. The Linux Nix shell sets `CC_LINUX` for
+libkrun's static init.
 
 ```shell
-mise run gateway:vm
+nix develop
+OPENSHELL_VM_RUNTIME_COMPRESSED_DIR="$PWD/target/vm-runtime-compressed" \
+  cargo build --locked -p openshell-desktop -p openshell-driver-vm
 ```
 
-First run takes a few minutes while `mise run vm:setup` stages libkrun/libkrunfw/umoci and `mise run vm:supervisor` builds the portable Linux guest sandbox plus its small static guest-init helper. The development task also builds the native host supervisor. Subsequent runs are cached.
-
-By default `mise run gateway:vm`:
-
-- Listens on plaintext HTTP at `127.0.0.1:18081`.
-- Uses `nvcr.io/nvidia/base/ubuntu:24.04` as the sandbox and bootstrap image.
-- Configures the gateway installation name as `vm-dev` and registers the same
-  name with the CLI by writing
-  `~/.config/openshell/gateways/vm-dev/metadata.json`. It does not modify the
-  workspace `.env`.
-- Persists the gateway SQLite DB under `.cache/gateway-vm/gateway.db`.
-- Places the VM driver state (per-sandbox `overlay.ext4`, image cache, and the private `run/` socket directories) under `/tmp/openshell-vm-driver-$USER-vm-dev/` so the AF_UNIX socket path stays under macOS `SUN_LEN`.
-- Writes `.cache/gateway-vm/gateway.toml` with `[openshell.gateway].driver_dir = "$PWD/target/debug"` so the freshly built `openshell-driver-vm` is used instead of an older installed copy from `~/.local/libexec/openshell`, `/usr/libexec/openshell`, or `/usr/local/libexec`.
-- Enables OTLP trace export, OCSF log export, and the agent trace relay only when `OPENSHELL_DEV_OTLP_ENDPOINT` names a collector, for example `http://127.0.0.1:4317`. Otherwise, it omits the OTLP configuration.
-
-For GPU passthrough (VFIO), pass `-- --gpu` and run with root privileges:
+Outside the Linux Nix shell, supply the [init build inputs](runtime/README.md#build-inputs)
+before building. On Linux, find the pinned kernel with the following commands.
 
 ```shell
-sudo -E env "PATH=$PATH" mise run gateway:vm -- --gpu
+nix build .#vm-kernel --out-link target/vm-kernel
+realpath "target/vm-kernel/$(nix eval --raw .#vm-kernel.target)"
 ```
 
-GPU passthrough uses VFIO and requires host support for IOMMU, root privileges
-for bind/unbind operations, and a compatible sandbox image. The public GPU
-overview lives in the repository `README.md`.
+Use the printed path or the path to a compatible local
+[guest kernel](runtime/README.md#guest-kernel) in `gateway.toml`.
 
-Point the CLI at the gateway with one of:
-
-```shell
-openshell --gateway vm-dev status
-openshell gateway select vm-dev    # then plain `openshell <command>`
-```
-
-Override defaults via environment:
-
-```shell
-# custom port (fails fast if in use)
-OPENSHELL_SERVER_PORT=18091 mise run gateway:vm
-
-# custom gateway installation/CLI name + namespace
-OPENSHELL_VM_GATEWAY_NAME=vm-feature-a \
-OPENSHELL_SANDBOX_NAMESPACE=vm-feature-a \
-mise run gateway:vm
-
-# custom sandbox image
-OPENSHELL_SANDBOX_IMAGE=ghcr.io/example/sandbox:latest mise run gateway:vm
-
-# custom bootstrap image for the VM runtime used to prepare/boot target images
-OPENSHELL_VM_BOOTSTRAP_IMAGE=ghcr.io/example/bootstrap:latest mise run gateway:vm
-```
-
-Teardown:
-
-```shell
-rm -rf /tmp/openshell-vm-driver-$USER-vm-dev .cache/gateway-vm
-rm -rf "${XDG_CONFIG_HOME:-$HOME/.config}/openshell/gateways/vm-dev"
-```
-
-## Manual equivalent
-
-If you want to drive the launch yourself instead of using `mise run gateway:vm` (i.e. `tasks/scripts/gateway-vm.sh`):
-
-```shell
-# 1. Stage runtime artifacts + guest sandbox into target/vm-runtime-compressed/
-mise run vm:setup
-mise run vm:supervisor          # builds the Linux guest sandbox and static guest-init helper
-
-# 2. Build gateway, native host supervisor, and driver
-OPENSHELL_VM_RUNTIME_COMPRESSED_DIR=$PWD/target/vm-runtime-compressed \
-  cargo build -p openshell-gateway -p openshell-supervisor -p openshell-driver-vm
-
-# 3. macOS only: codesign the driver for Hypervisor.framework
-codesign \
-  --entitlements crates/openshell-driver-vm/entitlements.plist \
-  --force -s - target/debug/openshell-driver-vm
-
-# 4. Start the gateway with the VM driver
-mkdir -p /tmp/openshell-vm-driver-$USER-vm-dev .cache/gateway-vm
-cat > .cache/gateway-vm/gateway.toml <<EOF
+```toml
 [openshell]
 version = 2
 
-[openshell.gateway]
-compute_driver = "vm"
-disable_tls = true
-
 [openshell.drivers.vm]
-default_image = "<compatible-image>"
-grpc_endpoint = "http://127.0.0.1:18081"
-driver_dir = "$PWD/target/debug"
-state_dir = "/tmp/openshell-vm-driver-$USER-vm-dev"
-EOF
-
-target/debug/openshell-gateway \
-  --config .cache/gateway-vm/gateway.toml \
-  --compute-driver vm \
-  --disable-tls \
-  --db-url "sqlite:.cache/gateway-vm/gateway.db?mode=rwc" \
-  --port 18081
+kernel_path = "/path/to/bzImage"
 ```
 
-The gateway resolves `openshell-driver-vm` in this order: `driver_dir` from `[openshell.gateway]` (the deprecated `[openshell.drivers.vm].driver_dir` is used only when that is unset), conventional install locations (`~/.local/libexec/openshell`, `/usr/libexec/openshell`, `/usr/local/libexec/openshell`, `/usr/local/libexec`), then a sibling of the gateway binary.
+On macOS, sign the executable that launches the VM with the Hypervisor
+entitlement. For the default desktop build, this is `openshelld`.
+
+```shell
+codesign --entitlements crates/openshell-driver-vm/entitlements.plist \
+  --force -s - target/debug/openshelld
+```
+
+Start the gateway with its compiled-in VM driver.
+
+```shell
+target/debug/openshelld --config gateway.toml --compute-driver vm
+```
+
+For GPU passthrough, the QEMU backend also needs a kernel, VFIO support,
+IOMMU, privileges for device binding and a compatible sandbox image.
 
 ## Gateway And Driver Configuration
 
@@ -172,6 +120,7 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 | `driver_dir` | unset | Deprecated in this table: set `driver_dir` in `[openshell.gateway]`. The directory is searched before the standard locations. |
 | `default_image` | OpenShell base image | Sandbox image used when a create request omits one. |
 | `bootstrap_image` | unset | VM runtime image used as the immutable bootstrap root disk. Falls back only to the operator-configured `default_image`; the driver refuses to start when both are empty. |
+| `kernel_path` | unset | Local Linux kernel file required for libkrun. The VM detection probe checks that the file exists and is readable. |
 | `vcpus` | `2` | vCPUs per sandbox. |
 | `mem_mib` | `2048` | Memory per sandbox, in MiB. |
 | `overlay_disk_mib` | `4096` | Sparse writable overlay disk size per sandbox, in MiB. |
@@ -188,16 +137,16 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 
 The proxy settings are operator-owned and deployment-level: they are not accepted through `template.driver_config.vm`, and the driver passes them only to native host control. Every present-but-invalid value is fatal at gateway or sandbox startup rather than degrading to a direct dial.
 
-See [`openshell-gateway --help`](../openshell-server/src/cli.rs) for the gateway process flag surface.
+See `openshelld --help` for the gateway flags.
 
 ## Verifying the gateway
 
-The gateway is auto-registered by `mise run gateway:vm`. In another terminal:
+With the CLI configured for the running gateway, use another terminal to verify it.
 
 ```shell
-./scripts/bin/openshell status
-./scripts/bin/openshell sandbox create --name demo --from <compatible-image>
-./scripts/bin/openshell sandbox connect demo
+openshell status
+openshell sandbox create --name demo --from <compatible-image>
+openshell sandbox connect demo
 ```
 
 First sandbox takes 10–30 seconds to boot (image fetch/prepare/cache + libkrun + guest init). If `--from` is omitted, the VM driver uses the gateway's configured default sandbox image. Without either `--from` or `--sandbox-image`, VM sandbox creation fails. Subsequent creates reuse the prepared image cache and create only a sparse per-sandbox `overlay.ext4` before boot.
@@ -282,7 +231,7 @@ Raise log verbosity for both processes:
 
 ```shell
 RUST_LOG=openshell_server=debug,openshell_driver_vm=debug \
-  mise run gateway:vm
+  target/debug/openshelld --config gateway.toml --compute-driver vm
 ```
 
 The VM guest's serial console is appended to `<state-dir>/<sandbox-id>/console.log`. Sandbox IDs must match `[A-Za-z0-9._-]{1,128}` before the driver uses them in host paths. The gateway-owned compute-driver socket lives at `<state-dir>/run/<random>/driver.sock`; each launch gets its own directory under `run/`, created with owner-only permissions and removed with the driver's handle. On clean shutdown, the gateway finishes its work through the driver, releases it with the launch protocol's `Shutdown` call, and waits up to ten seconds for it to flush telemetry and exit. It then falls back to `SIGTERM`, waits five seconds, force-kills the driver if necessary, and removes the socket. A stop signal that reaches the driver from elsewhere, such as a service manager signalling every process of the gateway's unit, is deferred until the gateway releases the driver, the gateway exits, or 30 seconds pass. UDS clients must match the driver UID and provide the expected gateway process PID by default. Standalone same-UID UDS mode requires the explicit `--allow-same-uid-peer` development flag. TCP mode is disabled by default because it is unauthenticated; use `--allow-unauthenticated-tcp --bind-address 127.0.0.1:50061` only for local development.
@@ -300,48 +249,19 @@ create TAP devices or install nftables/iptables rules.
 - macOS on Apple Silicon, or Linux on aarch64/x86_64 with KVM
 - Rust toolchain
 - e2fsprogs (`mke2fs` or `mkfs.ext4`, plus `debugfs`) for root and overlay disk image creation and QEMU environment injection
-- Guest-sandbox cross-compile toolchain (needed on macOS, and on Linux when host arch differs from the guest):
-  - Matching static guest target: `rustup target add aarch64-unknown-linux-musl` (or `x86_64-unknown-linux-musl` for an amd64 guest)
-  - `cargo install --locked cargo-zigbuild` and `brew install zig` (or distro equivalent). `vm:supervisor` cross-compiles the Linux guest `openshell-sandbox` and its matching `openshell-supervisor`.
-- [mise](https://mise.jdx.dev/) task runner
+- [Runtime artifacts, static Linux init and guest kernel](runtime/README.md)
 - Docker or Podman socket on the local CLI/gateway host when building an image
   before `openshell sandbox create --from <image>`; the VM driver exports the
   image via the local container engine.
   Docker is tried first; if unavailable, the driver falls back to the Podman
   socket. On Linux, enable the Podman API socket with
   `systemctl --user start podman.socket`
-- `gh` CLI (used by `mise run vm:setup` to download pre-built runtime artifacts)
 
-## Releases
+## Binary builds
 
-`openshell-driver-vm` is published as a normal OpenShell release artifact:
-
-- development builds: the rolling `dev` release
-- tagged builds: the corresponding `v*` release
-- runtime tarballs: the rolling `vm-runtime` release, rebuilt on demand by
-  `release-vm-kernel.yml`
-
-On Debian-family Linux amd64 and arm64 systems, `install.sh` installs the
-Debian package from the selected `OPENSHELL_VERSION` release tag. That package
-includes `openshell-gateway` and `openshell-driver-vm`, but leaves
-`OPENSHELL_COMPUTE_DRIVER` unset so the gateway uses its normal runtime
-auto-detection. Set `OPENSHELL_COMPUTE_DRIVER=vm` to force the VM driver.
-
-On RPM-family Linux x86_64 and aarch64 systems, `install.sh` installs the
-`openshell` and `openshell-gateway` RPM packages from the selected release tag.
-The RPM gateway package is configured for the Podman driver.
-
-On Apple Silicon macOS, `install.sh` stages the generated `openshell.rb`
-formula from the selected release in the `nvidia/openshell` Homebrew tap.
-Homebrew installs `openshell`, `openshell-gateway`, and the self-contained
-`openshell-driver-vm` with its embedded native supervisor. It ad-hoc signs the
-driver with the Hypervisor entitlement in `post_install` and owns the `brew
-services` gateway lifecycle. The service also leaves `OPENSHELL_DRIVERS` unset
-so driver choice remains automatic unless the user explicitly overrides it.
-
-## TODOs
-
-- macOS local builds are codesigned by `tasks/scripts/gateway-vm.sh`; the generated Homebrew formula signs the release tarball driver for local installs.
+The Linux and macOS binary workflows in this repository build `openshelld`
+with the Docker and Podman drivers only. Use the default Cargo features and
+the [runtime artifacts](runtime/README.md) to build with VM support.
 
 ## Launched mode
 

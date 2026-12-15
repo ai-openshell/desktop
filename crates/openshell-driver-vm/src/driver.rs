@@ -26,7 +26,7 @@ use crate::rootfs::{
     sandbox_guest_user_ids_from_image, sandbox_guest_user_ids_from_overlay_image,
     set_rootfs_image_file_mode, validate_host_supervisor, write_rootfs_image_file,
 };
-use crate::runtime::VmBackend;
+use crate::runtime::{VmBackend, validate_kernel_path};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use bollard::Docker;
 use bollard::errors::Error as BollardError;
@@ -354,6 +354,7 @@ pub struct VmDriverConfig {
     pub launcher_bin: Option<PathBuf>,
     pub default_image: String,
     pub bootstrap_image: String,
+    pub kernel_path: Option<PathBuf>,
     /// Per-image byte limit for host extraction of registry bootstrap layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
@@ -439,6 +440,7 @@ impl std::fmt::Debug for VmDriverConfig {
             .field("launcher_bin", &self.launcher_bin)
             .field("default_image", &self.default_image)
             .field("bootstrap_image", &self.bootstrap_image)
+            .field("kernel_path", &self.kernel_path)
             .field(
                 "bootstrap_extraction_max_bytes",
                 &self.bootstrap_extraction_max_bytes,
@@ -517,6 +519,7 @@ impl Default for VmDriverConfig {
             launcher_bin: None,
             default_image: String::new(),
             bootstrap_image: String::new(),
+            kernel_path: None,
             bootstrap_extraction_max_bytes: None,
             log_level: "info".to_string(),
             krun_log_level: 1,
@@ -2218,12 +2221,8 @@ impl VmDriver {
         .await
         .map_err(|error| Status::internal(format!("persist VM boundary generation: {error}")))?;
         let runtime_descriptor = provisioning.runtime_descriptor;
-        let mut command = Command::new(&self.launcher_bin);
-        command.kill_on_drop(true);
-        command.stdin(Stdio::null());
+        let mut command = self.vm_launch_command(&plan.backend)?;
         command.stdout(Stdio::inherit());
-        command.stderr(Stdio::inherit());
-        command.arg("--internal-run-vm");
         command.arg("--vm-root-disk").arg(&root_disk);
         command.arg("--vm-overlay-disk").arg(&overlay_disk);
         if let Some(image_disk) = &image_disk {
@@ -2235,12 +2234,11 @@ impl VmDriver {
         command.arg("--vm-console-output").arg(&console_output);
         command.arg("--vm-vcpus").arg(plan.vcpus.to_string());
         command.arg("--vm-mem-mib").arg(plan.mem_mib.to_string());
-        if let Some(kernel_image) = &plan.kernel_image {
-            command.arg("--vm-kernel-image").arg(kernel_image);
-        }
-
         if plan.backend == VmBackend::Qemu {
             command.arg("--vm-backend").arg("qemu");
+            if let Some(kernel_image) = &plan.kernel_image {
+                command.arg("--vm-kernel-image").arg(kernel_image);
+            }
             if let Some(bdf) = plan.gpu_bdf.as_deref() {
                 command.arg("--vm-gpu-bdf").arg(bdf);
             }
@@ -4718,6 +4716,20 @@ impl VmDriver {
         .map_err(|error| Status::internal(format!("store cached rootfs image failed: {error}")))
     }
 
+    fn vm_launch_command(&self, backend: &VmBackend) -> Result<Command, Status> {
+        let mut command = Command::new(&self.launcher_bin);
+        command.kill_on_drop(true);
+        command.stdin(Stdio::null());
+        command.stderr(Stdio::inherit());
+        command.arg("--internal-run-vm");
+        if *backend == VmBackend::Libkrun {
+            let kernel = validate_kernel_path(self.config.kernel_path.as_deref())
+                .map_err(Status::failed_precondition)?;
+            command.arg("--vm-kernel-image").arg(kernel);
+        }
+        Ok(command)
+    }
+
     #[allow(clippy::similar_names)]
     async fn run_image_prep_vm(
         &self,
@@ -4726,13 +4738,9 @@ impl VmDriver {
         run_dir: &Path,
     ) -> Result<(), Status> {
         let console_output = run_dir.join(IMAGE_PREP_CONSOLE_LOG);
-        let mut command = Command::new(&self.launcher_bin);
-        command.kill_on_drop(true);
-        command.stdin(Stdio::null());
+        let mut command = self.vm_launch_command(&VmBackend::Libkrun)?;
         // Worker stdout carries framed progress and completion messages.
         command.stdout(Stdio::from(std::io::stderr()));
-        command.stderr(Stdio::inherit());
-        command.arg("--internal-run-vm");
         command.arg("--vm-root-disk").arg(bootstrap_root_disk);
         command.arg("--vm-overlay-disk").arg(prep_disk);
         command.arg("--vm-exec").arg(sandbox_guest_init_path());
@@ -14126,6 +14134,28 @@ while :; do sleep 0.05; done"#,
         assert_eq!(plan.mem_mib, 16384);
         assert_eq!(plan.gpu_bdf.as_deref(), Some("0000:01:00.0"));
         assert!(plan.vsock_cid.is_some());
+    }
+
+    #[test]
+    fn only_libkrun_workers_receive_the_configured_kernel_path() {
+        use crate::internal_worker::InternalWorkerArgs;
+        use clap::Parser;
+
+        let mut driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
+        let kernel = tempfile::NamedTempFile::new().unwrap();
+        driver.config.kernel_path = Some(kernel.path().to_owned());
+        let worker = |backend| {
+            let command = driver.vm_launch_command(&backend).unwrap();
+            let args = command.as_std().get_args();
+            InternalWorkerArgs::parse_from(
+                std::iter::once(command.as_std().get_program()).chain(args),
+            )
+        };
+        assert_eq!(
+            worker(VmBackend::Libkrun).vm_kernel_image.as_deref(),
+            Some(kernel.path())
+        );
+        assert_eq!(worker(VmBackend::Qemu).vm_kernel_image, None);
     }
 
     #[test]

@@ -57,7 +57,7 @@ pub fn sandbox_guest_runtime_identity() -> String {
 pub fn extract_host_supervisor(path: &Path) -> Result<(), String> {
     if SUPERVISOR.is_empty() {
         return Err(
-            "host supervisor is not embedded; run `mise run vm:supervisor` and rebuild openshell-driver-vm"
+            "host supervisor is not embedded. Rebuild with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR pointing to the directory containing openshell-supervisor.zst"
                 .to_string(),
         );
     }
@@ -1091,7 +1091,7 @@ fn ensure_supervisor_binary(rootfs: &Path) -> Result<(), String> {
     if SUPERVISOR.is_empty() {
         if !path.exists() {
             return Err(
-                "sandbox supervisor not embedded. Build openshell-driver-vm with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR set and run `mise run vm:setup && mise run vm:supervisor` first"
+                "guest sandbox is not embedded. Rebuild with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR pointing to the directory containing openshell-sandbox.zst"
                     .to_string(),
             );
         }
@@ -1121,7 +1121,7 @@ fn ensure_vm_init_binary(rootfs: &Path) -> Result<(), String> {
     if VM_INIT.is_empty() {
         if !path.exists() {
             return Err(
-                "VM guest init helper not embedded. Build openshell-driver-vm with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR set and run `mise run vm:supervisor` first"
+                "VM guest init helper is not embedded. Rebuild with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR pointing to the directory containing openshell-vm-init.zst"
                     .to_string(),
             );
         }
@@ -1150,7 +1150,7 @@ fn ensure_umoci_binary(rootfs: &Path) -> Result<(), String> {
     if UMOCI.is_empty() {
         if !path.exists() {
             return Err(
-                "umoci not embedded. Build openshell-driver-vm with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR set and run `mise run vm:setup` first"
+                "umoci is not embedded. Rebuild with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR pointing to the directory containing umoci.zst"
                     .to_string(),
             );
         }
