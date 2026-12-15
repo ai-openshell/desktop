@@ -4,6 +4,7 @@
 //! In-process Podman compute driver factory for `openshelld`.
 
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
+use openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferencesServer;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_podman::config::settings_from_table;
@@ -125,7 +126,9 @@ impl ComputeDriverFactory for PodmanFactory {
         let driver = PodmanComputeDriver::new(config, context.network_trust_bundle().cloned())
             .await
             .map_err(|error| Error::execution(error.to_string()))?;
-        let routes = Routes::new(ComputeDriverServer::new(ComputeDriverService::new(driver)));
+        let service = ComputeDriverService::new(driver.on_private_channel().await);
+        let routes = Routes::new(ComputeDriverServer::new(service.clone()))
+            .add_service(ComputeDriverWorkloadReferencesServer::new(service));
         Ok(super::in_process::serve_in_process_grpc(
             "podman",
             routes,

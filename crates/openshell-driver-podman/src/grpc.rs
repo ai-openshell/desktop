@@ -8,10 +8,12 @@ use openshell_core::proto::compute::v1::{
     CreateSandboxRequest, CreateSandboxResponse, DeleteSandboxRequest, DeleteSandboxResponse,
     DeleteWorkspaceRequest, DeleteWorkspaceResponse, EnsureWorkspaceRequest,
     EnsureWorkspaceResponse, GetCapabilitiesRequest, GetCapabilitiesResponse, GetSandboxRequest,
-    GetSandboxResponse, ListSandboxesRequest, ListSandboxesResponse, StartSandboxRequest,
+    GetSandboxResponse, ListSandboxesRequest, ListSandboxesResponse,
+    ResolveWorkloadReferenceRequest, ResolveWorkloadReferenceResponse, StartSandboxRequest,
     StartSandboxResponse, StopSandboxRequest, StopSandboxResponse, SuspendSandboxRequest,
     SuspendSandboxResponse, ValidateSandboxCreateRequest, ValidateSandboxCreateResponse,
     WatchSandboxesEvent, WatchSandboxesRequest, compute_driver_server::ComputeDriver,
+    compute_driver_workload_references_server::ComputeDriverWorkloadReferences,
 };
 use std::pin::Pin;
 use tonic::{Request, Response, Status};
@@ -37,6 +39,20 @@ impl ComputeDriverService {
 impl openshell_core::compute::ComputeDriver for ComputeDriverService {}
 
 #[tonic::async_trait]
+impl ComputeDriverWorkloadReferences for ComputeDriverService {
+    async fn resolve_workload_reference(
+        &self,
+        request: Request<ResolveWorkloadReferenceRequest>,
+    ) -> Result<Response<ResolveWorkloadReferenceResponse>, Status> {
+        let request = request.into_inner();
+        self.driver
+            .resolve_workload_reference(&request.sandbox_id, &request.generation_id)
+            .await
+            .map(Response::new)
+    }
+}
+
+#[tonic::async_trait]
 impl ComputeDriver for ComputeDriverService {
     async fn authenticate_sandbox(
         &self,
@@ -52,7 +68,14 @@ impl ComputeDriver for ComputeDriverService {
         &self,
         request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        let capabilities = self.driver.capabilities().map_err(Status::from)?;
+        let mut capabilities = self.driver.capabilities().map_err(Status::from)?;
+        if self.driver.reference_engine_local().await
+            && let Some(extension) = capabilities.extension.as_mut()
+        {
+            extension
+                .supported_capabilities
+                .push(openshell_core::extension_protocol::COMPUTE_WORKLOAD_REFERENCE.to_owned());
+        }
         openshell_core::extension_protocol::validate_gateway_metadata(
             openshell_core::extension_protocol::ExtensionFamily::Compute,
             "podman",

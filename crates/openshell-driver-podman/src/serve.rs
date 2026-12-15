@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use clap::Parser;
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
+use openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferencesServer;
 use openshell_driver_podman::config::settings_from_table;
 use openshell_driver_podman::driver::check_backend;
 use openshell_driver_podman::{ComputeDriverService, PodmanComputeConfig, PodmanComputeDriver};
@@ -115,11 +116,15 @@ async fn run(
         ComputeDriverServer::new(service.clone())
     });
 
+    let references = Deferred::new(launch.configured(), |service: &ComputeDriverService| {
+        ComputeDriverWorkloadReferencesServer::new(service.clone())
+    });
     info!(socket = %args.bind_socket.display(), "Starting Podman compute driver");
     tonic::transport::Server::builder()
         .layer(openshell_otel::compute_driver_rpc_layer())
         .add_service(launch.into_server())
         .add_service(deferred)
+        .add_service(references)
         .serve_with_incoming_shutdown(
             openshell_core::external_driver_socket::SameUidUnixIncoming::new(listener)
                 .expecting_peer_pid(args.expected_peer_pid),
@@ -163,7 +168,7 @@ async fn apply_configure(
     let driver = PodmanComputeDriver::new(config, network_trust)
         .await
         .map_err(|error| Status::internal(error.to_string()))?;
-    Ok(ComputeDriverService::new(driver))
+    Ok(ComputeDriverService::new(driver.on_private_channel().await))
 }
 
 /// The driver configuration for `settings` and the gateway's metadata. The

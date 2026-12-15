@@ -287,16 +287,17 @@ async fn main() -> Result<()> {
     .await
     .into_diagnostic()?;
 
-    let service = ComputeDriverServer::new(ComputeDriverService::new(driver));
     if let Some(socket_path) = args.bind_socket {
         let listener = openshell_core::external_driver_socket::bind_private(&socket_path)
             .map_err(|err| miette::miette!("{err}"))?;
         let _cleanup =
             openshell_core::external_driver_socket::SocketCleanup::new(socket_path.clone());
+        let service = ComputeDriverService::new(driver.on_private_channel().await);
         info!(socket = %socket_path.display(), "Starting Podman compute driver");
         tonic::transport::Server::builder()
             .layer(openshell_otel::compute_driver_rpc_layer())
-            .add_service(service)
+            .add_service(ComputeDriverServer::new(service.clone()))
+            .add_service(openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferencesServer::new(service))
             .serve_with_incoming_shutdown(
                 openshell_core::external_driver_socket::SameUidUnixIncoming::new(listener),
                 shutdown_signal(),
@@ -307,7 +308,7 @@ async fn main() -> Result<()> {
         info!(address = %args.bind_address, "Starting Podman compute driver");
         tonic::transport::Server::builder()
             .layer(openshell_otel::compute_driver_rpc_layer())
-            .add_service(service)
+            .add_service(ComputeDriverServer::new(ComputeDriverService::new(driver)))
             .serve_with_shutdown(args.bind_address, shutdown_signal())
             .await
             .into_diagnostic()

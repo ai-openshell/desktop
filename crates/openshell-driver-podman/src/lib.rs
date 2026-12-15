@@ -11,6 +11,7 @@ pub mod otel_tracing;
 #[cfg(test)]
 pub(crate) mod test_utils;
 pub(crate) mod watcher;
+mod workload_reference;
 
 pub use config::PodmanComputeConfig;
 pub use driver::PodmanComputeDriver;

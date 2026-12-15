@@ -3738,6 +3738,8 @@ dependencies = [
  "openshell-core",
  "rustix",
  "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
