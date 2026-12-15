@@ -2198,12 +2198,7 @@ impl VmDriver {
         if let Some(image_disk) = &image_disk {
             command.arg("--vm-image-disk").arg(image_disk);
         }
-        command.arg("--vm-exec").arg(sandbox_guest_init_path());
-        command.arg("--vm-arg").arg(sandbox_guest_init_arg());
-        command.arg("--vm-workdir").arg("/");
-        command.arg("--vm-console-output").arg(&console_output);
-        command.arg("--vm-vcpus").arg(plan.vcpus.to_string());
-        command.arg("--vm-mem-mib").arg(plan.mem_mib.to_string());
+        configure_vm_guest(&mut command, &console_output, plan.vcpus, plan.mem_mib);
         if let Some(kernel_image) = &plan.kernel_image {
             command.arg("--vm-kernel-image").arg(kernel_image);
         }
@@ -4688,14 +4683,12 @@ impl VmDriver {
         command.arg("--internal-run-vm");
         command.arg("--vm-root-disk").arg(bootstrap_root_disk);
         command.arg("--vm-overlay-disk").arg(prep_disk);
-        command.arg("--vm-exec").arg(sandbox_guest_init_path());
-        command.arg("--vm-arg").arg(sandbox_guest_init_arg());
-        command.arg("--vm-workdir").arg("/");
-        command.arg("--vm-console-output").arg(&console_output);
-        command.arg("--vm-vcpus").arg(self.config.vcpus.to_string());
-        command
-            .arg("--vm-mem-mib")
-            .arg(self.config.mem_mib.to_string());
+        configure_vm_guest(
+            &mut command,
+            &console_output,
+            self.config.vcpus,
+            self.config.mem_mib,
+        );
         command
             .arg("--vm-krun-log-level")
             .arg(self.config.krun_log_level.to_string());
@@ -5328,6 +5321,15 @@ pub async fn run_image_preparation_worker(request_path: &Path) -> Result<(), Str
         result.map_err(|error| error.message().to_string()),
     ))
     .map_err(|error| error.to_string())
+}
+
+fn configure_vm_guest(command: &mut Command, console_output: &Path, vcpus: u8, mem_mib: u32) {
+    command.arg("--vm-exec").arg(sandbox_guest_init_path());
+    command.arg("--vm-arg").arg(sandbox_guest_init_arg());
+    command.arg("--vm-workdir").arg("/");
+    command.arg("--vm-console-output").arg(console_output);
+    command.arg("--vm-vcpus").arg(vcpus.to_string());
+    command.arg("--vm-mem-mib").arg(mem_mib.to_string());
 }
 
 fn read_vm_console_tail(path: &Path, limit: u64) -> Option<String> {
@@ -8396,6 +8398,41 @@ mod tests {
 
     static ENV_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
+    #[test]
+    fn internal_worker_forwards_vm_init_arg() {
+        use crate::internal_worker::{InternalWorkerArgs, build_vm_launch_config};
+        use clap::Parser;
+
+        let mut command = Command::new("openshelld");
+        command.args([
+            "--internal-run-vm",
+            "--vm-root-disk",
+            "rootfs.ext4",
+            "--vm-overlay-disk",
+            "overlay.ext4",
+        ]);
+        configure_vm_guest(&mut command, Path::new("rootfs-console.log"), 2, 2048);
+        command.args([
+            "--vm-vsock-runtime-initiated",
+            "--vm-vsock-control-port",
+            "5500",
+            "--vm-vsock-control-socket",
+            "control.sock",
+            "--vm-krun-log-level",
+            "1",
+            "--vm-env",
+            "HOME=/root",
+            "--vm-env",
+            "OPENSHELL_LOG_LEVEL=info",
+        ]);
+
+        let command = command.as_std();
+        let argv = std::iter::once(command.get_program()).chain(command.get_args());
+        let parsed = InternalWorkerArgs::try_parse_from(argv).unwrap();
+        let config = build_vm_launch_config(&parsed).unwrap();
+        assert_eq!(config.args, ["vm-init"]);
+    }
 
     #[test]
     fn vm_console_diagnostic_is_bounded_to_the_tail() {

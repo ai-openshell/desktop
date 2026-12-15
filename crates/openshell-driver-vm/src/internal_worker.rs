@@ -40,6 +40,9 @@ pub struct InternalWorkerArgs {
     #[arg(long)]
     pub vm_exec: Option<String>,
 
+    #[arg(long = "vm-arg", hide = true)]
+    pub vm_arg: Vec<String>,
+
     #[arg(long, default_value = "/")]
     pub vm_workdir: String,
 
@@ -153,7 +156,7 @@ pub fn build_vm_launch_config(args: &InternalWorkerArgs) -> Result<VmLaunchConfi
         vcpus: args.vm_vcpus,
         mem_mib: args.vm_mem_mib,
         exec_path,
-        args: Vec::new(),
+        args: args.vm_arg.clone(),
         env: args.vm_env.clone(),
         workdir: args.vm_workdir.clone(),
         log_level: args.vm_krun_log_level,
