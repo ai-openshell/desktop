@@ -60,7 +60,7 @@ closed; do not switch to an unconfined profile or add capabilities.
 
 ## Workload references
 
-On Linux, the private Unix driver endpoint advertises `openshell.compute.workload-reference` when the Podman service shares its PID namespace, the driver can open private state, and host bind mounts are disabled. Run rootless Podman under the driver's trusted host account. The driver checks the kernel credentials of the process that answers its Unix socket and accepts an engine owned by that account or by root. Socket activation works when Podman answers directly. Run the gateway and its identity broker in that same Linux PID namespace.
+On Linux, the in-process driver and the private Unix endpoint advertise `openshell.compute.workload-reference` when the Podman service shares its PID namespace, the driver can open private state, and host bind mounts are disabled. Run rootless Podman under the driver's trusted host account. The driver checks the kernel credentials of the process that answers its Unix socket and accepts an engine owned by that account or by root. Socket activation works when Podman answers directly. Run the gateway and its identity broker in that same Linux PID namespace.
 
 Keep the driver's state directory private for its lifetime. At capability discovery and before each lookup, the driver checks retained workloads on the engine. The driver's own read-only runtime executable is the only allowed host bind. A volume with unverified backing or an unreadable mount inventory also disables the lookup. After correcting the mounts, restart the driver to repeat the check.
 

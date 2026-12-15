@@ -319,13 +319,12 @@ impl Fixture {
         let (docker, api) = docker_api(replies).await;
         let mut driver = test_driver_with_config(config);
         driver.docker = Arc::new(docker);
-        let service = ComputeDriverService::new_in_process(driver);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (shutdown, stopped) = oneshot::channel();
         let server = tokio::spawn(async move {
             tonic::transport::Server::builder()
-                .add_service(ComputeDriverConfigurationUpdatesServer::new(service))
+                .add_service(ComputeDriverConfigurationUpdatesServer::new(driver))
                 .serve_with_incoming_shutdown(
                     tokio_stream::wrappers::TcpListenerStream::new(listener),
                     async {

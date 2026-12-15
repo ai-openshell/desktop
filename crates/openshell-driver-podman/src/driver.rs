@@ -724,7 +724,7 @@ impl PodmanComputeDriver {
         Ok(driver)
     }
 
-    /// Enable reference lookup on the authenticated Unix endpoint for a local Podman service.
+    /// Enable reference lookup on a private in-process or Unix channel for a local Podman service.
     pub async fn on_private_channel(mut self) -> Self {
         if !self.config.enable_bind_mounts
             && let Some(socket) = &self.config.socket_path

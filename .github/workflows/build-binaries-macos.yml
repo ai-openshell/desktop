@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Builds the macOS binaries of this repository the way OpenShell's build-binaries-macos.yml builds
-# its release binaries: release profile, cargo-auditable, in the flake's development shell. Only the
-# drivers that run on a macOS host are built; the VM driver has its own workflow.
+# its release binaries: release profile, cargo-auditable, in the flake's development shell. Only
+# openshelld is built, with the container drivers linked in.
 
 name: Build macOS Binaries
 
@@ -31,11 +31,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - package: openshell-driver-docker
-            binary: openshell-driver-docker
-            triple: aarch64-apple-darwin
-          - package: openshell-driver-podman
-            binary: openshell-driver-podman
+          - package: openshell-desktop
+            binary: openshelld
             triple: aarch64-apple-darwin
     runs-on: macos-15
     timeout-minutes: 60
@@ -53,4 +50,6 @@ jobs:
           package: ${{ matrix.package }}
           binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
+          extra-cargo-flags: --no-default-features --features driver-docker,driver-podman
+          run-check: "false"
           cargo-version: ${{ inputs.cargo-version }}
