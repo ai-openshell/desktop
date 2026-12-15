@@ -2197,6 +2197,7 @@ impl VmDriver {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let sandbox_tls = guest_boundary_tls_paths(&boundary_generation);
         let provisioning = VmBoundarySpec {
             boundary_id: sandbox.id.clone(),
             generation: launch_authentication
@@ -2211,7 +2212,7 @@ impl VmDriver {
             image_identity,
             transport,
             supervisor_tls,
-            sandbox_tls: guest_boundary_tls_paths(&boundary_generation),
+            sandbox_tls,
             control_port: VM_CONTROL_PORT,
             agent_uid: sandbox_owner_state.uid,
             agent_gid: sandbox_owner_state.gid,
@@ -7759,7 +7760,7 @@ fn inject_guest_boundary_bundle(
         ),
         (tls.private_key_path, material.private_key_pem.as_bytes()),
     ] {
-        let path = overlay_upper_path(guest_path.to_string_lossy().as_ref());
+        let path = overlay_upper_path(&guest_path.to_string_lossy());
         write_rootfs_image_file(overlay_disk, &path, contents)?;
         set_rootfs_image_file_mode(overlay_disk, &path, 0o600)?;
     }
