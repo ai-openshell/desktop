@@ -8,7 +8,7 @@ use std::sync::Arc;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
-use openshell_driver_vm::{VmDriver, VmDriverConfig, configured_kernel_image};
+use openshell_driver_vm::{VmDriver, VmDriverConfig, validate_kernel_path};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
@@ -37,8 +37,12 @@ fn parse_table(table: &toml::map::Map<String, toml::Value>) -> Result<VmSettings
 }
 
 fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
-    if let Err(error) = parse_table(context.table) {
-        return DriverDetection::InvalidConfig(error.to_string());
+    let settings = match parse_table(context.table) {
+        Ok(settings) => settings,
+        Err(error) => return DriverDetection::InvalidConfig(error.to_string()),
+    };
+    if let Err(reason) = validate_kernel_path(settings.kernel_path.as_deref()) {
+        return DriverDetection::Unavailable(reason);
     }
 
     #[cfg(target_os = "linux")]
@@ -46,10 +50,7 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         return DriverDetection::Unavailable(format!("KVM is not accessible at /dev/kvm: {error}"));
     }
 
-    match configured_kernel_image() {
-        Ok(_) => DriverDetection::Available(None),
-        Err(reason) => DriverDetection::Unavailable(reason),
-    }
+    DriverDetection::Available(None)
 }
 
 fn gpu_settings_from_env() -> Result<(bool, u32, u8)> {
@@ -138,6 +139,7 @@ impl ComputeDriverFactory for VmFactory {
             launcher_bin: Some(current_exe.clone()),
             default_image: settings.default_image,
             bootstrap_image: settings.bootstrap_image,
+            kernel_path: settings.kernel_path,
             bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
             log_level: context.gateway_log_level().to_string(),
             krun_log_level: settings.krun_log_level,
@@ -175,5 +177,37 @@ impl ComputeDriverFactory for VmFactory {
             vec![crate::SUPERVISOR_SUBCOMMAND.to_string()],
         );
         Ok(ComputeDriverInstance::InProcess(Arc::new(driver)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detection_requires_a_kernel_file_in_the_vm_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = toml::Table::new();
+        for path in [
+            None,
+            Some(dir.path()),
+            Some(dir.path().join("missing").as_path()),
+        ] {
+            if let Some(path) = path {
+                table.insert(
+                    "kernel_path".into(),
+                    toml::Value::String(path.display().to_string()),
+                );
+            }
+            let result = detect(&DriverDetectionContext {
+                table: &table,
+                driver_dir: None,
+                gateway_log_level: "info",
+            });
+            let DriverDetection::Unavailable(reason) = result else {
+                panic!("expected the VM driver to be unavailable");
+            };
+            assert!(reason.contains("kernel_path"), "{reason}");
+        }
     }
 }

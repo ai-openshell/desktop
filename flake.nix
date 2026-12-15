@@ -98,6 +98,9 @@
         };
       in
       {
+        packages = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          vm-kernel = sandbox-kernels.packages.${system}.linux-lts;
+        };
 
         devShells.default = pkgs.mkShellNoCC {
           packages = [ rustToolchain ] ++ devShellPackages;
@@ -108,9 +111,6 @@
                 guestToolchain = toolchains."${pkgs.stdenv.hostPlatform.parsed.cpu.name}-musl";
               in
               {
-                OPENSHELL_VM_KERNEL_IMAGE = "${
-                  sandbox-kernels.packages.${system}.linux-lts
-                }/${sandbox-kernels.packages.${system}.linux-lts.target}";
                 # libkrun compiles its guest init as a static binary.
                 CC_LINUX = "${guestToolchain}/bin/${guestToolchain.target}-cc";
               }

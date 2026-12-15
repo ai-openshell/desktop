@@ -42,6 +42,7 @@ pub struct VmSettings {
     pub grpc_endpoint: String,
     /// Bootstrap image used to boot and prepare VM sandbox target images.
     pub bootstrap_image: String,
+    pub kernel_path: Option<PathBuf>,
     /// Per-image byte limit for host extraction of registry bootstrap layers.
     pub bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
     /// libkrun log level used by the VM driver helper.
@@ -165,6 +166,7 @@ impl Default for VmSettings {
             default_image: openshell_core::image::default_sandbox_image(),
             grpc_endpoint: String::new(),
             bootstrap_image: String::new(),
+            kernel_path: None,
             bootstrap_extraction_max_bytes: None,
             krun_log_level: 1,
             vcpus: 2,

@@ -26,8 +26,9 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
 
     let Ok(dir) = env::var("OPENSHELL_VM_RUNTIME_COMPRESSED_DIR") else {
-        println!("cargo:warning=OPENSHELL_VM_RUNTIME_COMPRESSED_DIR not set");
-        println!("cargo:warning=Run: mise run vm:setup && mise run vm:supervisor");
+        println!(
+            "cargo:warning=Building with stub VM resources. Set OPENSHELL_VM_RUNTIME_COMPRESSED_DIR to the directory of .zst files listed in crates/openshell-driver-vm/runtime/README.md."
+        );
         generate_stub_resources(&out_dir);
         return;
     };
@@ -36,7 +37,7 @@ fn main() {
 
     assert!(
         compressed_dir.is_dir(),
-        "Compressed runtime dir not found: {}. Run: mise run vm:setup && mise run vm:supervisor",
+        "OPENSHELL_VM_RUNTIME_COMPRESSED_DIR is not a directory: {}",
         compressed_dir.display()
     );
 
