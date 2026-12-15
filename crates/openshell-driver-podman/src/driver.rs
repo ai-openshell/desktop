@@ -719,6 +719,36 @@ impl PodmanComputeDriver {
         Ok(driver)
     }
 
+    fn resource_capabilities() -> ResourceCapabilities {
+        ResourceCapabilities {
+            cpu: Some(CpuResourceCapabilities {
+                limit_supported: true,
+                limit_enforcement: Some(openshell_core::proto::sandbox::v1::ResourceEnforcement {
+                    kind: openshell_core::proto::sandbox::v1::ResourceEnforcementKind::KernelLimit
+                        as i32,
+                    scope: openshell_core::proto::sandbox::v1::ResourceEnforcementScope::Container
+                        as i32,
+                }),
+                ..Default::default()
+            }),
+            memory: Some(MemoryResourceCapabilities {
+                limit_supported: true,
+                limit_enforcement: Some(openshell_core::proto::sandbox::v1::ResourceEnforcement {
+                    kind: openshell_core::proto::sandbox::v1::ResourceEnforcementKind::KernelLimit
+                        as i32,
+                    scope: openshell_core::proto::sandbox::v1::ResourceEnforcementScope::Container
+                        as i32,
+                }),
+                ..Default::default()
+            }),
+            gpu: Some(GpuResourceCapabilities {
+                default_selection_supported: true,
+                count_selection_supported: true,
+            }),
+            sampled_budget: None,
+        }
+    }
+
     /// Report driver capabilities.
     pub fn capabilities(&self) -> Result<GetCapabilitiesResponse, ComputeDriverError> {
         Ok(GetCapabilitiesResponse {
@@ -733,25 +763,14 @@ impl PodmanComputeDriver {
             gateway_manages_lifecycle: true,
             supports_sandbox_authentication: false,
             driver_reports_runtime_readiness: false,
-            resource_capabilities: Some(ResourceCapabilities {
-                cpu: Some(CpuResourceCapabilities {
-                    limit_supported: true,
-                }),
-                memory: Some(MemoryResourceCapabilities {
-                    limit_supported: true,
-                }),
-                gpu: Some(GpuResourceCapabilities {
-                    default_selection_supported: true,
-                    count_selection_supported: true,
-                }),
-            }),
+            resource_capabilities: Some(Self::resource_capabilities()),
             rootfs_tar_staging_dir: String::new(),
             rootfs_tar_max_bytes: 0,
             extension: Some(openshell_core::extension_protocol::extension_metadata(
                 openshell_core::extension_protocol::ExtensionFamily::Compute,
                 "openshell/podman",
                 openshell_core::VERSION,
-                [],
+                [openshell_core::extension_protocol::COMPUTE_RESOURCE_CONTRACT.to_string()],
             )),
         })
     }
@@ -779,6 +798,13 @@ impl PodmanComputeDriver {
             sandbox,
         )
         .map_err(|error| ComputeDriverError::Precondition(error.message().into()))?;
+        openshell_core::resource_contract::validate_request(
+            sandbox,
+            Some(&Self::resource_capabilities()),
+            true,
+        )
+        .map_err(|error| ComputeDriverError::Precondition(error.into()))?;
+        container::validate_resource_limits(sandbox).map_err(ComputeDriverError::Precondition)?;
         let gpu_requirements = sandbox
             .spec
             .as_ref()
@@ -2781,6 +2807,7 @@ mod tests {
     fn gpu_resources(count: Option<u32>) -> ResourceRequirements {
         ResourceRequirements {
             gpu: Some(GpuResourceRequirements { count }),
+            ..Default::default()
         }
     }
 
@@ -5072,13 +5099,32 @@ mod tests {
     #[test]
     fn capabilities_report_static_resource_support() {
         let driver = PodmanComputeDriver::for_tests(PodmanComputeConfig::default());
-        let resources = driver
-            .capabilities()
-            .unwrap()
-            .resource_capabilities
-            .unwrap();
-        assert!(resources.cpu.unwrap().limit_supported);
-        assert!(resources.memory.unwrap().limit_supported);
+        let capabilities = driver.capabilities().unwrap();
+        // The gateway applies the contract only for a driver that advertises
+        // it, and it reads how a limit is enforced from the descriptor.
+        assert!(
+            capabilities
+                .extension
+                .as_ref()
+                .unwrap()
+                .supported_capabilities
+                .iter()
+                .any(|capability| capability
+                    == openshell_core::extension_protocol::COMPUTE_RESOURCE_CONTRACT)
+        );
+        let kernel_limit = openshell_core::proto::sandbox::v1::ResourceEnforcement {
+            kind: openshell_core::proto::sandbox::v1::ResourceEnforcementKind::KernelLimit as i32,
+            scope: openshell_core::proto::sandbox::v1::ResourceEnforcementScope::Container as i32,
+        };
+        let resources = capabilities.resource_capabilities.unwrap();
+        let cpu = resources.cpu.unwrap();
+        assert!(cpu.limit_supported);
+        assert_eq!(cpu.limit_enforcement.as_ref(), Some(&kernel_limit));
+        assert!(cpu.request_enforcement.is_none());
+        let memory = resources.memory.unwrap();
+        assert!(memory.limit_supported);
+        assert_eq!(memory.limit_enforcement.as_ref(), Some(&kernel_limit));
+        assert!(memory.request_enforcement.is_none());
         let gpu = resources.gpu.unwrap();
         assert!(gpu.default_selection_supported);
         assert!(gpu.count_selection_supported);
