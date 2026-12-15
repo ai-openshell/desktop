@@ -26,6 +26,7 @@ use bollard::query_parameters::{
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
+pub use openshell_container_runtime::docker_socket::detect_socket;
 use openshell_core::config::DEFAULT_STOP_TIMEOUT_SECS;
 use openshell_core::driver_mounts;
 use openshell_core::driver_utils::{
@@ -858,30 +859,6 @@ fn default_true() -> bool {
 
 type WatchStream =
     Pin<Box<dyn Stream<Item = Result<WatchSandboxesEvent, Status>> + Send + 'static>>;
-
-/// Return the first responsive local Docker API socket.
-#[must_use]
-pub fn detect_socket() -> Option<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Ok(host) = std::env::var("DOCKER_HOST")
-        && let Some(path) = host.trim().strip_prefix("unix://")
-        && !path.is_empty()
-    {
-        candidates.push(PathBuf::from(path));
-    }
-    candidates.push(PathBuf::from("/var/run/docker.sock"));
-    if let Some(home) = std::env::var_os("HOME") {
-        candidates.push(PathBuf::from(home).join(".docker/run/docker.sock"));
-    }
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        candidates.push(PathBuf::from(runtime_dir).join("docker.sock"));
-    }
-    openshell_core::local_api_socket::first_responsive_socket(&candidates, |response| {
-        openshell_core::local_api_socket::http_response_is_success(response)
-            && openshell_core::local_api_socket::contains_ascii(response, b"Api-Version:")
-            && !openshell_core::local_api_socket::contains_ascii(response, b"Libpod-Api-Version:")
-    })
-}
 
 #[must_use]
 pub fn is_available() -> bool {

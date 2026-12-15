@@ -3906,6 +3906,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "miette",
+ "openshell-container-runtime",
  "openshell-core",
  "openshell-driver-sdk",
  "openshell-isolation-interface",
