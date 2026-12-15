@@ -52,11 +52,6 @@ pub fn install_desktop_compute_drivers() -> ComputeDriverRegistry {
     registry
 }
 
-// Run the lockfile parser tests with the library tests.
-#[cfg(test)]
-#[path = "../build.rs"]
-mod build_script;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,10 +61,15 @@ mod tests {
         let cmd = command();
         assert_eq!(cmd.get_name(), "openshelld");
         assert_eq!(cmd.get_bin_name(), Some("openshelld"));
-        assert_eq!(
-            cmd.render_version(),
-            format!("openshelld {}\n", openshell_core::VERSION)
-        );
+        let version = format!("openshelld {}\n", openshell_core::VERSION);
+        assert_eq!(cmd.render_version(), version);
+
+        // `--version` adds the core commit that the workspace manifest pins.
+        let manifest: toml::Table = include_str!("../../../Cargo.toml").parse().unwrap();
+        let pin = manifest["workspace"]["dependencies"]["openshell-server"]["rev"]
+            .as_str()
+            .unwrap();
+        assert_eq!(cmd.render_long_version(), format!("{version}core: {pin}\n"));
     }
 
     #[test]
