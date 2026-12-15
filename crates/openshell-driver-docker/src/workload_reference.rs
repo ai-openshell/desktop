@@ -17,9 +17,9 @@ use openshell_core::proto::compute::v1::{
 use tonic::{Request, Response, Status};
 
 use super::{
-    ComputeDriverService, DockerComputeDriver, LABEL_ISOLATION_ROLE, LABEL_ISOLATION_ROLE_SANDBOX,
-    LABEL_MANAGED_BY, LABEL_MANAGED_BY_VALUE, SandboxRuntimeDescriptor,
-    docker_volume_is_bind_backed, label_filters, read_docker_runtime_descriptor,
+    DockerComputeDriver, LABEL_ISOLATION_ROLE, LABEL_ISOLATION_ROLE_SANDBOX, LABEL_MANAGED_BY,
+    LABEL_MANAGED_BY_VALUE, SandboxRuntimeDescriptor, docker_volume_is_bind_backed, label_filters,
+    read_docker_runtime_descriptor,
 };
 
 /// Container IDs can survive a restart. Require all three driver-owned fields
@@ -161,7 +161,7 @@ impl DockerComputeDriver {
 }
 
 #[tonic::async_trait]
-impl ComputeDriverWorkloadReferences for ComputeDriverService {
+impl ComputeDriverWorkloadReferences for DockerComputeDriver {
     async fn resolve_workload_reference(
         &self,
         request: Request<ResolveWorkloadReferenceRequest>,
@@ -172,19 +172,19 @@ impl ComputeDriverWorkloadReferences for ComputeDriverService {
                 "sandbox_id and generation_id are required",
             ));
         }
-        if !self.driver.supports_workload_references().await {
+        if !self.supports_workload_references().await {
             return Err(Status::failed_precondition(
                 "workload references require a local Linux Docker daemon with host binds disabled",
             ));
         }
-        let workload = self.driver.current_workload(&request).await?;
+        let workload = self.current_workload(&request).await?;
         let process = Engine::Docker
             .capture(&workload.0, workload.1)
             .await
             .map_err(|_| Status::failed_precondition("cannot verify Docker workload process"))?;
         // Provisioning may rotate the generation or replace the container while
         // procfs is being read. Hold the original pidfd through the second lookup.
-        if self.driver.current_workload(&request).await? != workload {
+        if self.current_workload(&request).await? != workload {
             return Err(Status::failed_precondition(
                 "Docker workload changed during lookup",
             ));

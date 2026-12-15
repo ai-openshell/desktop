@@ -11,7 +11,7 @@ use openshell_core::proto::compute::v1::compute_driver_configuration_updates_ser
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferencesServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
-use openshell_driver_docker::{ComputeDriverService, DockerComputeConfig, DockerComputeDriver};
+use openshell_driver_docker::{DockerComputeConfig, DockerComputeDriver};
 use tracing::info;
 
 mod serve;
@@ -103,14 +103,11 @@ async fn main() -> Result<()> {
     let _cleanup =
         openshell_core::external_driver_socket::SocketCleanup::new(args.bind_socket.clone());
     info!(socket = %args.bind_socket.display(), "Starting Docker compute driver");
-    let service = ComputeDriverService::new(driver);
     tonic::transport::Server::builder()
         .layer(openshell_otel::compute_driver_rpc_layer())
-        .add_service(ComputeDriverServer::new(service.clone()))
-        .add_service(ComputeDriverConfigurationUpdatesServer::new(
-            service.clone(),
-        ))
-        .add_service(ComputeDriverWorkloadReferencesServer::new(service))
+        .add_service(ComputeDriverServer::new(driver.clone()))
+        .add_service(ComputeDriverConfigurationUpdatesServer::new(driver.clone()))
+        .add_service(ComputeDriverWorkloadReferencesServer::new(driver))
         .serve_with_incoming_shutdown(
             openshell_core::external_driver_socket::SameUidUnixIncoming::new(listener),
             shutdown_signal(),

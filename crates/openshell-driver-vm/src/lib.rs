@@ -20,6 +20,8 @@ mod ffi;
 #[cfg(feature = "compute-driver")]
 pub mod gpu;
 #[cfg(feature = "compute-driver")]
+pub mod internal_worker;
+#[cfg(feature = "compute-driver")]
 mod isolation;
 #[cfg(feature = "compute-driver")]
 mod layer_applier;
@@ -47,5 +49,5 @@ pub use lifecycle::{
 #[cfg(feature = "compute-driver")]
 pub use runtime::{
     VM_RUNTIME_DIR_ENV, VmBackend, VmLaunchConfig, VmMount, VsockPortMap, configured_runtime_dir,
-    run_vm,
+    run_vm, validate_runtime_dir,
 };

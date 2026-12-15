@@ -17,7 +17,7 @@ use openshell_core::proto::compute::v1::compute_driver_configuration_updates_ser
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::proto::compute::v1::compute_driver_workload_references_server::ComputeDriverWorkloadReferencesServer;
 use openshell_driver_docker::launch::{check_backend, settings_from_table};
-use openshell_driver_docker::{ComputeDriverService, DockerComputeConfig, DockerComputeDriver};
+use openshell_driver_docker::{DockerComputeConfig, DockerComputeDriver};
 use openshell_driver_sdk::launch::{ConfigureRequest, Deferred, Launch, LaunchInfo};
 use openshell_driver_sdk::{GatewayContext, StartResult};
 use tonic::Status;
@@ -110,19 +110,18 @@ async fn run(
     let shutdown = launch.shutdown();
     #[cfg(unix)]
     openshell_driver_sdk::watch_parent(args.expected_peer_pid, shutdown.clone());
-    // One configured service backs both gRPC services.
-    let compute = Deferred::new(launch.configured(), |service: &ComputeDriverService| {
-        ComputeDriverServer::new(service.clone())
+    // One configured driver backs all three gRPC services.
+    let compute = Deferred::new(launch.configured(), |driver: &DockerComputeDriver| {
+        ComputeDriverServer::new(driver.clone())
     });
     let configuration_updates =
-        Deferred::new(launch.configured(), |service: &ComputeDriverService| {
-            ComputeDriverConfigurationUpdatesServer::new(service.clone())
+        Deferred::new(launch.configured(), |driver: &DockerComputeDriver| {
+            ComputeDriverConfigurationUpdatesServer::new(driver.clone())
         });
 
-    let workload_references =
-        Deferred::new(launch.configured(), |service: &ComputeDriverService| {
-            ComputeDriverWorkloadReferencesServer::new(service.clone())
-        });
+    let workload_references = Deferred::new(launch.configured(), |driver: &DockerComputeDriver| {
+        ComputeDriverWorkloadReferencesServer::new(driver.clone())
+    });
     info!(socket = %args.bind_socket.display(), "Starting Docker compute driver");
     tonic::transport::Server::builder()
         .layer(openshell_otel::compute_driver_rpc_layer())
@@ -149,7 +148,7 @@ async fn apply_configure(
     log_level: &str,
     tracing: &openshell_otel::DeferredDriverTracing,
     request: ConfigureRequest,
-) -> Result<ComputeDriverService, Status> {
+) -> Result<DockerComputeDriver, Status> {
     let gateway = GatewayContext::try_from(&request.gateway.clone().unwrap_or_default())?;
     if let Some(export) = openshell_driver_sdk::deferred_export_config(
         request.telemetry.as_ref(),
@@ -170,10 +169,9 @@ async fn apply_configure(
         supervisor_otlp,
         &admission,
     )?;
-    let driver = DockerComputeDriver::new(bind_address, log_level, &config, network_trust)
+    DockerComputeDriver::new(bind_address, log_level, &config, network_trust)
         .await
-        .map_err(|error| Status::internal(error.to_string()))?;
-    Ok(ComputeDriverService::new(driver))
+        .map_err(|error| Status::internal(error.to_string()))
 }
 
 /// The driver configuration for `settings` and the gateway's metadata, and

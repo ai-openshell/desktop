@@ -7,9 +7,9 @@ use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
 #[cfg(target_os = "macos")]
-use openshell_driver_vm::{VM_RUNTIME_DIR_ENV, configured_runtime_dir};
+use openshell_driver_vm::internal_worker;
 use openshell_driver_vm::{
-    VmBackend, VmDriver, VmDriverConfig, VmLaunchConfig, VmMount, VsockPortMap, procguard, run_vm,
+    VmBackend, VmDriver, VmDriverConfig, VmLaunchConfig, VsockPortMap, procguard, run_vm,
 };
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -500,7 +500,7 @@ fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, St
     let mounts = args
         .vm_mount
         .iter()
-        .map(|m| parse_vm_mount_arg(m))
+        .map(|m| openshell_driver_vm::internal_worker::parse_vm_mount_arg(m))
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(VmLaunchConfig {
@@ -540,91 +540,24 @@ fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, St
     })
 }
 
-fn parse_vm_mount_arg(arg: &str) -> std::result::Result<VmMount, String> {
-    // Split from the right: the driver generates the tag and mode, so a tab
-    // in the source can never shift them.
-    let mut parts = arg.rsplitn(3, '\t');
-    let mode = parts
-        .next()
-        .ok_or_else(|| format!("invalid --vm-mount format: {arg}"))?;
-    let tag = parts
-        .next()
-        .ok_or_else(|| format!("invalid --vm-mount format (missing tag): {arg}"))?;
-    let source = parts
-        .next()
-        .ok_or_else(|| format!("invalid --vm-mount format (missing source): {arg}"))?;
-    let read_only = match mode {
-        "ro" => true,
-        "rw" => false,
-        _ => {
-            return Err(format!(
-                "invalid --vm-mount mode '{mode}': expected 'ro' or 'rw'"
-            ));
-        }
-    };
-    Ok(VmMount {
-        host_path: PathBuf::from(source),
-        tag: tag.to_string(),
-        read_only,
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn maybe_reexec_internal_vm_with_runtime_env() -> Result<()> {
-    use std::os::unix::process::CommandExt as _;
-
-    const REEXEC_ENV: &str = "__OPENSHELL_DRIVER_VM_REEXEC";
-
-    if std::env::var_os(REEXEC_ENV).is_some() {
-        return Ok(());
-    }
-
-    let runtime_dir = configured_runtime_dir().map_err(|err| miette::miette!("{err}"))?;
-    let runtime_str = runtime_dir.to_string_lossy();
-    let needs_reexec = std::env::var_os("DYLD_LIBRARY_PATH")
-        .is_none_or(|value| !value.to_string_lossy().contains(runtime_str.as_ref()));
-    if !needs_reexec {
-        return Ok(());
-    }
-
-    let mut dyld_paths = vec![runtime_dir.clone()];
-    if let Some(existing) = std::env::var_os("DYLD_LIBRARY_PATH") {
-        dyld_paths.extend(std::env::split_paths(&existing));
-    }
-    let joined = std::env::join_paths(&dyld_paths)
-        .map_err(|err| miette::miette!("join DYLD_LIBRARY_PATH: {err}"))?;
-    let exe = std::env::current_exe().into_diagnostic()?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
-
-    // Use execvp() so the current process is *replaced* by the re-exec'd
-    // binary — no wrapper process sits between the compute driver and
-    // the actually-running VM launcher. That avoids two problems:
-    //   1. An extra process level that survives SIGKILL of the driver
-    //      (the wrapper was reparenting the re-exec'd child to init).
-    //   2. Signal forwarding: with a wrapper, a SIGTERM to the wrapper
-    //      doesn't reach the child unless we hand-roll forwarding.
-    // After exec, the child inherits our PID and our procguard arming.
-    let err = std::process::Command::new(exe)
-        .args(&args)
-        .env("DYLD_LIBRARY_PATH", &joined)
-        .env(VM_RUNTIME_DIR_ENV, runtime_dir)
-        .env(REEXEC_ENV, "1")
-        .exec();
-    // `exec()` only returns on failure.
-    Err(miette::miette!("failed to re-exec with runtime env: {err}"))
-}
-
-#[cfg(not(target_os = "macos"))]
-// Signature must match the macOS variant which can fail.
 #[allow(clippy::unnecessary_wraps)]
 fn maybe_reexec_internal_vm_with_runtime_env() -> Result<()> {
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        internal_worker::maybe_reexec_internal_vm_with_runtime_env()
+            .map_err(|err| miette::miette!("{err}"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, ComputeDriverListenMode, compute_driver_listen_mode, parse_vm_mount_arg};
+    use super::{Args, ComputeDriverListenMode, compute_driver_listen_mode};
     use clap::Parser;
+    use openshell_driver_vm::internal_worker::parse_vm_mount_arg;
     use std::path::PathBuf;
 
     #[test]
