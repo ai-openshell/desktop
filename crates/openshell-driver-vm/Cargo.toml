@@ -19,10 +19,6 @@ name = "openshell-driver-vm"
 path = "src/main.rs"
 required-features = ["compute-driver"]
 
-[[bin]]
-name = "openshell-vm-init"
-path = "src/bin/openshell-vm-init.rs"
-
 [dependencies]
 openshell-core = { workspace = true, default-features = false, features = ["clap"] }
 openshell-isolation-interface = { workspace = true }
