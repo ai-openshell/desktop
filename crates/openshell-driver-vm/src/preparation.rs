@@ -39,6 +39,7 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     pub config: VmDriverConfig,
+    pub kernel_sha256: Option<[u8; 32]>,
     pub sandbox_id: String,
     pub image_ref: String,
     pub rootfs_tar: Option<PathBuf>,
@@ -149,7 +150,12 @@ impl Attempt {
 
     /// Spawn while the caller holds the sandbox registry lock, then register
     /// this attempt before yielding. Stop/delete cannot miss a live worker.
-    pub fn spawn(&mut self, launcher: &Path, mut request: Request) -> io::Result<ChildStdout> {
+    pub fn spawn(
+        &mut self,
+        launcher: &Path,
+        kernel: Option<&super::PinnedKernel>,
+        mut request: Request,
+    ) -> io::Result<ChildStdout> {
         let lease = self
             .lease
             .as_ref()
@@ -157,6 +163,11 @@ impl Attempt {
         let fd = lease.as_raw_fd();
         request.lease_fd = fd;
         request.parent_pid = std::process::id();
+        request.kernel_sha256 = kernel.map(|kernel| kernel.sha256);
+        let stdin = match kernel {
+            Some(kernel) => Stdio::from(kernel.file.try_clone()?),
+            None => Stdio::null(),
+        };
         let request_path = self.directory.join(REQUEST_FILE);
         let mut file = OpenOptions::new()
             .write(true)
@@ -168,7 +179,7 @@ impl Attempt {
         let mut command = Command::new(launcher);
         command.arg("--internal-prepare-image").arg(request_path);
         command
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
         command.process_group(0).kill_on_drop(true);
@@ -611,6 +622,7 @@ mod tests {
 
     fn request(root: &Path) -> Request {
         Request {
+            kernel_sha256: None,
             config: VmDriverConfig {
                 state_dir: root.to_path_buf(),
                 ..VmDriverConfig::default()
@@ -675,7 +687,9 @@ mod tests {
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
         let cache = super::super::image_cache_root_dir(temp.path());
         let mut attempt = Attempt::create(&cache).unwrap();
-        let mut stdout = attempt.spawn(&launcher, request(temp.path())).unwrap();
+        let mut stdout = attempt
+            .spawn(&launcher, None, request(temp.path()))
+            .unwrap();
         let mut output = Vec::new();
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -761,7 +775,9 @@ mod tests {
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
         let mut attempt = Attempt::create(&cache).unwrap();
         let directory = attempt.directory.clone();
-        let _stdout = attempt.spawn(&launcher, request(temp.path())).unwrap();
+        let _stdout = attempt
+            .spawn(&launcher, None, request(temp.path()))
+            .unwrap();
         wait_for_worker_exit_without_reaping(&attempt).await;
 
         // macOS rejects killpg for a group containing only a zombie. The
@@ -787,7 +803,9 @@ mod tests {
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
         let mut attempt = Attempt::create(&cache).unwrap();
         let directory = attempt.directory.clone();
-        let _stdout = attempt.spawn(&launcher, request(temp.path())).unwrap();
+        let _stdout = attempt
+            .spawn(&launcher, None, request(temp.path()))
+            .unwrap();
         wait_for_worker_exit_without_reaping(&attempt).await;
 
         #[cfg(target_os = "macos")]
@@ -818,7 +836,9 @@ mod tests {
         fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
         let mut attempt = Attempt::create(&cache).unwrap();
         let directory = attempt.directory.clone();
-        let _stdout = attempt.spawn(&launcher, request(temp.path())).unwrap();
+        let _stdout = attempt
+            .spawn(&launcher, None, request(temp.path()))
+            .unwrap();
         wait_for_file(&directory.join("ready")).await;
         #[cfg(target_os = "macos")]
         {

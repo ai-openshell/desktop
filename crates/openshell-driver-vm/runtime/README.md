@@ -36,6 +36,15 @@ for the guest architecture.
 | x86_64 | `bzImage` | gzip-compressed ELF payload (`CONFIG_KERNEL_GZIP=y`) |
 | aarch64 | `Image` | Uncompressed arm64 kernel |
 
+The VM driver opens the kernel at startup and records its SHA-256 digest.
+Before each libkrun boot, including image preparation and sandbox restarts,
+it checks the contents of the open file. An in-place change blocks the boot.
+
+To upgrade, write the new kernel alongside the old one and atomically rename
+it over `kernel_path`. The running driver keeps using the original file.
+Restart the gateway or standalone driver to adopt the new kernel. This also
+applies to existing sandboxes the next time they boot.
+
 ### Debian and macOS packaging
 
 The current Debian and macOS release binaries omit the VM driver. For a

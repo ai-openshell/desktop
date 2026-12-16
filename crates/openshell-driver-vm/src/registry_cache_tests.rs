@@ -173,6 +173,7 @@ fn driver(root: &Path) -> VmDriver {
     )
     .unwrap();
     VmDriver {
+        kernel: None,
         config: VmDriverConfig {
             state_dir: root.to_path_buf(),
             ..Default::default()

@@ -469,6 +469,11 @@ const KRUN_KERNEL_FORMAT: u32 = 0;
 
 pub fn validate_kernel_path(path: Option<&Path>) -> Result<&Path, String> {
     let path = path.ok_or("kernel_path is required for libkrun in [openshell.drivers.vm]")?;
+    open_kernel(path)?;
+    Ok(path)
+}
+
+pub fn open_kernel(path: &Path) -> Result<std::fs::File, String> {
     if !path.is_file() {
         return Err(format!(
             "kernel_path must point to a file: {}",
@@ -479,7 +484,7 @@ pub fn validate_kernel_path(path: Option<&Path>) -> Result<&Path, String> {
         .map_err(|error| format!("cannot read kernel_path {}: {error}", path.display()))?;
     check_kernel_format(&file)
         .map_err(|error| format!("invalid kernel_path {}: {error}", path.display()))?;
-    Ok(path)
+    Ok(file)
 }
 
 #[cfg(target_arch = "x86_64")]

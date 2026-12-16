@@ -3,6 +3,9 @@
 
 #![allow(unsafe_code)]
 
+#[path = "kernel.rs"]
+mod kernel;
+
 #[path = "preparation.rs"]
 mod preparation;
 
@@ -26,7 +29,7 @@ use crate::rootfs::{
     sandbox_guest_user_ids_from_image, sandbox_guest_user_ids_from_overlay_image,
     set_rootfs_image_file_mode, validate_host_supervisor, write_rootfs_image_file,
 };
-use crate::runtime::{VmBackend, validate_kernel_path};
+use crate::runtime::VmBackend;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use bollard::Docker;
 use bollard::errors::Error as BollardError;
@@ -34,6 +37,7 @@ use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{CreateContainerOptionsBuilder, RemoveContainerOptionsBuilder};
 use flate2::read::MultiGzDecoder;
 use futures::{Stream, StreamExt, TryStreamExt};
+use kernel::PinnedKernel;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -1184,6 +1188,7 @@ impl Drop for SocketRootFd {
 #[derive(Clone)]
 pub struct VmDriver {
     config: VmDriverConfig,
+    kernel: Option<PinnedKernel>,
     socket_root: PathBuf,
     socket_root_fd: Arc<SocketRootFd>,
     launcher_bin: PathBuf,
@@ -1234,6 +1239,15 @@ impl VmDriver {
         let _ = config.tls_paths()?;
         initialize_additional_ca_snapshot(&mut config)?;
         config.state_dir = absolute_state_dir(&config.state_dir)?;
+        let kernel = if let Some(path) = config.kernel_path.clone() {
+            Some(
+                tokio::task::spawn_blocking(move || PinnedKernel::open(&path))
+                    .await
+                    .map_err(|error| format!("open kernel: {error}"))??,
+            )
+        } else {
+            None
+        };
 
         #[cfg(target_os = "linux")]
         if config.gpu_enabled {
@@ -1290,6 +1304,7 @@ impl VmDriver {
         let socket_root_cleanup = socket_root.clone();
         let driver = Self {
             config,
+            kernel,
             socket_root,
             socket_root_fd: Arc::new(SocketRootFd {
                 fd: socket_root_fd,
@@ -2221,7 +2236,7 @@ impl VmDriver {
         .await
         .map_err(|error| Status::internal(format!("persist VM boundary generation: {error}")))?;
         let runtime_descriptor = provisioning.runtime_descriptor;
-        let mut command = self.vm_launch_command(&plan.backend)?;
+        let mut command = self.vm_launch_command(&plan.backend).await?;
         command.stdout(Stdio::inherit());
         command.arg("--vm-root-disk").arg(&root_disk);
         command.arg("--vm-overlay-disk").arg(&overlay_disk);
@@ -3498,7 +3513,9 @@ impl VmDriver {
                     })?;
             let stdout = attempt.spawn(
                 &self.launcher_bin,
+                self.kernel.as_ref(),
                 preparation::Request {
+                    kernel_sha256: None,
                     config: self.config.clone(),
                     sandbox_id: sandbox_id.to_string(),
                     image_ref: image_ref.to_string(),
@@ -4717,16 +4734,19 @@ impl VmDriver {
         .map_err(|error| Status::internal(format!("store cached rootfs image failed: {error}")))
     }
 
-    fn vm_launch_command(&self, backend: &VmBackend) -> Result<Command, Status> {
+    async fn vm_launch_command(&self, backend: &VmBackend) -> Result<Command, Status> {
         let mut command = Command::new(&self.launcher_bin);
         command.kill_on_drop(true);
         command.stdin(Stdio::null());
         command.stderr(Stdio::inherit());
         command.arg("--internal-run-vm");
         if *backend == VmBackend::Libkrun {
-            let kernel = validate_kernel_path(self.config.kernel_path.as_deref())
-                .map_err(Status::failed_precondition)?;
-            command.arg("--vm-kernel-image").arg(kernel);
+            let kernel = self.kernel.as_ref().ok_or_else(|| {
+                Status::failed_precondition(
+                    "kernel_path is required for libkrun in [openshell.drivers.vm]",
+                )
+            })?;
+            kernel.attach(&mut command).await?;
         }
         Ok(command)
     }
@@ -4739,7 +4759,7 @@ impl VmDriver {
         run_dir: &Path,
     ) -> Result<(), Status> {
         let console_output = run_dir.join(IMAGE_PREP_CONSOLE_LOG);
-        let mut command = self.vm_launch_command(&VmBackend::Libkrun)?;
+        let mut command = self.vm_launch_command(&VmBackend::Libkrun).await?;
         // Worker stdout carries framed progress and completion messages.
         command.stdout(Stdio::from(std::io::stderr()));
         command.arg("--vm-root-disk").arg(bootstrap_root_disk);
@@ -5325,6 +5345,11 @@ pub async fn run_image_preparation_worker(request_path: &Path) -> Result<(), Str
         .map_or_else(std::env::current_exe, Ok)
         .map_err(|error| error.to_string())?;
     let driver = VmDriver {
+        kernel: request
+            .kernel_sha256
+            .map(PinnedKernel::from_stdin)
+            .transpose()
+            .map_err(|error| format!("inherit guest kernel: {error}"))?,
         config: request.config,
         socket_root: directory.clone(),
         socket_root_fd: Arc::new(SocketRootFd {
@@ -11140,7 +11165,9 @@ mod tests {
         let _stdout = attempt
             .spawn(
                 &launcher,
+                None,
                 preparation::Request {
+                    kernel_sha256: None,
                     config: driver.config.clone(),
                     sandbox_id: id.to_string(),
                     image_ref: "test-image".to_string(),
@@ -11454,6 +11481,7 @@ mod tests {
     fn capabilities_report_configured_default_image() {
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 default_image: "openshell/sandbox:dev".to_string(),
                 ..Default::default()
@@ -11717,6 +11745,7 @@ mod tests {
     fn resolved_sandbox_image_prefers_template_image() {
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 default_image: "openshell/sandbox:default".to_string(),
                 ..Default::default()
@@ -11753,6 +11782,7 @@ mod tests {
     fn resolved_sandbox_image_falls_back_to_driver_default() {
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 default_image: "openshell/sandbox:default".to_string(),
                 ..Default::default()
@@ -11786,6 +11816,7 @@ mod tests {
     fn resolved_sandbox_image_returns_none_without_template_or_default() {
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig::default(),
             socket_root,
             socket_root_fd,
@@ -11813,6 +11844,7 @@ mod tests {
     fn bootstrap_image_ref_prefers_explicit_bootstrap_image() {
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 default_image: "openshell/sandbox:default".to_string(),
                 bootstrap_image: "openshell/sandbox-bootstrap:latest".to_string(),
@@ -11840,6 +11872,7 @@ mod tests {
     fn bootstrap_image_ref_falls_back_to_default_image() {
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 default_image: "openshell/sandbox:default".to_string(),
                 ..Default::default()
@@ -11866,6 +11899,7 @@ mod tests {
     fn bootstrap_image_ref_rejects_missing_trusted_image() {
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig::default(),
             socket_root,
             socket_root_fd,
@@ -12724,6 +12758,7 @@ mod tests {
         let (events, _) = broadcast::channel(WATCH_BUFFER);
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 state_dir: driver_state.clone(),
                 ..Default::default()
@@ -12793,6 +12828,7 @@ mod tests {
         let (events, _) = broadcast::channel(WATCH_BUFFER);
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 state_dir: driver_state.clone(),
                 ..Default::default()
@@ -12849,6 +12885,7 @@ mod tests {
         let (events, _) = broadcast::channel(WATCH_BUFFER);
         let (socket_root, socket_root_fd) = test_socket_root();
         let driver = VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 state_dir: driver_state.clone(),
                 default_image: "ghcr.io/example/sandbox:latest".to_string(),
@@ -13669,6 +13706,7 @@ while :; do sleep 0.05; done"#,
         let (events, _) = broadcast::channel(WATCH_BUFFER);
         let (socket_root, socket_root_fd) = test_socket_root();
         VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 rootfs_tar_staging_dir: Some(staging_root.to_path_buf()),
                 rootfs_tar_max_bytes: max_bytes,
@@ -14015,6 +14053,7 @@ while :; do sleep 0.05; done"#,
         let (events, _) = broadcast::channel(WATCH_BUFFER);
         let (socket_root, socket_root_fd) = test_socket_root();
         VmDriver {
+            kernel: None,
             config: VmDriverConfig {
                 grpc_endpoint: "http://127.0.0.1:8080".to_string(),
                 vcpus: 2,
@@ -14136,12 +14175,19 @@ while :; do sleep 0.05; done"#,
         assert!(plan.vsock_cid.is_some());
     }
 
-    #[test]
-    fn only_libkrun_workers_receive_the_configured_kernel_path() {
-        use crate::internal_worker::InternalWorkerArgs;
-        use clap::Parser;
+    #[tokio::test]
+    async fn only_libkrun_workers_receive_the_pinned_kernel() {
+        use std::os::unix::fs::FileExt as _;
 
         let mut driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
+        let temp = tempfile::tempdir().unwrap();
+        driver.launcher_bin = temp.path().join("worker");
+        fs::write(
+            &driver.launcher_bin,
+            "#!/bin/sh\n[ \"$2\" = --vm-kernel-image ] || exit 1\nexec cat \"$3\"\n",
+        )
+        .unwrap();
+        fs::set_permissions(&driver.launcher_bin, fs::Permissions::from_mode(0o700)).unwrap();
         let kernel = tempfile::NamedTempFile::new().unwrap();
         #[cfg(target_arch = "x86_64")]
         {
@@ -14157,19 +14203,28 @@ while :; do sleep 0.05; done"#,
             image[0x38..0x3c].copy_from_slice(b"ARM\x64");
             std::fs::write(kernel.path(), image).unwrap();
         }
-        driver.config.kernel_path = Some(kernel.path().to_owned());
-        let worker = |backend| {
-            let command = driver.vm_launch_command(&backend).unwrap();
-            let args = command.as_std().get_args();
-            InternalWorkerArgs::parse_from(
-                std::iter::once(command.as_std().get_program()).chain(args),
-            )
-        };
-        assert_eq!(
-            worker(VmBackend::Libkrun).vm_kernel_image.as_deref(),
-            Some(kernel.path())
+        driver.kernel = Some(PinnedKernel::open(kernel.path()).unwrap());
+        let original = fs::read(kernel.path()).unwrap();
+        let replacement = tempfile::NamedTempFile::new_in(kernel.path().parent().unwrap()).unwrap();
+        replacement.persist(kernel.path()).unwrap();
+        let mut command = driver.vm_launch_command(&VmBackend::Libkrun).await.unwrap();
+        let output = command.output().await.unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, original);
+
+        kernel.as_file().write_all_at(b"x", 0).unwrap();
+        let error = driver
+            .vm_launch_command(&VmBackend::Libkrun)
+            .await
+            .unwrap_err();
+        assert!(error.message().contains("changed"), "{error}");
+        let command = driver.vm_launch_command(&VmBackend::Qemu).await.unwrap();
+        assert!(
+            !command
+                .as_std()
+                .get_args()
+                .any(|arg| arg == "--vm-kernel-image")
         );
-        assert_eq!(worker(VmBackend::Qemu).vm_kernel_image, None);
     }
 
     #[test]
