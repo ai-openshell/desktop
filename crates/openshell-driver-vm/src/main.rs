@@ -115,6 +115,10 @@ struct Args {
 
     #[arg(long)]
     kernel_path: Option<PathBuf>,
+    /// OCI image holding the libkrun guest kernel, fetched at startup when no
+    /// `--kernel-path` is given and cached by layer digest.
+    #[arg(long)]
+    kernel_image: Option<String>,
     /// Host path to the static Linux `openshell-sandbox` binary installed in
     /// every guest. Required to run the driver.
     #[arg(long)]
@@ -372,6 +376,10 @@ async fn main() -> Result<()> {
         default_image: args.default_image.clone(),
         bootstrap_image: args.bootstrap_image.clone(),
         kernel_path: args.kernel_path,
+        kernel_image: args
+            .kernel_image
+            .clone()
+            .filter(|image| !image.trim().is_empty()),
         sandbox_runtime_path: args
             .sandbox_runtime_path
             .clone()
