@@ -802,6 +802,165 @@ fn supervisor_resource_attributes(
         .collect()
 }
 
+/// JSON-line bootstrap payload written by `openshelld` over stdin when it
+/// re-execs itself as the hidden shared supervisor child process.
+#[cfg(target_os = "linux")]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SharedSupervisorBootstrap {
+    pub gateway_endpoint: String,
+    pub token_file: PathBuf,
+    pub instance_root: PathBuf,
+    pub log_level: String,
+    pub max_instances_per_member: usize,
+    pub ipv6_egress: openshell_core::SupervisorIpv6EgressConfig,
+}
+
+/// JSON-line readiness message written by the shared supervisor child to stdout
+/// once its routed loopback listener is bound.
+#[cfg(target_os = "linux")]
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct SharedSupervisorReady {
+    pub runtime_address: std::net::SocketAddr,
+}
+
+#[cfg(target_os = "linux")]
+const MAX_SHARED_BOOTSTRAP_BYTES: usize = 64 * 1024;
+
+/// Run the hidden shared supervisor host child process, configured by a single
+/// JSON line on stdin and reporting its bound runtime address on stdout.
+#[cfg(target_os = "linux")]
+pub fn run_shared_from_stdin() -> Result<()> {
+    use std::io::{BufRead as _, Read as _, Write as _};
+    use std::net::SocketAddr;
+    use std::time::Duration;
+
+    let mut reader = std::io::BufReader::new(std::io::stdin());
+    let mut line = String::new();
+    reader
+        .by_ref()
+        .take(MAX_SHARED_BOOTSTRAP_BYTES as u64 + 1)
+        .read_line(&mut line)
+        .map_err(|error| miette::miette!("read shared supervisor bootstrap from stdin: {error}"))?;
+    if line.is_empty() {
+        return Err(miette::miette!(
+            "shared supervisor stdin closed before bootstrap payload"
+        ));
+    }
+    if line.len() > MAX_SHARED_BOOTSTRAP_BYTES {
+        return Err(miette::miette!(
+            "shared supervisor bootstrap payload exceeds {MAX_SHARED_BOOTSTRAP_BYTES} bytes"
+        ));
+    }
+    let bootstrap: SharedSupervisorBootstrap = serde_json::from_str(line.trim())
+        .map_err(|error| miette::miette!("decode shared supervisor bootstrap payload: {error}"))?;
+
+    let nat64_prefixes = bootstrap
+        .ipv6_egress
+        .parsed_nat64_prefixes()
+        .map_err(|error| miette::miette!("invalid shared supervisor nat64_prefixes: {error}"))?;
+    let policy_dns_ipv6_egress = bootstrap
+        .ipv6_egress
+        .policy_dns_ipv6_egress
+        .unwrap_or_default();
+
+    openshell_ocsf::register_trace_correlation_extractor(
+        openshell_otel::current_ocsf_trace_correlation,
+    );
+    openshell_crypto::tls::ensure_default_provider();
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .into_diagnostic()?;
+
+    runtime.block_on(async move {
+        let console_filter = EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| EnvFilter::new(&bootstrap.log_level));
+        let console_layer = tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_filter(console_filter);
+
+        tracing_subscriber::registry()
+            .with(console_layer)
+            .with(openshell_supervisor_process::log_push::LogPushLayer::thread_bound())
+            .with(
+                openshell_ocsf::OcsfShorthandLayer::new(
+                    openshell_supervisor::sandbox_instance_host::SandboxInstanceDenialWriter,
+                )
+                .with_non_ocsf(false)
+                .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
+            )
+            .init();
+
+        let limits = openshell_supervisor_control::PoolLimits::new(
+            bootstrap.max_instances_per_member,
+            openshell_supervisor_control::DEFAULT_MAX_MEMBERS_PER_GATEWAY,
+        )
+        .into_diagnostic()?;
+
+        let host = openshell_supervisor::shared_host::SharedHost::start(
+            openshell_supervisor::shared_host::SharedHostConfig {
+                gateway_endpoint: bootstrap.gateway_endpoint.clone(),
+                instance_root: bootstrap.instance_root,
+                runtime_listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+                removal_grace: openshell_supervisor_control::INSTANCE_REMOVAL_GRACE,
+                attach_request_timeout: Duration::from_secs(300),
+                pool: openshell_supervisor::shared_host::PoolIdentity {
+                    member_id: "openshelld".to_string(),
+                    runtime_address: SocketAddr::from(([127, 0, 0, 1], 1)),
+                },
+                limits,
+                policy_dns_ipv6_egress,
+                nat64_prefixes,
+            },
+        )?;
+
+        let runtime_address = host.runtime_addr();
+        let ready = SharedSupervisorReady { runtime_address };
+        let mut stdout = std::io::stdout().lock();
+        let mut encoded = serde_json::to_vec(&ready).into_diagnostic()?;
+        encoded.push(b'\n');
+        stdout.write_all(&encoded).into_diagnostic()?;
+        stdout.flush().into_diagnostic()?;
+        drop(stdout);
+
+        info!(%runtime_address, "Shared supervisor ready");
+
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let attachment = tokio::spawn(openshell_supervisor::shared_host::attach_to_gateway(
+            host.clone(),
+            openshell_supervisor::shared_host::GatewayLink {
+                endpoint: bootstrap.gateway_endpoint,
+                token_file: bootstrap.token_file,
+                limits,
+                identity_token_file: None,
+            },
+            async move {
+                let mut stopped = stopped;
+                let _ = stopped.wait_for(|stop| *stop).await;
+            },
+        ));
+
+        // The parent holds our stdin open; EOF means it exited or crashed.
+        let parent_gone = tokio::task::spawn_blocking(move || {
+            let mut sink = [0_u8; 64];
+            while matches!(reader.read(&mut sink), Ok(n) if n > 0) {}
+        });
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .into_diagnostic()?;
+        tokio::select! {
+            _ = parent_gone => {}
+            _ = terminate.recv() => {}
+        }
+        stop.send_replace(true);
+        let _ = attachment.await;
+        host.shut_down().await;
+        Ok(())
+    })
+}
+
 fn supervisor_exit(result: Result<i32>) -> Result<i32> {
     use openshell_core::driver_utils::SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED;
     match result {

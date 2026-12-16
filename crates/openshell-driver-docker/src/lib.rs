@@ -9,6 +9,7 @@ mod image_update;
 mod isolation;
 pub mod launch;
 pub mod otel_tracing;
+mod shared;
 mod workspace;
 
 use bollard::Docker;
@@ -77,6 +78,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+
+use openshell_container_runtime::shared_supervisor::SharedSupervisor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
@@ -284,6 +287,11 @@ pub struct DockerComputeConfig {
     /// `AppArmor` confinement requested for the workload container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_armor_profile: Option<AppArmorProfile>,
+
+    /// Shared supervisor that replaces the per-sandbox supervisor container.
+    /// Set by the hosting process, never by configuration.
+    #[serde(skip)]
+    pub shared_supervisor: Option<Arc<dyn SharedSupervisor>>,
 }
 
 impl DockerComputeConfig {
@@ -354,6 +362,7 @@ impl Default for DockerComputeConfig {
             ipv6_egress: SupervisorIpv6EgressConfig::default(),
             provider_spiffe_workload_api_socket: None,
             app_armor_profile: None,
+            shared_supervisor: None,
         }
     }
 }
@@ -395,6 +404,8 @@ struct DockerDriverRuntimeConfig {
     /// Immutable gateway-normalized additional destination trust. This is
     /// deliberately separate from `DockerComputeConfig` and sandbox input.
     network_trust: Option<NetworkSupervisorTrustBundle>,
+    /// Shared supervisor that replaces the per-sandbox supervisor container.
+    shared_supervisor: Option<Arc<dyn SharedSupervisor>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -416,10 +427,25 @@ pub struct DockerComputeDriver {
     image_update_gates: Arc<image_update::Gates>,
 }
 
-struct DockerControlProcess {
-    shutdown: Option<oneshot::Sender<()>>,
-    intentional_shutdown: Arc<AtomicBool>,
-    task: JoinHandle<()>,
+pub(crate) enum DockerControlProcess {
+    Dedicated {
+        shutdown: Option<oneshot::Sender<()>>,
+        intentional_shutdown: Arc<AtomicBool>,
+        task: JoinHandle<()>,
+    },
+    Shared {
+        supervisor: Arc<dyn SharedSupervisor>,
+        sandbox_id: String,
+    },
+}
+
+impl DockerControlProcess {
+    fn is_active(&self) -> bool {
+        match self {
+            Self::Dedicated { task, .. } => !task.is_finished(),
+            Self::Shared { .. } => true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1038,6 +1064,7 @@ impl DockerComputeDriver {
                     .clone(),
                 app_armor_profile: docker_config.app_armor_profile.clone(),
                 network_trust,
+                shared_supervisor: docker_config.shared_supervisor.clone(),
             },
             events: broadcast::channel(WATCH_BUFFER).0,
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -1277,6 +1304,20 @@ impl DockerComputeDriver {
         Ok(())
     }
 
+    fn is_shared_control_mount(
+        &self,
+        sandbox_id: &str,
+        mount: &bollard::models::MountPoint,
+    ) -> bool {
+        let Some(shared) = self.config.shared_supervisor.as_deref() else {
+            return false;
+        };
+        mount.destination.as_deref() == Some(BOUNDARY_CONTROL_MOUNT_PATH)
+            && shared.socket_dir(sandbox_id).is_ok_and(|dir| {
+                mount.source.as_deref() == Some(dir.display().to_string().as_str())
+            })
+    }
+
     async fn admit_container_resources(
         &self,
         container: &bollard::models::ContainerInspectResponse,
@@ -1382,6 +1423,9 @@ impl DockerComputeDriver {
                     }
                 }
                 Some(bollard::models::MountPointTypeEnum::TMPFS) => {}
+                // The driver-owned socket directory of the shared supervisor.
+                Some(bollard::models::MountPointTypeEnum::BIND)
+                    if self.is_shared_control_mount(sandbox_id, mount) => {}
                 _ => self
                     .config
                     .resource_admission
@@ -2020,13 +2064,19 @@ impl DockerComputeDriver {
     }
 
     async fn replace_control_process(&self, sandbox_id: &str, process: DockerControlProcess) {
+        let is_shared = matches!(process, DockerControlProcess::Shared { .. });
         let previous = self
             .control_processes
             .lock()
             .await
             .insert(sandbox_id.to_string(), process);
         if let Some(previous) = previous {
-            stop_docker_control_process(previous).await;
+            // `SharedSupervisor::launch` already atomically superseded any
+            // previous shared route for this sandbox; withdrawing `previous`
+            // here would withdraw the newly placed generation.
+            if !(is_shared && matches!(previous, DockerControlProcess::Shared { .. })) {
+                stop_docker_control_process(previous).await;
+            }
         }
     }
 
@@ -2085,6 +2135,8 @@ impl DockerComputeDriver {
         let process = self.control_processes.lock().await.remove(sandbox_id);
         if let Some(process) = process {
             stop_docker_control_process(process).await;
+        } else if let Some(shared) = self.config.shared_supervisor.as_deref() {
+            shared.withdraw(sandbox_id);
         }
     }
 
@@ -2269,7 +2321,7 @@ impl DockerComputeDriver {
         let stale = {
             let mut processes = self.control_processes.lock().await;
             match processes.get(&sandbox.id) {
-                Some(process) if !process.task.is_finished() => return Ok(()),
+                Some(process) if process.is_active() => return Ok(()),
                 Some(_) => processes.remove(&sandbox.id),
                 None => None,
             }
@@ -4174,11 +4226,11 @@ async fn create_docker_channel_volume(
     config: &DockerDriverRuntimeConfig,
     create: bool,
 ) -> Result<(), Status> {
-    let names = [
-        docker_channel_volume_name(sandbox, config),
-        docker_supervisor_volume_name(sandbox, config),
-        docker_control_volume_name_by_id(&sandbox.id, config),
-    ];
+    let mut names = vec![docker_channel_volume_name(sandbox, config)];
+    if config.shared_supervisor.is_none() {
+        names.push(docker_supervisor_volume_name(sandbox, config));
+        names.push(docker_control_volume_name_by_id(&sandbox.id, config));
+    }
     for (index, name) in names.iter().enumerate() {
         if let Err(error) =
             create_docker_runtime_volume(docker, sandbox, config, name.clone(), create).await
@@ -5363,6 +5415,9 @@ async fn spawn_docker_control_process(
     config: &DockerDriverRuntimeConfig,
     failure_context: DockerRuntimeFailureContext,
 ) -> Result<DockerControlProcess, Status> {
+    if let Some(shared) = config.shared_supervisor.clone() {
+        return shared::launch(shared, sandbox, config).await;
+    }
     // This is the last gateway-side check before the trusted container gets a
     // bind mount. It catches replacement/tamper after workload preparation
     // without ever exposing the artifact to that workload.
@@ -5652,7 +5707,7 @@ async fn spawn_docker_control_process(
             },
         }
     });
-    let process = DockerControlProcess {
+    let process = DockerControlProcess::Dedicated {
         shutdown: Some(shutdown),
         intentional_shutdown,
         task,
@@ -5918,12 +5973,26 @@ async fn handle_docker_runtime_failure(
     }
 }
 
-async fn stop_docker_control_process(mut process: DockerControlProcess) {
-    process.intentional_shutdown.store(true, Ordering::Release);
-    if let Some(shutdown) = process.shutdown.take() {
-        let _ = shutdown.send(());
+async fn stop_docker_control_process(process: DockerControlProcess) {
+    match process {
+        DockerControlProcess::Dedicated {
+            mut shutdown,
+            intentional_shutdown,
+            task,
+        } => {
+            intentional_shutdown.store(true, Ordering::Release);
+            if let Some(shutdown) = shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            let _ = task.await;
+        }
+        DockerControlProcess::Shared {
+            supervisor,
+            sandbox_id,
+        } => {
+            supervisor.withdraw(&sandbox_id);
+        }
     }
-    let _ = process.task.await;
 }
 
 // Failed or interrupted creation can leave a retained workspace. Keep its
@@ -5948,6 +6017,9 @@ fn cleanup_docker_boundary_state(sandbox: &DriverSandbox, config: &DockerDriverR
 }
 
 fn cleanup_docker_boundary_state_by_id(sandbox_id: &str, config: &DockerDriverRuntimeConfig) {
+    if let Some(shared) = config.shared_supervisor.as_deref() {
+        shared.forget(sandbox_id);
+    }
     let Ok(directory) = docker_boundary_state_dir_by_id(sandbox_id, config) else {
         return;
     };
@@ -6220,17 +6292,30 @@ fn build_container_create_body_for_image(
         ..Default::default()
     });
     // The runtime only dials the supervisor-owned socket; it never writes here.
-    user_mounts.push(Mount {
-        target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
-        source: Some(docker_control_volume_name_by_id(&sandbox.id, config)),
-        typ: Some(MountTypeEnum::VOLUME),
-        read_only: Some(true),
-        volume_options: Some(MountVolumeOptions {
-            no_copy: Some(true),
+    if let Some(shared) = config.shared_supervisor.as_deref() {
+        let socket_dir = shared
+            .prepare_socket_dir(&sandbox.id)
+            .map_err(shared::status_from_shared_error)?;
+        user_mounts.push(Mount {
+            target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+            source: Some(socket_dir.display().to_string()),
+            typ: Some(MountTypeEnum::BIND),
+            read_only: Some(true),
             ..Default::default()
-        }),
-        ..Default::default()
-    });
+        });
+    } else {
+        user_mounts.push(Mount {
+            target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+            source: Some(docker_control_volume_name_by_id(&sandbox.id, config)),
+            typ: Some(MountTypeEnum::VOLUME),
+            read_only: Some(true),
+            volume_options: Some(MountVolumeOptions {
+                no_copy: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
 
     let user_bind_strings = docker_driver_bind_strings(driver_config)?;
     let device_requests = gpu_device_ids.map(|device_ids| {

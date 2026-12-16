@@ -282,6 +282,7 @@ async fn main() -> Result<()> {
             uidmap: args.uidmap,
             gidmap: args.gidmap,
             enable_bind_mounts: args.enable_bind_mounts,
+            shared_supervisor: None,
         },
         None,
     )

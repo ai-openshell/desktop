@@ -74,6 +74,12 @@ fn gpu_settings_from_env() -> Result<(bool, u32, u8)> {
     Ok((enabled, mem_mib, vcpus))
 }
 
+fn requires_dedicated_supervisor(settings: &VmSettings) -> bool {
+    settings.upstream_proxy.https_proxy.is_some()
+        || settings.proxy_ca_bundle.is_some()
+        || settings.provider_spiffe_workload_api_tcp_endpoint.is_some()
+}
+
 #[derive(Clone, Copy)]
 struct VmFactory;
 
@@ -96,6 +102,14 @@ impl ComputeDriverFactory for VmFactory {
         true
     }
 
+    fn uses_shared_supervision(&self, context: ComputeDriverConfigContext<'_>) -> Result<bool> {
+        let settings = parse_table(&context.driver_table()?)?;
+        Ok(crate::drivers::shared_supervisor_eligible(
+            &context,
+            requires_dedicated_supervisor(&settings),
+        ))
+    }
+
     fn validate_config(&self, context: ComputeDriverConfigContext<'_>) -> Result<()> {
         self.admission_policy(context)?;
         let _ = parse_table(&context.driver_table()?)?;
@@ -104,9 +118,57 @@ impl ComputeDriverFactory for VmFactory {
     }
 
     async fn build(&self, context: ComputeDriverBuildContext<'_>) -> Result<ComputeDriverInstance> {
-        crate::drivers::require_guest_tls_for_local_driver(&context, "vm")?;
-        let admission = self.admission_policy(context.config_context())?;
         let settings = parse_table(&context.config_context().driver_table()?)?;
+        let driver = self.build_driver(&context, settings, None).await?;
+        Ok(serve_grpc(driver))
+    }
+
+    async fn build_with_configuration_updates(
+        &self,
+        context: ComputeDriverBuildContext<'_>,
+    ) -> Result<(
+        ComputeDriverInstance,
+        Option<openshell_server::SharedComputeDriverConfigurationUpdates>,
+    )> {
+        let settings = parse_table(&context.config_context().driver_table()?)?;
+        let shared = crate::drivers::start_shared_supervisor(
+            &context,
+            requires_dedicated_supervisor(&settings),
+            settings.ipv6_egress.clone(),
+        )
+        .await?;
+        let use_in_process = shared.is_some();
+        let driver = self.build_driver(&context, settings, shared).await?;
+        if use_in_process {
+            Ok(crate::drivers::in_process(
+                std::sync::Arc::new(driver),
+                false,
+            ))
+        } else {
+            Ok((serve_grpc(driver), None))
+        }
+    }
+}
+
+fn serve_grpc(driver: VmDriver) -> ComputeDriverInstance {
+    let cleanup_driver = driver.clone();
+    let routes = Routes::new(ComputeDriverServer::new(driver));
+    super::in_process::serve_in_process_grpc("vm", routes, move || {
+        cleanup_driver.remove_socket_root();
+    })
+}
+
+impl VmFactory {
+    async fn build_driver(
+        &self,
+        context: &ComputeDriverBuildContext<'_>,
+        settings: VmSettings,
+        shared_supervisor: Option<
+            std::sync::Arc<dyn openshell_container_runtime::shared_supervisor::SharedSupervisor>,
+        >,
+    ) -> Result<VmDriver> {
+        crate::drivers::require_guest_tls_for_local_driver(context, "vm")?;
+        let admission = self.admission_policy(context.config_context())?;
         let (gpu_enabled, gpu_mem_mib, gpu_vcpus) = gpu_settings_from_env()?;
 
         let tls_enabled = context.guest_tls_ca().is_some();
@@ -126,6 +188,7 @@ impl ComputeDriverFactory for VmFactory {
             .map_err(|error| Error::execution(format!("resolve openshelld path: {error}")))?;
         let trust = context.network_trust_bundle();
         let config = VmDriverConfig {
+            shared_supervisor,
             allow_driver_config: admission.allow_driver_config,
             resource_admission: admission.resource_admission,
             grpc_endpoint,
@@ -174,12 +237,6 @@ impl ComputeDriverFactory for VmFactory {
             current_exe,
             vec![crate::SUPERVISOR_SUBCOMMAND.to_string()],
         );
-        let cleanup_driver = driver.clone();
-        let routes = Routes::new(ComputeDriverServer::new(driver));
-        Ok(super::in_process::serve_in_process_grpc(
-            "vm",
-            routes,
-            move || cleanup_driver.remove_socket_root(),
-        ))
+        Ok(driver)
     }
 }

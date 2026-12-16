@@ -20,6 +20,7 @@ http = { workspace = true }
 hyper-util = { workspace = true }
 miette = { workspace = true }
 openshell-bootstrap = { workspace = true }
+openshell-container-runtime = { workspace = true }
 openshell-core = { workspace = true, default-features = false, features = ["jwt", "trace-context"] }
 openshell-driver-sdk = { workspace = true }
 openshell-otel = { workspace = true }
@@ -52,6 +53,10 @@ openshell-supervisor-process = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
+openshell-supervisor-control = { workspace = true, optional = true }
+rustix = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+
 [features]
 default = [
     "driver-docker",
@@ -74,6 +79,9 @@ supervisor = [
     "dep:openshell-supervisor-process",
     "dep:serde_json",
     "dep:tracing-subscriber",
+    "dep:openshell-supervisor-control",
+    "dep:rustix",
+    "dep:serde",
 ]
 telemetry = [
     "openshell-core/telemetry",

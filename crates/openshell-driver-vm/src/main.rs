@@ -350,6 +350,7 @@ async fn main() -> Result<()> {
 
     let supervisor_otlp = args.otlp.supervisor_otlp();
     let driver = VmDriver::new(VmDriverConfig {
+        shared_supervisor: None,
         allow_driver_config: args.admission_config_json.allow_driver_config,
         resource_admission: args.admission_config_json.resource_admission.clone(),
         grpc_endpoint: args

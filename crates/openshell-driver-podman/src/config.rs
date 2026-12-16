@@ -227,6 +227,12 @@ pub struct PodmanComputeConfig {
     /// Each entry is `"container_id:host_id:size"`.
     #[serde(default)]
     pub gidmap: Vec<String>,
+    /// Shared supervisor that replaces the per-sandbox supervisor container.
+    /// Set by the hosting process, never by configuration.
+    #[serde(skip)]
+    pub shared_supervisor: Option<
+        std::sync::Arc<dyn openshell_container_runtime::shared_supervisor::SharedSupervisor>,
+    >,
 }
 
 /// Parse a single `"container_id:host_id:size"` mapping entry.
@@ -628,6 +634,7 @@ impl Default for PodmanComputeConfig {
             userns: None,
             uidmap: Vec::new(),
             gidmap: Vec::new(),
+            shared_supervisor: None,
         }
     }
 }

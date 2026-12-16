@@ -53,6 +53,9 @@ impl PodmanOuterFenceEvidence<'_> {
     }
 }
 
+/// Marks a workload whose supervisor is the shared supervisor.
+pub const LABEL_SHARED_SUPERVISOR: &str = "openshell.ai/shared-supervisor";
+
 pub fn supervisor_name(id: &str) -> String {
     format!("openshell-supervisor-{id}")
 }
@@ -179,6 +182,9 @@ pub struct BootstrapArchives {
     pub control: Option<Vec<u8>>,
     pub workspace: Vec<u8>,
     pub supervisor: Vec<u8>,
+    /// What the supervisor archive carries, for a shared supervisor.
+    pub runtime_descriptor: SandboxRuntimeDescriptor,
+    pub restart_metadata: RestartMetadata,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -361,6 +367,8 @@ pub fn bootstrap_archives(
         channel,
         workspace: workspace.finish()?,
         supervisor: supervisor.finish()?,
+        runtime_descriptor,
+        restart_metadata,
     })
 }
 

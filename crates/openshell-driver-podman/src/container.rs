@@ -1627,6 +1627,12 @@ pub fn build_isolation_specs(
     workload
         .labels
         .insert(crate::isolation::LABEL_ROLE.into(), "sandbox".into());
+    if input.config.shared_supervisor.is_some() {
+        workload.labels.insert(
+            crate::isolation::LABEL_SHARED_SUPERVISOR.into(),
+            "true".into(),
+        );
+    }
     workload.env = BTreeMap::new();
     workload.unsetenv = input
         .image
@@ -1696,11 +1702,25 @@ pub fn build_isolation_specs(
         options: vec!["rw".into(), "z".into()],
     });
 
-    workload.volumes.push(NamedVolume {
-        name: crate::isolation::control_volume_name(&input.sandbox.id),
-        dest: crate::isolation::CONTROL_ROOT.into(),
-        options: vec!["rw".into(), "z".into()],
-    });
+    if let Some(shared) = input.config.shared_supervisor.as_deref() {
+        // The shared supervisor serves the runtime socket from this
+        // driver-owned host directory.
+        let socket_dir = shared
+            .prepare_socket_dir(&input.sandbox.id)
+            .map_err(crate::shared::driver_error)?;
+        workload.mounts.push(Mount {
+            kind: "bind".into(),
+            source: socket_dir.display().to_string(),
+            destination: crate::isolation::CONTROL_ROOT.into(),
+            options: vec!["ro".into(), "z".into()],
+        });
+    } else {
+        workload.volumes.push(NamedVolume {
+            name: crate::isolation::control_volume_name(&input.sandbox.id),
+            dest: crate::isolation::CONTROL_ROOT.into(),
+            options: vec!["rw".into(), "z".into()],
+        });
+    }
 
     supervisor.name = crate::isolation::supervisor_name(&input.sandbox.id);
     supervisor

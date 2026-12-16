@@ -214,6 +214,7 @@ fn driver_config(
         ));
     }
     Ok(VmDriverConfig {
+        shared_supervisor: None,
         allow_driver_config: admission.allow_driver_config,
         resource_admission: admission.resource_admission,
         grpc_endpoint,

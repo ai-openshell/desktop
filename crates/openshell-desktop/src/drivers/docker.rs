@@ -61,6 +61,12 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
     }
 }
 
+fn requires_dedicated_supervisor(config: &DockerComputeConfig) -> bool {
+    config.upstream_proxy.https_proxy.is_some()
+        || config.proxy_ca_bundle.is_some()
+        || config.provider_spiffe_workload_api_socket.is_some()
+}
+
 #[derive(Clone, Copy)]
 struct DockerFactory;
 
@@ -72,6 +78,14 @@ impl ComputeDriverFactory for DockerFactory {
 
     fn supports_network_supervisor_trust(&self) -> bool {
         true
+    }
+
+    fn uses_shared_supervision(&self, context: ComputeDriverConfigContext<'_>) -> Result<bool> {
+        let config = parse_table(&context.driver_table()?)?;
+        Ok(crate::drivers::shared_supervisor_eligible(
+            &context,
+            requires_dedicated_supervisor(&config),
+        ))
     }
 
     fn validate_config(&self, context: ComputeDriverConfigContext<'_>) -> Result<()> {
@@ -86,9 +100,55 @@ impl ComputeDriverFactory for DockerFactory {
     }
 
     async fn build(&self, context: ComputeDriverBuildContext<'_>) -> Result<ComputeDriverInstance> {
-        crate::drivers::require_guest_tls_for_local_driver(&context, "docker")?;
+        let config = parse_table(&context.config_context().driver_table()?)?;
+        let driver = self.build_driver(&context, config, None).await?;
+        Ok(serve_grpc(driver))
+    }
+
+    async fn build_with_configuration_updates(
+        &self,
+        context: ComputeDriverBuildContext<'_>,
+    ) -> Result<(
+        ComputeDriverInstance,
+        Option<openshell_server::SharedComputeDriverConfigurationUpdates>,
+    )> {
+        let config = parse_table(&context.config_context().driver_table()?)?;
+        let shared = crate::drivers::start_shared_supervisor(
+            &context,
+            requires_dedicated_supervisor(&config),
+            config.ipv6_egress.clone(),
+        )
+        .await?;
+        let use_in_process = shared.is_some();
+        let driver = self.build_driver(&context, config, shared).await?;
+        if use_in_process {
+            Ok(crate::drivers::in_process(
+                std::sync::Arc::new(driver),
+                true,
+            ))
+        } else {
+            Ok((serve_grpc(driver), None))
+        }
+    }
+}
+
+fn serve_grpc(driver: DockerComputeDriver) -> ComputeDriverInstance {
+    let routes = Routes::new(ComputeDriverServer::new(driver.clone()))
+        .add_service(ComputeDriverConfigurationUpdatesServer::new(driver));
+    super::in_process::serve_in_process_grpc("docker", routes, || {})
+}
+
+impl DockerFactory {
+    async fn build_driver(
+        &self,
+        context: &ComputeDriverBuildContext<'_>,
+        mut config: DockerComputeConfig,
+        shared_supervisor: Option<
+            std::sync::Arc<dyn openshell_container_runtime::shared_supervisor::SharedSupervisor>,
+        >,
+    ) -> Result<DockerComputeDriver> {
+        crate::drivers::require_guest_tls_for_local_driver(context, "docker")?;
         let admission = self.admission_policy(context.config_context())?;
-        let mut config = parse_table(&context.config_context().driver_table()?)?;
 
         config.guest_tls_ca = context.guest_tls_ca().map(std::path::Path::to_path_buf);
         if openshell_driver_sdk::endpoint_uses_tls(&config.grpc_endpoint)
@@ -115,20 +175,14 @@ impl ComputeDriverFactory for DockerFactory {
             .map(OtlpConfig::supervisor_otlp)
             .unwrap_or_default();
         config.supervisor_gateway_name = Some(context.gateway_name().to_string());
+        config.shared_supervisor = shared_supervisor;
 
-        let driver = DockerComputeDriver::new(
+        DockerComputeDriver::new(
             context.gateway_bind_address(),
             context.gateway_log_level(),
             &config,
             context.network_trust_bundle().cloned(),
         )
-        .await?;
-        let routes = Routes::new(ComputeDriverServer::new(driver.clone()))
-            .add_service(ComputeDriverConfigurationUpdatesServer::new(driver));
-        Ok(super::in_process::serve_in_process_grpc(
-            "docker",
-            routes,
-            || {},
-        ))
+        .await
     }
 }

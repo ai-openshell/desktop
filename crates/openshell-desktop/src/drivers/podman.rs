@@ -71,6 +71,13 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
     }
 }
 
+fn requires_dedicated_supervisor(config: &PodmanComputeConfig) -> bool {
+    config.https_proxy.is_some()
+        || config.proxy_ca_bundle.is_some()
+        || config.additional_ca_bundle.is_some()
+        || config.provider_spiffe_workload_api_socket.is_some()
+}
+
 #[derive(Clone, Copy)]
 struct PodmanFactory;
 
@@ -84,6 +91,14 @@ impl ComputeDriverFactory for PodmanFactory {
         true
     }
 
+    fn uses_shared_supervision(&self, context: ComputeDriverConfigContext<'_>) -> Result<bool> {
+        let config = parse_table(&context.driver_table()?)?;
+        Ok(crate::drivers::shared_supervisor_eligible(
+            &context,
+            requires_dedicated_supervisor(&config),
+        ))
+    }
+
     fn validate_config(&self, context: ComputeDriverConfigContext<'_>) -> Result<()> {
         self.admission_policy(context)?;
         let _ = parse_table(&context.driver_table()?)?;
@@ -91,9 +106,54 @@ impl ComputeDriverFactory for PodmanFactory {
     }
 
     async fn build(&self, context: ComputeDriverBuildContext<'_>) -> Result<ComputeDriverInstance> {
-        crate::drivers::require_guest_tls_for_local_driver(&context, "podman")?;
+        let config = parse_table(&context.config_context().driver_table()?)?;
+        let driver = self.build_driver(&context, config, None).await?;
+        Ok(serve_grpc(driver))
+    }
+
+    async fn build_with_configuration_updates(
+        &self,
+        context: ComputeDriverBuildContext<'_>,
+    ) -> Result<(
+        ComputeDriverInstance,
+        Option<openshell_server::SharedComputeDriverConfigurationUpdates>,
+    )> {
+        let config = parse_table(&context.config_context().driver_table()?)?;
+        let shared = crate::drivers::start_shared_supervisor(
+            &context,
+            requires_dedicated_supervisor(&config),
+            config.ipv6_egress_config(),
+        )
+        .await?;
+        let use_in_process = shared.is_some();
+        let driver = self.build_driver(&context, config, shared).await?;
+        if use_in_process {
+            Ok(crate::drivers::in_process(
+                std::sync::Arc::new(ComputeDriverService::new(driver)),
+                false,
+            ))
+        } else {
+            Ok((serve_grpc(driver), None))
+        }
+    }
+}
+
+fn serve_grpc(driver: PodmanComputeDriver) -> ComputeDriverInstance {
+    let routes = Routes::new(ComputeDriverServer::new(ComputeDriverService::new(driver)));
+    super::in_process::serve_in_process_grpc("podman", routes, || {})
+}
+
+impl PodmanFactory {
+    async fn build_driver(
+        &self,
+        context: &ComputeDriverBuildContext<'_>,
+        mut config: PodmanComputeConfig,
+        shared_supervisor: Option<
+            std::sync::Arc<dyn openshell_container_runtime::shared_supervisor::SharedSupervisor>,
+        >,
+    ) -> Result<PodmanComputeDriver> {
+        crate::drivers::require_guest_tls_for_local_driver(context, "podman")?;
         let admission = self.admission_policy(context.config_context())?;
-        let mut config = parse_table(&context.config_context().driver_table()?)?;
 
         config.gateway_port = context.gateway_port();
         config.guest_tls_ca = context.guest_tls_ca().map(std::path::Path::to_path_buf);
@@ -121,15 +181,10 @@ impl ComputeDriverFactory for PodmanFactory {
             .map(OtlpConfig::supervisor_otlp)
             .unwrap_or_default();
         config.supervisor_gateway_name = Some(context.gateway_name().to_string());
+        config.shared_supervisor = shared_supervisor;
 
-        let driver = PodmanComputeDriver::new(config, context.network_trust_bundle().cloned())
+        PodmanComputeDriver::new(config, context.network_trust_bundle().cloned())
             .await
-            .map_err(|error| Error::execution(error.to_string()))?;
-        let routes = Routes::new(ComputeDriverServer::new(ComputeDriverService::new(driver)));
-        Ok(super::in_process::serve_in_process_grpc(
-            "podman",
-            routes,
-            || {},
-        ))
+            .map_err(|error| Error::execution(error.to_string()))
     }
 }

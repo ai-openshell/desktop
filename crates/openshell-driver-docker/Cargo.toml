@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 openshell-core = { workspace = true, default-features = false, features = ["driver-extraction", "otel", "clap"] }
 openshell-isolation-interface = { workspace = true }
+openshell-container-runtime = { workspace = true }
 openshell-sandbox-backend = { workspace = true }
 openshell-driver-sdk = { workspace = true }
 openshell-otel = { workspace = true }

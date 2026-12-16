@@ -146,8 +146,8 @@ impl From<PodmanApiError> for ComputeDriverError {
 /// Podman compute driver managing sandbox containers via the Podman REST API.
 #[derive(Clone)]
 pub struct PodmanComputeDriver {
-    client: PodmanClient,
-    config: PodmanComputeConfig,
+    pub(crate) client: PodmanClient,
+    pub(crate) config: PodmanComputeConfig,
     gpu_selector: Arc<CdiGpuDefaultSelector>,
     gpu_inventory_refresh: Arc<dyn Fn() -> (CdiGpuInventory, bool) + Send + Sync>,
     lifecycle_event_fences: LifecycleEventFences,
@@ -1003,6 +1003,23 @@ impl PodmanComputeDriver {
                             .filter(|path| !path.is_empty())
                             .map(String::as_str)
                             == mount["Source"].as_str() => {}
+                // The driver-owned socket directory of the shared supervisor.
+                Some("bind")
+                    if mount["Destination"].as_str() == Some(crate::isolation::CONTROL_ROOT)
+                        && mount["RW"].as_bool() == Some(false)
+                        && self
+                            .config
+                            .shared_supervisor
+                            .as_deref()
+                            .is_some_and(|shared| {
+                                labels
+                                    .get(LABEL_SANDBOX_ID)
+                                    .and_then(|id| shared.socket_dir(id).ok())
+                                    .is_some_and(|dir| {
+                                        mount["Source"].as_str()
+                                            == Some(dir.display().to_string().as_str())
+                                    })
+                            }) => {}
                 _ => self
                     .config
                     .resource_admission
@@ -1035,10 +1052,14 @@ impl PodmanComputeDriver {
                 warn!(container = %entry.id, %reason, "Stopping sandbox after resource admission denial");
                 let _ = self.client.stop_container(&entry.id, 0).await;
                 if let Some(id) = entry.labels.get(LABEL_SANDBOX_ID) {
-                    let _ = self
-                        .client
-                        .stop_container(&crate::isolation::supervisor_name(id), 0)
-                        .await;
+                    if let Some(shared) = self.config.shared_supervisor.as_deref() {
+                        shared.withdraw(id);
+                    } else {
+                        let _ = self
+                            .client
+                            .stop_container(&crate::isolation::supervisor_name(id), 0)
+                            .await;
+                    }
                 }
             }
         }
@@ -1503,15 +1524,17 @@ impl PodmanComputeDriver {
                             )
                             .await?;
                         channel_owned.store(true, std::sync::atomic::Ordering::Relaxed);
-                        self.client
-                            .create_owned_volume(
-                                &control_volume,
-                                &sandbox.id,
-                                &sandbox.workspace,
-                                None,
-                            )
-                            .await?;
-                        control_owned.store(true, std::sync::atomic::Ordering::Relaxed);
+                        if self.config.shared_supervisor.is_none() {
+                            self.client
+                                .create_owned_volume(
+                                    &control_volume,
+                                    &sandbox.id,
+                                    &sandbox.workspace,
+                                    None,
+                                )
+                                .await?;
+                            control_owned.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     // Supervisor-only trust reconciliation reuses the stopped
                     // workload container together with its volumes, secrets,
@@ -1561,7 +1584,9 @@ impl PodmanComputeDriver {
                             archives.channel,
                         )
                         .await?;
-                    if let Some(control) = archives.control {
+                    if self.config.shared_supervisor.is_none()
+                        && let Some(control) = archives.control
+                    {
                         self.client
                             .copy_to_container(
                                 &workload_id,
@@ -1574,6 +1599,25 @@ impl PodmanComputeDriver {
                         self.client
                             .copy_to_container(&workload_id, "/sandbox", archives.workspace)
                             .await?;
+                    }
+                    if let Some(shared) = self.config.shared_supervisor.as_deref() {
+                        let launch = crate::shared::StoredLaunch {
+                            restart: archives.restart_metadata,
+                            runtime_descriptor: archives.runtime_descriptor,
+                            auth: launch_authentication.supervisor.clone(),
+                            sandbox_name: sandbox.name.clone(),
+                            main_process_spec:
+                                openshell_core::sandbox_env::MainProcessConfig::encode_driver_spec(
+                                    sandbox.spec.as_ref(),
+                                )
+                                .map_err(|error| ComputeDriverError::Message(error.to_string()))?,
+                            workdir: resolved_image.workspace_root.clone(),
+                            container_image: resolved_image.requested_image.clone(),
+                        };
+                        launch.save(&sandbox.id)?;
+                        launch.launch(shared, &sandbox.id).await?;
+                        self.client.start_container(&workload_id).await?;
+                        return Ok::<(), ComputeDriverError>(());
                     }
                     let supervisor_id = self
                         .client
@@ -1592,6 +1636,10 @@ impl PodmanComputeDriver {
                 }
                 .await;
                 if create_result.is_err() {
+                    if let Some(shared) = self.config.shared_supervisor.as_deref() {
+                        shared.forget(&sandbox.id);
+                        crate::shared::StoredLaunch::forget(&sandbox.id);
+                    }
                     for id in [created_supervisor, created_workload].into_iter().flatten() {
                         let _ = self.client.remove_container(&id, 0).await;
                     }
@@ -1792,14 +1840,18 @@ impl PodmanComputeDriver {
     pub async fn stop_sandbox(&self, sandbox_id: &str) -> Result<(), ComputeDriverError> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
         let container = self.find_container(sandbox_id).await?;
-        let supervisor = crate::isolation::supervisor_name(sandbox_id);
-        match self
-            .client
-            .stop_container(&supervisor, self.config.stop_timeout_secs)
-            .await
-        {
-            Ok(()) | Err(PodmanApiError::NotFound(_)) => {}
-            Err(error) => return Err(error.into()),
+        if let Some(shared) = self.config.shared_supervisor.as_deref() {
+            shared.withdraw(sandbox_id);
+        } else {
+            let supervisor = crate::isolation::supervisor_name(sandbox_id);
+            match self
+                .client
+                .stop_container(&supervisor, self.config.stop_timeout_secs)
+                .await
+            {
+                Ok(()) | Err(PodmanApiError::NotFound(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         let container = container.ok_or(ComputeDriverError::NotFound)?;
         let container_id = container.id;
@@ -2013,6 +2065,39 @@ impl PodmanComputeDriver {
         Ok(())
     }
 
+    /// Read restart metadata for a running sandbox, returning `None` when a
+    /// dedicated supervisor container is not running so the caller restarts
+    /// both containers cleanly.
+    async fn read_running_restart_metadata(
+        &self,
+        sandbox_id: &str,
+    ) -> Result<Option<crate::isolation::RestartMetadata>, ComputeDriverError> {
+        if self.config.shared_supervisor.is_some() {
+            return Ok(Some(crate::shared::StoredLaunch::load(sandbox_id)?.restart));
+        }
+        let supervisor = self
+            .client
+            .inspect_container(&crate::isolation::supervisor_name(sandbox_id))
+            .await;
+        if !supervisor
+            .as_ref()
+            .is_ok_and(|inspect| inspect.state.running)
+        {
+            return Ok(None);
+        }
+        let archive = self
+            .client
+            .copy_from_container(
+                &crate::isolation::supervisor_name(sandbox_id),
+                crate::isolation::RESTART_METADATA_PATH,
+            )
+            .await?;
+        let bundle = extract_first_tar_entry(&archive).map_err(ComputeDriverError::Precondition)?;
+        Ok(Some(crate::isolation::restart_metadata_from_slice(
+            &bundle,
+        )?))
+    }
+
     /// Start a previously stopped sandbox container.
     #[tracing::instrument(
         name = "podman.start_sandbox",
@@ -2049,24 +2134,7 @@ impl PodmanComputeDriver {
         self.admit_container_resources(&container.id).await?;
         let workload_running = container.state == "running";
         if workload_running {
-            let supervisor = self
-                .client
-                .inspect_container(&crate::isolation::supervisor_name(sandbox_id))
-                .await;
-            if supervisor
-                .as_ref()
-                .is_ok_and(|inspect| inspect.state.running)
-            {
-                let archive = self
-                    .client
-                    .copy_from_container(
-                        &crate::isolation::supervisor_name(sandbox_id),
-                        crate::isolation::RESTART_METADATA_PATH,
-                    )
-                    .await?;
-                let bundle =
-                    extract_first_tar_entry(&archive).map_err(ComputeDriverError::Precondition)?;
-                let metadata = crate::isolation::restart_metadata_from_slice(&bundle)?;
+            if let Some(metadata) = self.read_running_restart_metadata(sandbox_id).await? {
                 if metadata.generation == generation.as_str() && encoded_authentication.is_empty() {
                     return span_status.finish(Ok(()));
                 }
@@ -2077,8 +2145,8 @@ impl PodmanComputeDriver {
                     ))));
                 }
                 // A non-empty bundle for the same generation comes from
-                // gateway startup recovery. Restart both containers so the
-                // in-memory launch session changes atomically on both sides.
+                // gateway startup recovery. Restart so the in-memory launch
+                // session changes atomically on both sides.
             }
             self.client.stop_container(&container.id, 0).await?;
             self.wait_for_container_stopped(sandbox_id, &container.id)
@@ -2093,6 +2161,7 @@ impl PodmanComputeDriver {
         // Recovery without fresh credentials and running sandboxes keep their
         // existing supervisor and bundle unchanged.
         if !workload_running
+            && self.config.shared_supervisor.is_none()
             && launch_authentication.is_some()
             && let Some(durable_sandbox) = durable_sandbox
             && self.supervisor_network_trust_stale(sandbox_id).await?
@@ -2122,6 +2191,18 @@ impl PodmanComputeDriver {
             .map_err(ComputeDriverError::from)?;
         self.lifecycle_event_fences
             .record_previous_exit(sandbox_id, previous.state.finished_at.as_deref());
+        if let Some(shared) = self.config.shared_supervisor.as_deref() {
+            let result = crate::shared::start_shared(
+                self,
+                shared,
+                sandbox_id,
+                &container_id,
+                &generation,
+                launch_authentication.as_ref(),
+            )
+            .await;
+            return span_status.finish(result);
+        }
         let result = async {
             let supervisor = crate::isolation::supervisor_name(sandbox_id);
             self.client
@@ -2218,14 +2299,19 @@ impl PodmanComputeDriver {
             ));
         }
 
-        let supervisor = crate::isolation::supervisor_name(sandbox_id);
-        match self
-            .client
-            .remove_container(&supervisor, self.config.stop_timeout_secs)
-            .await
-        {
-            Ok(()) | Err(PodmanApiError::NotFound(_)) => {}
-            Err(error) => return Err(error.into()),
+        if let Some(shared) = self.config.shared_supervisor.as_deref() {
+            shared.forget(sandbox_id);
+            crate::shared::StoredLaunch::forget(sandbox_id);
+        } else {
+            let supervisor = crate::isolation::supervisor_name(sandbox_id);
+            match self
+                .client
+                .remove_container(&supervisor, self.config.stop_timeout_secs)
+                .await
+            {
+                Ok(()) | Err(PodmanApiError::NotFound(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         match self
             .client

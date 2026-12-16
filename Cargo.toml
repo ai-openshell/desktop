@@ -32,6 +32,7 @@ openshell-server = { git = "https://github.com/ai-openshell/openshell", rev = "d
 openshell-supervisor = { git = "https://github.com/ai-openshell/openshell", rev = "da1427c2033f089bcbd47ffb801fd671cd458bfa", default-features = false }
 openshell-supervisor-network = { git = "https://github.com/ai-openshell/openshell", rev = "da1427c2033f089bcbd47ffb801fd671cd458bfa", default-features = false }
 openshell-supervisor-process = { git = "https://github.com/ai-openshell/openshell", rev = "da1427c2033f089bcbd47ffb801fd671cd458bfa" }
+openshell-supervisor-control = { git = "https://github.com/ai-openshell/openshell", rev = "da1427c2033f089bcbd47ffb801fd671cd458bfa" }
 openshell-container-runtime = { path = "crates/openshell-container-runtime" }
 openshell-driver-docker = { path = "crates/openshell-driver-docker" }
 openshell-driver-podman = { path = "crates/openshell-driver-podman" }
