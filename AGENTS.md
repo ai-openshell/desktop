@@ -26,3 +26,4 @@ The OpenShell desktop compute drivers (Docker, Podman and VM) and the code they 
 - Use Conventional Commits and sign off every commit (`--signoff`).
 - Never mention Claude or any AI agent in commits, pull request descriptions, or issues (no author
   attribution, no Co-Authored-By, no "Generated with" footers).
+- The `Commit trailers` CI job checks the no-attribution rule on every pull request.
