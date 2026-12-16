@@ -136,6 +136,7 @@ const LABEL_ISOLATION_ROLE_SANDBOX: &str = "sandbox";
 const LABEL_ISOLATION_ROLE_SUPERVISOR: &str = "supervisor";
 const LABEL_ISOLATION_ROLE_STAGING: &str = "staging";
 const LABEL_ISOLATION_ROLE_IDENTITY: &str = "identity";
+const LABEL_SHARED_SUPERVISOR: &str = "openshell.ai/shared-supervisor";
 const RUNTIME_DESCRIPTOR_FILE: &str = "runtime-descriptor.json";
 const MAIN_PROCESS_SPEC_FILE: &str = "main-process.json";
 const WORKSPACE_ROOT_FILE: &str = "workspace-root";
@@ -1027,6 +1028,34 @@ impl DockerComputeDriver {
             )
         };
         let guest_tls = docker_guest_tls_paths(&docker_config)?;
+        let shared_supervisor = if docker_config.supervisor_network_mode
+            == DockerSupervisorNetworkMode::Bridge
+        {
+            if docker_config.shared_supervisor.is_some() {
+                info!(
+                    "Docker supervisor_network_mode=bridge requires a dedicated bridge supervisor container; disabling shared supervision"
+                );
+            }
+            None
+        } else if let Some(shared) = docker_config.shared_supervisor.clone() {
+            if verify_docker_shared_control_dir_access(
+                &docker,
+                &supervisor_image_id,
+                &docker_config.sandbox_label,
+                shared.as_ref(),
+            )
+            .await
+            {
+                Some(shared)
+            } else {
+                warn!(
+                    "Docker daemon cannot access the gateway's shared control directory; falling back to dedicated per-sandbox supervisor containers"
+                );
+                None
+            }
+        } else {
+            None
+        };
         let driver = Self {
             docker: Arc::new(docker),
             config: DockerDriverRuntimeConfig {
@@ -1064,7 +1093,7 @@ impl DockerComputeDriver {
                     .clone(),
                 app_armor_profile: docker_config.app_armor_profile.clone(),
                 network_trust,
-                shared_supervisor: docker_config.shared_supervisor.clone(),
+                shared_supervisor,
             },
             events: broadcast::channel(WATCH_BUFFER).0,
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -1303,6 +1332,20 @@ impl DockerComputeDriver {
         );
         Ok(())
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DockerControlTransport {
+    DedicatedVolume,
+    SharedBind,
+}
+
+impl DockerComputeDriver {
+    /// Whether this driver instance is actively placing new sandboxes on a
+    /// shared supervisor rather than spawning dedicated supervisor containers.
+    pub fn uses_shared_supervisor(&self) -> bool {
+        self.config.shared_supervisor.is_some()
+    }
 
     fn is_shared_control_mount(
         &self,
@@ -1313,11 +1356,93 @@ impl DockerComputeDriver {
             return false;
         };
         mount.destination.as_deref() == Some(BOUNDARY_CONTROL_MOUNT_PATH)
+            && mount.rw == Some(false)
             && shared.socket_dir(sandbox_id).is_ok_and(|dir| {
                 mount.source.as_deref() == Some(dir.display().to_string().as_str())
             })
     }
 
+    fn control_transport_for_container(
+        &self,
+        sandbox_id: &str,
+        container: &bollard::models::ContainerInspectResponse,
+    ) -> Result<DockerControlTransport, Status> {
+        let has_shared_label = container
+            .config
+            .as_ref()
+            .and_then(|config| config.labels.as_ref())
+            .and_then(|labels| labels.get(LABEL_SHARED_SUPERVISOR))
+            .is_some_and(|value| value == "true");
+        let control_mount = container
+            .mounts
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|mount| mount.destination.as_deref() == Some(BOUNDARY_CONTROL_MOUNT_PATH));
+
+        match control_mount {
+            Some(mount) if mount.typ == Some(bollard::models::MountPointTypeEnum::VOLUME) => {
+                let expected = docker_control_volume_name_by_id(sandbox_id, &self.config);
+                if mount.name.as_deref() == Some(expected.as_str()) {
+                    Ok(DockerControlTransport::DedicatedVolume)
+                } else {
+                    Err(Status::failed_precondition(
+                        "Docker sandbox control volume does not match this sandbox",
+                    ))
+                }
+            }
+            Some(mount)
+                if mount.typ == Some(bollard::models::MountPointTypeEnum::BIND)
+                    && mount.rw == Some(false) =>
+            {
+                if self.is_shared_control_mount(sandbox_id, mount) {
+                    Ok(DockerControlTransport::SharedBind)
+                } else if self.config.shared_supervisor.is_none()
+                    && (has_shared_label
+                        || {
+                            #[cfg(unix)]
+                            {
+                                openshell_container_runtime::shared_supervisor::default_shared_socket_dir(
+                                sandbox_id,
+                            )
+                            .is_ok_and(|dir| {
+                                mount.source.as_deref()
+                                    == Some(dir.display().to_string().as_str())
+                            })
+                            }
+                            #[cfg(not(unix))]
+                            {
+                                false
+                            }
+                        })
+                {
+                    Err(Status::failed_precondition(
+                        "Docker sandbox was provisioned for shared supervision and cannot start in dedicated supervisor mode; re-enable shared supervision or recreate the sandbox",
+                    ))
+                } else {
+                    Err(Status::failed_precondition(
+                        "Docker sandbox control bind mount does not match the active shared supervisor",
+                    ))
+                }
+            }
+            Some(_) => Err(Status::failed_precondition(
+                "Docker sandbox has an unadmitted control mount",
+            )),
+            None if has_shared_label => {
+                if self.config.shared_supervisor.is_some() {
+                    Ok(DockerControlTransport::SharedBind)
+                } else {
+                    Err(Status::failed_precondition(
+                        "Docker sandbox was provisioned for shared supervision and cannot start in dedicated supervisor mode; re-enable shared supervision or recreate the sandbox",
+                    ))
+                }
+            }
+            None => Ok(DockerControlTransport::DedicatedVolume),
+        }
+    }
+}
+
+impl DockerComputeDriver {
     async fn admit_container_resources(
         &self,
         container: &bollard::models::ContainerInspectResponse,
@@ -2007,10 +2132,16 @@ impl DockerComputeDriver {
         }
         self.clear_runtime_failure(&sandbox.id).await;
         let failure_context = self.control_failure_context(sandbox.clone(), created.id.clone());
+        let control_transport = if self.config.shared_supervisor.is_some() {
+            DockerControlTransport::SharedBind
+        } else {
+            DockerControlTransport::DedicatedVolume
+        };
         let control = match spawn_docker_control_process(
             &self.docker,
             sandbox,
             &self.config,
+            control_transport,
             failure_context,
         )
         .await
@@ -2312,6 +2443,7 @@ impl DockerComputeDriver {
     async fn ensure_control_process_for_container(
         &self,
         container: &ContainerSummary,
+        control_transport: DockerControlTransport,
     ) -> Result<(), Status> {
         let Some(sandbox) = sandbox_from_container_summary(container) else {
             return Err(Status::internal(
@@ -2355,6 +2487,7 @@ impl DockerComputeDriver {
             &self.docker,
             &sandbox,
             &self.config,
+            control_transport,
             failure_context.clone(),
         )
         .await
@@ -2642,6 +2775,13 @@ impl DockerComputeDriver {
             .await
             .map_err(|error| internal_status("inspect Docker sandbox outer fence", error))?;
         validate_docker_outer_fence(&inspected)?;
+        let resolved_sandbox_id = container
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get(LABEL_SANDBOX_ID))
+            .map_or(sandbox_id, String::as_str);
+        let control_transport =
+            self.control_transport_for_container(resolved_sandbox_id, &inspected)?;
         self.admit_container_resources(&inspected).await?;
         let state = container.state.unwrap_or(ContainerSummaryStateEnum::EMPTY);
         let validation = if container_state_needs_start(state) && !launch_authentication.is_empty()
@@ -2666,11 +2806,6 @@ impl DockerComputeDriver {
             None
         };
         drop(inspected);
-        let resolved_sandbox_id = container
-            .labels
-            .as_ref()
-            .and_then(|labels| labels.get(LABEL_SANDBOX_ID))
-            .map_or(sandbox_id, String::as_str);
         // No destination-trust gating here: the trusted supervisor container
         // is re-created from the gateway's current configuration on every
         // start (see `ensure_control_process_for_container`), so stop/start
@@ -2680,7 +2815,7 @@ impl DockerComputeDriver {
             adopt_or_verify_docker_start_generation(resolved_sandbox_id, &self.config, generation)
                 .await?;
             if launch_authentication.is_empty() {
-                self.ensure_control_process_for_container(&container)
+                self.ensure_control_process_for_container(&container, control_transport)
                     .await?;
                 return Ok(true);
             }
@@ -2695,7 +2830,7 @@ impl DockerComputeDriver {
                 launch_authentication,
             )
             .await?;
-            self.ensure_control_process_for_container(&container)
+            self.ensure_control_process_for_container(&container, control_transport)
                 .await?;
             return Ok(true);
         }
@@ -2791,7 +2926,7 @@ impl DockerComputeDriver {
         }
         adopt_or_verify_docker_start_generation(resolved_sandbox_id, &self.config, generation)
             .await?;
-        self.ensure_control_process_for_container(&container)
+        self.ensure_control_process_for_container(&container, control_transport)
             .await?;
         Ok(true)
     }
@@ -5413,9 +5548,15 @@ async fn spawn_docker_control_process(
     docker: &Docker,
     sandbox: &DriverSandbox,
     config: &DockerDriverRuntimeConfig,
+    control_transport: DockerControlTransport,
     failure_context: DockerRuntimeFailureContext,
 ) -> Result<DockerControlProcess, Status> {
-    if let Some(shared) = config.shared_supervisor.clone() {
+    if control_transport == DockerControlTransport::SharedBind {
+        let shared = config.shared_supervisor.clone().ok_or_else(|| {
+            Status::failed_precondition(
+                "Docker sandbox was provisioned for shared supervision and cannot start in dedicated supervisor mode; re-enable shared supervision or recreate the sandbox",
+            )
+        })?;
         return shared::launch(shared, sandbox, config).await;
     }
     // This is the last gateway-side check before the trusted container gets a
@@ -6019,6 +6160,14 @@ fn cleanup_docker_boundary_state(sandbox: &DriverSandbox, config: &DockerDriverR
 fn cleanup_docker_boundary_state_by_id(sandbox_id: &str, config: &DockerDriverRuntimeConfig) {
     if let Some(shared) = config.shared_supervisor.as_deref() {
         shared.forget(sandbox_id);
+    } else {
+        #[cfg(unix)]
+        if let Ok(dir) =
+            openshell_container_runtime::shared_supervisor::default_shared_socket_dir(sandbox_id)
+            && openshell_container_runtime::shared_supervisor::validate_owned_dir(&dir).is_ok()
+        {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
     let Ok(directory) = docker_boundary_state_dir_by_id(sandbox_id, config) else {
         return;
@@ -6326,6 +6475,9 @@ fn build_container_create_body_for_image(
         }]
     });
     let mut labels = template.labels.clone();
+    if config.shared_supervisor.is_some() {
+        labels.insert(LABEL_SHARED_SUPERVISOR.to_string(), "true".to_string());
+    }
     // Persistence is recorded in protected driver state, never inferred from
     // or published over caller-owned template labels.
     labels.insert(
@@ -7249,6 +7401,117 @@ fn parse_docker_host_gateway_hosts(contents: &[u8]) -> CoreResult<IpAddr> {
         ));
     };
     validate_docker_host_gateway_ip(*ip, DockerSupervisorNetworkMode::Bridge)
+}
+
+/// Verify that the Docker daemon shares the gateway's filesystem namespace for
+/// the shared supervisor's socket directory by bind-mounting a unique probe
+/// directory into an unstarted container and reading back a random nonce.
+async fn verify_docker_shared_control_dir_access(
+    docker: &Docker,
+    image: &str,
+    namespace: &str,
+    shared: &dyn SharedSupervisor,
+) -> bool {
+    let probe_id = format!("probe-{:032x}", rand::random::<u128>());
+    let Ok(probe_dir) = shared.prepare_socket_dir(&probe_id) else {
+        return false;
+    };
+    let nonce = format!("{:032x}", rand::random::<u128>());
+    let probe_file = probe_dir.join("probe");
+    let wrote = {
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o644)
+                .open(&probe_file)
+                .and_then(|mut file| {
+                    file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+                    file.write_all(nonce.as_bytes())
+                })
+                .is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&probe_file, nonce.as_bytes()).is_ok()
+        }
+    };
+    if !wrote {
+        shared.forget(&probe_id);
+        return false;
+    }
+
+    let container_name = format!("{}-shared-probe", temp_extract_container_name());
+    let probe_target = format!("{BOUNDARY_CONTROL_MOUNT_PATH}/probe");
+    let body = ContainerCreateBody {
+        image: Some(image.to_string()),
+        user: Some(format!("{SUPERVISOR_UID}:{SUPERVISOR_GID}")),
+        entrypoint: Some(vec![SUPERVISOR_IMAGE_CONTROL_BINARY_PATH.to_string()]),
+        cmd: Some(vec!["--help".to_string()]),
+        labels: Some(HashMap::from([
+            (
+                LABEL_MANAGED_BY.to_string(),
+                LABEL_MANAGED_BY_VALUE.to_string(),
+            ),
+            (LABEL_SANDBOX_NAMESPACE.to_string(), namespace.to_string()),
+            (
+                LABEL_ISOLATION_ROLE.to_string(),
+                LABEL_ISOLATION_ROLE_STAGING.to_string(),
+            ),
+        ])),
+        host_config: Some(HostConfig {
+            network_mode: Some("none".to_string()),
+            cap_drop: Some(vec!["ALL".to_string()]),
+            security_opt: Some(vec!["no-new-privileges:true".to_string()]),
+            readonly_rootfs: Some(true),
+            mounts: Some(vec![Mount {
+                target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+                source: Some(probe_dir.display().to_string()),
+                typ: Some(MountTypeEnum::BIND),
+                read_only: Some(true),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let verified = tokio::time::timeout(HOST_GATEWAY_CLEANUP_TIMEOUT, async {
+        docker
+            .create_container(
+                Some(
+                    CreateContainerOptionsBuilder::default()
+                        .name(container_name.as_str())
+                        .build(),
+                ),
+                body,
+            )
+            .await
+            .ok()?;
+        let bytes = download_path_from_container(docker, &container_name, &probe_target, true)
+            .await
+            .ok()?;
+        Some(bytes == nonce.as_bytes())
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+
+    let _ = tokio::time::timeout(
+        HOST_GATEWAY_CLEANUP_TIMEOUT,
+        docker.remove_container(
+            &container_name,
+            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+        ),
+    )
+    .await;
+    shared.forget(&probe_id);
+    verified
 }
 
 /// Resolve once at driver construction; all sandbox launches reuse the cached pin.

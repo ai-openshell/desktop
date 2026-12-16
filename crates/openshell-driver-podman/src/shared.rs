@@ -9,11 +9,12 @@
 //! leaking storage concerns into the cross-driver [`SharedSupervisor`] trait.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use openshell_container_runtime::shared_supervisor::{
     SharedControlEndpoint, SharedLaunch, SharedSupervisor, SharedSupervisorError, ensure_dir_mode,
-    runtime_state_root, validated_sandbox_path, write_private_file_atomic,
+    prepare_runtime_state_root, runtime_state_root, validate_owned_dir, validated_sandbox_path,
+    write_private_file_atomic,
 };
 use openshell_core::ComputeDriverError;
 use openshell_core::jwt::{SandboxLaunchAuthentication, SupervisorAuthBundle};
@@ -60,12 +61,18 @@ pub fn driver_error(error: SharedSupervisorError) -> ComputeDriverError {
     }
 }
 
-fn launch_record_path(sandbox_id: &str) -> Result<PathBuf, ComputeDriverError> {
-    let root = runtime_state_root(STATE_DIR_NAME);
-    ensure_dir_mode(&root, 0o700).map_err(|error| {
-        ComputeDriverError::Message(format!("prepare {}: {error}", root.display()))
+/// Prepare the daemon-owned root directory for Podman shared launch records.
+pub fn prepare_state_root() -> Result<PathBuf, ComputeDriverError> {
+    prepare_runtime_state_root(STATE_DIR_NAME, 0o700, None).map_err(|error| {
+        ComputeDriverError::Message(format!("prepare Podman shared state root: {error}"))
+    })
+}
+
+fn launch_record_path(state_root: &Path, sandbox_id: &str) -> Result<PathBuf, ComputeDriverError> {
+    ensure_dir_mode(state_root, 0o700).map_err(|error| {
+        ComputeDriverError::Message(format!("prepare {}: {error}", state_root.display()))
     })?;
-    let dir = validated_sandbox_path(&root, sandbox_id).map_err(driver_error)?;
+    let dir = validated_sandbox_path(state_root, sandbox_id).map_err(driver_error)?;
     ensure_dir_mode(&dir, 0o700).map_err(|error| {
         ComputeDriverError::Message(format!("prepare {}: {error}", dir.display()))
     })?;
@@ -74,8 +81,12 @@ fn launch_record_path(sandbox_id: &str) -> Result<PathBuf, ComputeDriverError> {
 
 impl StoredLaunch {
     /// Keep this generation's record for later restarts.
-    pub(crate) fn save(&self, sandbox_id: &str) -> Result<(), ComputeDriverError> {
-        let path = launch_record_path(sandbox_id)?;
+    pub(crate) fn save(
+        &self,
+        state_root: &Path,
+        sandbox_id: &str,
+    ) -> Result<(), ComputeDriverError> {
+        let path = launch_record_path(state_root, sandbox_id)?;
         let bytes = serde_json::to_vec(self).map_err(|error| {
             ComputeDriverError::Message(format!("encode shared launch record: {error}"))
         })?;
@@ -85,11 +96,29 @@ impl StoredLaunch {
     }
 
     /// The record of the sandbox's current generation.
-    pub(crate) fn load(sandbox_id: &str) -> Result<Self, ComputeDriverError> {
-        let root = runtime_state_root(STATE_DIR_NAME);
-        let path = validated_sandbox_path(&root, sandbox_id)
-            .map_err(driver_error)?
-            .join(LAUNCH_FILE);
+    pub(crate) fn load(state_root: &Path, sandbox_id: &str) -> Result<Self, ComputeDriverError> {
+        validate_owned_dir(state_root).map_err(|error| {
+            ComputeDriverError::Precondition(format!(
+                "shared supervisor state root {}: {error}",
+                state_root.display()
+            ))
+        })?;
+        let dir = validated_sandbox_path(state_root, sandbox_id).map_err(driver_error)?;
+        validate_owned_dir(&dir).map_err(|error| {
+            ComputeDriverError::Precondition(format!(
+                "shared supervisor launch directory {}: {error}",
+                dir.display()
+            ))
+        })?;
+        let path = dir.join(LAUNCH_FILE);
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(ComputeDriverError::Precondition(format!(
+                "refusing to read symlinked shared launch record {}",
+                path.display()
+            )));
+        }
         let bytes = std::fs::read(&path).map_err(|error| {
             ComputeDriverError::Precondition(format!(
                 "shared supervisor launch record {}: {error}",
@@ -102,8 +131,18 @@ impl StoredLaunch {
     }
 
     /// Remove any stored launch record for a deleted or aborted sandbox.
-    pub(crate) fn forget(sandbox_id: &str) {
-        if let Ok(dir) = validated_sandbox_path(&runtime_state_root(STATE_DIR_NAME), sandbox_id) {
+    pub(crate) fn forget(state_root: Option<&Path>, sandbox_id: &str) {
+        let fallback;
+        let root = if let Some(root) = state_root {
+            root
+        } else {
+            fallback = runtime_state_root(STATE_DIR_NAME);
+            &fallback
+        };
+        if validate_owned_dir(root).is_ok()
+            && let Ok(dir) = validated_sandbox_path(root, sandbox_id)
+            && validate_owned_dir(&dir).is_ok()
+        {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -142,13 +181,14 @@ impl StoredLaunch {
 pub async fn start_shared(
     driver: &PodmanComputeDriver,
     shared: &dyn SharedSupervisor,
+    state_root: &Path,
     sandbox_id: &str,
     container_id: &str,
     generation: &SandboxGenerationId,
     launch_authentication: Option<&SandboxLaunchAuthentication>,
 ) -> Result<(), ComputeDriverError> {
     shared.withdraw(sandbox_id);
-    let mut stored = StoredLaunch::load(sandbox_id)?;
+    let mut stored = StoredLaunch::load(state_root, sandbox_id)?;
     if let Some(launch_authentication) = launch_authentication {
         let archives =
             crate::isolation::bootstrap_archives(crate::isolation::BootstrapArchivesInput {
@@ -178,7 +218,7 @@ pub async fn start_shared(
         stored.restart = archives.restart_metadata;
         stored.runtime_descriptor = archives.runtime_descriptor;
         stored.auth = launch_authentication.supervisor.clone();
-        stored.save(sandbox_id)?;
+        stored.save(state_root, sandbox_id)?;
     } else if stored.restart.generation != generation.as_str() {
         return Err(ComputeDriverError::Precondition(format!(
             "Podman sandbox is already provisioned for generation {}",

@@ -20,12 +20,13 @@ mod proxy;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openshell_container_runtime::shared_supervisor::{
-    SharedControlEndpoint, SharedLaunch, SharedSupervisor, SharedSupervisorError,
-    SharedSupervisorFuture, ensure_dir_mode, runtime_state_root_bounded, validated_sandbox_path,
+    MAX_SHARED_SOCKET_ROOT_BYTES, SHARED_SUPERVISOR_STATE_DIR_NAME, SharedControlEndpoint,
+    SharedLaunch, SharedSupervisor, SharedSupervisorError, SharedSupervisorFuture, ensure_dir_mode,
+    prepare_runtime_state_root, validate_owned_dir, validated_sandbox_path,
     write_private_file_atomic,
 };
 use openshell_core::{Error, Result};
@@ -33,22 +34,21 @@ use openshell_sandbox_backend::boundary_protocol::SandboxTransport;
 use openshell_sandbox_backend::runtime_routed::new_route_handle;
 use openshell_supervisor_control::{
     LaunchError, ProxyCaMaterial, RegistrationTraceContext, SandboxInstanceRegistration, SecretPem,
-    SharedSupervision,
+    SharedSupervision, SupervisorHostController,
 };
 use openshell_supervisor_network::l7::tls::SandboxCa;
 use tokio::sync::watch;
 use tracing::{info, warn};
 
 pub use self::child::{CHILD_ENV, run_shared_from_stdin};
-use self::child::{ChildSpec, SharedSupervisorBootstrap, supervise_child};
+use self::child::{ChildControl, ChildSpec, SharedSupervisorBootstrap, supervise_child};
 use self::proxy::{ControlProxy, StagedControlProxy};
 
 const SUPERVISOR_AUTHORITY: &str = "openshell-supervisor.internal";
-/// Worst-case suffix below the shared supervisor root is
-/// `/s/<36-byte-uuid>/control.sock` (52 bytes) or
-/// `/p/i/rt-<32-hex>/ssh.sock` (49 bytes). Keep the root short enough that
-/// every Unix socket path stays below Linux's 108-byte `sun_path` limit.
-const MAX_SOCKET_ROOT_BYTES: usize = 50;
+/// Bound on waiting for the local shared supervisor child to attach to the
+/// gateway when a create or start arrives right after startup or respawn.
+const PLACEMENT_READY_TIMEOUT: Duration = Duration::from_secs(10);
+const PLACEMENT_READY_POLL: Duration = Duration::from_millis(50);
 
 /// Startup inputs for [`DesktopSharedSupervisor`].
 pub struct SharedSupervisorStartConfig {
@@ -71,6 +71,7 @@ struct Instance {
 pub struct DesktopSharedSupervisor {
     supervision: SharedSupervision,
     runtime_address: watch::Receiver<Option<SocketAddr>>,
+    child_control: watch::Receiver<Option<Arc<ChildControl>>>,
     socket_root: PathBuf,
     additional_ca_bundle: Option<String>,
     instances: Mutex<HashMap<String, Instance>>,
@@ -107,12 +108,18 @@ impl DesktopSharedSupervisor {
         supervision: SharedSupervision,
         config: SharedSupervisorStartConfig,
     ) -> Result<Self> {
-        let root = runtime_state_root_bounded("os-s", Some(MAX_SOCKET_ROOT_BYTES));
+        let root = prepare_runtime_state_root(
+            SHARED_SUPERVISOR_STATE_DIR_NAME,
+            0o711,
+            Some(MAX_SHARED_SOCKET_ROOT_BYTES),
+        )
+        .map_err(|error| {
+            Error::execution(format!("prepare shared supervisor state root: {error}"))
+        })?;
         let socket_root = root.join("s");
         let private = root.join("p");
         let instance_root = private.join("i");
         for (dir, mode) in [
-            (&root, 0o711),
             (&socket_root, 0o711),
             (&private, 0o700),
             (&instance_root, 0o700),
@@ -126,6 +133,7 @@ impl DesktopSharedSupervisor {
             .map_err(|error| Error::execution(format!("resolve openshelld path: {error}")))?;
         let (stop, stopped) = watch::channel(false);
         let (addr_tx, addr_rx) = watch::channel(None);
+        let (control_tx, control_rx) = watch::channel(None);
 
         let bootstrap = SharedSupervisorBootstrap {
             gateway_endpoint: config.gateway_endpoint,
@@ -158,7 +166,8 @@ impl DesktopSharedSupervisor {
         let initial = spec.spawn_and_wait_ready().await?;
         let runtime_address = initial.runtime_address;
         addr_tx.send_replace(Some(runtime_address));
-        tokio::spawn(supervise_child(spec, initial, addr_tx, stopped));
+        control_tx.send_replace(Some(Arc::clone(&initial.control)));
+        tokio::spawn(supervise_child(spec, initial, addr_tx, control_tx, stopped));
 
         info!(
             %runtime_address,
@@ -168,6 +177,7 @@ impl DesktopSharedSupervisor {
         Ok(Self {
             supervision,
             runtime_address: addr_rx,
+            child_control: control_rx,
             socket_root,
             additional_ca_bundle: config.additional_ca_bundle,
             instances: Mutex::new(HashMap::new()),
@@ -210,6 +220,12 @@ impl SharedSupervisor for DesktopSharedSupervisor {
         &self,
         sandbox_id: &str,
     ) -> std::result::Result<PathBuf, SharedSupervisorError> {
+        validate_owned_dir(&self.socket_root).map_err(|error| {
+            SharedSupervisorError::Internal(format!(
+                "validate {}: {error}",
+                self.socket_root.display()
+            ))
+        })?;
         let dir = validated_sandbox_path(&self.socket_root, sandbox_id)?;
         ensure_dir_mode(&dir, 0o711).map_err(|error| {
             SharedSupervisorError::Internal(format!("prepare {}: {error}", dir.display()))
@@ -239,24 +255,16 @@ impl SharedSupervisor for DesktopSharedSupervisor {
             let staged =
                 StagedControlProxy::bind(endpoint, self.runtime_address.clone(), route.clone())?;
 
-            if let Err(error) = self
-                .supervision
-                .launch(&registration, None, None, |_| async {
-                    Ok::<(), std::convert::Infallible>(())
-                })
-                .await
+            if let Err(error) = launch_with_readiness(
+                &self.supervision,
+                &registration,
+                self.stop.subscribe(),
+                PLACEMENT_READY_TIMEOUT,
+            )
+            .await
             {
                 staged.discard();
-                return Err(match error {
-                    LaunchError::Persist(never) => match never {},
-                    LaunchError::Invalid(error) => SharedSupervisorError::InvalidRegistration(
-                        format!("invalid shared registration: {error}"),
-                    ),
-                    LaunchError::Refused(error) => {
-                        SharedSupervisorError::Unavailable(error.to_string())
-                    }
-                    LaunchError::Unplaced(reason) => SharedSupervisorError::Unavailable(reason),
-                });
+                return Err(error);
             }
 
             let proxy = match staged.commit() {
@@ -291,6 +299,92 @@ impl SharedSupervisor for DesktopSharedSupervisor {
             self.supervision.withdraw(&instance.route);
             instance.proxy.stop();
             info!(sandbox_id, "Withdrew sandbox from the shared supervisor");
+        }
+    }
+
+    fn withdraw_within(
+        &self,
+        sandbox_id: &str,
+        grace: Duration,
+    ) -> SharedSupervisorFuture<'_, bool> {
+        let sandbox_id = sandbox_id.to_string();
+        Box::pin(async move {
+            let removed = self
+                .instances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&sandbox_id);
+            let Some(instance) = removed else {
+                return Ok(true);
+            };
+            // Keep the control endpoint open while the shared supervisor stops
+            // the workload and receives any guest flush acknowledgment.
+            self.supervision.withdraw(&instance.route);
+            let control = self.child_control.borrow().clone();
+            let confirmed = match control {
+                Some(control) => control.wait_removed(instance.route, grace).await,
+                None => false,
+            };
+            instance.proxy.stop();
+            info!(
+                sandbox_id,
+                confirmed, "Withdrew sandbox from the shared supervisor"
+            );
+            Ok(confirmed)
+        })
+    }
+}
+
+fn is_placement_not_ready(controller: &SupervisorHostController, reason: &str) -> bool {
+    controller.placement().is_none()
+        || reason.contains("no shared supervisor replica is attached")
+        || reason.contains("not ready to place sandbox instances")
+}
+
+async fn launch_with_readiness(
+    supervision: &SharedSupervision,
+    registration: &SandboxInstanceRegistration,
+    mut stopped: watch::Receiver<bool>,
+    timeout: Duration,
+) -> std::result::Result<(), SharedSupervisorError> {
+    registration.validate().map_err(|error| {
+        SharedSupervisorError::InvalidRegistration(format!("invalid shared registration: {error}"))
+    })?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let mut membership = supervision.controller().membership_changes();
+
+    loop {
+        match supervision
+            .launch(registration, None, None, |_| async {
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(LaunchError::Persist(never)) => match never {},
+            Err(LaunchError::Invalid(error)) => {
+                return Err(SharedSupervisorError::InvalidRegistration(format!(
+                    "invalid shared registration: {error}"
+                )));
+            }
+            Err(LaunchError::Refused(error)) => {
+                return Err(SharedSupervisorError::Unavailable(error.to_string()));
+            }
+            Err(LaunchError::Unplaced(reason)) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if !is_placement_not_ready(supervision.controller(), &reason) || remaining.is_zero()
+                {
+                    return Err(SharedSupervisorError::Unavailable(reason));
+                }
+                let wait = remaining.min(PLACEMENT_READY_POLL);
+                tokio::select! {
+                    _ = membership.changed() => {}
+                    () = tokio::time::sleep(wait) => {}
+                    () = stopped_signal(&mut stopped) => {
+                        return Err(SharedSupervisorError::Unavailable(reason));
+                    }
+                }
+            }
         }
     }
 }
@@ -338,4 +432,228 @@ pub(crate) async fn wait_backoff(stopped: &mut watch::Receiver<bool>, delay: Dur
         () = tokio::time::sleep(delay) => false,
     };
     stop_signaled || *stopped.borrow()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use openshell_core::jwt::{CredentialEpoch, SecretJwt, SessionRotation, SupervisorAuthBundle};
+    use openshell_core::sandbox_env::MainProcessConfig;
+    use openshell_core::sandbox_generation::SandboxGenerationId;
+    use openshell_core::sandbox_session::SandboxSessionId;
+    use openshell_isolation_interface::contract::{ProvisioningEvidence, ResolvedWorkloadIdentity};
+    use openshell_sandbox_backend::boundary_protocol::{
+        SandboxRuntimeDescriptor, SandboxTlsClientConfig, generate_sandbox_tls_material,
+    };
+    use openshell_supervisor_control::coordinator::{
+        ActivationRequest, InstancePlacement, PlacementFuture, PlacementRequest,
+        PreparationRelease, PreparationRequest, PreparationRetirement, PreparationRevision,
+        PreparedRuntime,
+    };
+
+    use super::*;
+
+    #[derive(Debug)]
+    struct MockPlacement {
+        attached: AtomicBool,
+        full: AtomicBool,
+        attempts: AtomicUsize,
+        first_attempt: tokio::sync::Notify,
+    }
+
+    impl MockPlacement {
+        fn new(attached: bool, full: bool) -> Arc<Self> {
+            Arc::new(Self {
+                attached: AtomicBool::new(attached),
+                full: AtomicBool::new(full),
+                attempts: AtomicUsize::new(0),
+                first_attempt: tokio::sync::Notify::new(),
+            })
+        }
+    }
+
+    impl InstancePlacement for MockPlacement {
+        fn place_launch(&self, _request: PlacementRequest) -> PlacementFuture {
+            let attempt = self.attempts.fetch_add(1, Ordering::SeqCst);
+            if attempt == 0 {
+                self.first_attempt.notify_one();
+            }
+            let attached = self.attached.load(Ordering::SeqCst);
+            let full = self.full.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if !attached {
+                    return Err("no shared supervisor replica is attached to the gateway".into());
+                }
+                if full {
+                    return Err("sandbox capacity reached; add supervisors".into());
+                }
+                Ok(())
+            })
+        }
+
+        fn prepare_runtime(&self, _request: PreparationRequest) -> PlacementFuture {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn prepared_runtimes(
+            &self,
+            _workspace: String,
+            _routes: Vec<String>,
+        ) -> PlacementFuture<Vec<PreparedRuntime>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn release_preparation(
+            &self,
+            _revision: PreparationRevision,
+        ) -> PlacementFuture<PreparationRelease> {
+            Box::pin(async { Ok(PreparationRelease::Released) })
+        }
+
+        fn retire_preparation(
+            &self,
+            _retirement: PreparationRetirement,
+        ) -> PlacementFuture<PreparationRelease> {
+            Box::pin(async { Ok(PreparationRelease::Released) })
+        }
+
+        fn activate_runtime(
+            &self,
+            _request: ActivationRequest,
+        ) -> PlacementFuture<openshell_supervisor_control::proto::SandboxInstanceAssignment>
+        {
+            Box::pin(async { Err("unused".into()) })
+        }
+
+        fn recorded(&self) -> PlacementFuture<BTreeMap<String, i64>> {
+            Box::pin(async { Ok(BTreeMap::new()) })
+        }
+
+        fn record_recovered(
+            &self,
+            _assignment: openshell_supervisor_control::proto::SandboxInstanceAssignment,
+            _member: Option<String>,
+        ) -> PlacementFuture {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn test_registration(sandbox_id: &str) -> SandboxInstanceRegistration {
+        let route = new_route_handle();
+        let generation = SandboxGenerationId::parse("generation-1").expect("valid generation");
+        let session_id = SandboxSessionId::new();
+        let tls = generate_sandbox_tls_material(session_id).expect("generate test TLS");
+        SandboxInstanceRegistration {
+            route: route.clone(),
+            sandbox_id: sandbox_id.to_string(),
+            sandbox_name: sandbox_id.to_string(),
+            runtime_descriptor: SandboxRuntimeDescriptor {
+                boundary_id: sandbox_id.to_string(),
+                generation: generation.as_str().to_string(),
+                session_id,
+                transport: SandboxTransport::RuntimeInitiatedRouted {
+                    authority: SUPERVISOR_AUTHORITY.to_string(),
+                    route,
+                },
+                tls: SandboxTlsClientConfig {
+                    server_name: tls.server_name,
+                    trust_anchor_pem: tls.trust_anchor_pem,
+                },
+                workload_identity: ResolvedWorkloadIdentity::new(
+                    1000,
+                    1000,
+                    Vec::new(),
+                    "test:latest".to_string(),
+                    "sha256:test".to_string(),
+                )
+                .expect("valid workload identity"),
+                host_gateway_ip: Some(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                resource_claims: BTreeMap::new(),
+                provisioning_evidence: ProvisioningEvidence::from_enforcement_evidence(
+                    "generation-1",
+                    b"outer-fence",
+                )
+                .expect("valid provisioning evidence"),
+            },
+            auth: SupervisorAuthBundle {
+                session_id,
+                runtime_generation: generation,
+                session_rotation: SessionRotation::new(1).expect("valid rotation"),
+                auth_epoch: CredentialEpoch::new(1).expect("valid epoch"),
+                gateway_token: SecretJwt::parse("gateway.token.value").expect("valid token"),
+                gateway_expires_at: 4_102_444_800,
+                sandbox_token: SecretJwt::parse("sandbox.token.value").expect("valid token"),
+                sandbox_expires_at: 4_102_444_800,
+                ssh_host_private_key: None,
+                traces_otlp_headers: None,
+                ocsf_otlp_headers: None,
+                agent_otlp_headers: None,
+                otlp_tls: Vec::new(),
+                traces_otlp_tls: None,
+                ocsf_otlp_tls: None,
+                agent_otlp_tls: None,
+            },
+            main_process_spec: MainProcessConfig::encode_driver_spec(None).unwrap(),
+            workdir: Some("/sandbox".to_string()),
+            container_image: "test:latest".to_string(),
+            proxy_ca: generate_proxy_ca().unwrap(),
+            additional_ca_bundle: None,
+            trace_context: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn launch_waits_for_member_attachment_and_fails_promptly_when_full() {
+        openshell_crypto::tls::ensure_default_provider();
+        let supervision = SharedSupervision::new();
+        let placement = MockPlacement::new(false, false);
+        supervision
+            .controller()
+            .install_placement(placement.clone());
+        let (_stop, stopped) = watch::channel(false);
+
+        let registration = test_registration("sb-delayed-attach");
+        let releaser = placement.clone();
+        let release_task = tokio::spawn(async move {
+            releaser.first_attempt.notified().await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            releaser.attached.store(true, Ordering::SeqCst);
+        });
+
+        launch_with_readiness(
+            &supervision,
+            &registration,
+            stopped.clone(),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("launch should succeed once the local member attaches within the deadline");
+        release_task.await.unwrap();
+        assert!(
+            placement.attempts.load(Ordering::SeqCst) >= 2,
+            "launch should retry placement while waiting for attachment"
+        );
+
+        // Once attached, a full-pool refusal must fail immediately rather than
+        // waiting for the attachment timeout.
+        placement.full.store(true, Ordering::SeqCst);
+        let full_registration = test_registration("sb-full-pool");
+        let started = tokio::time::Instant::now();
+        let error = launch_with_readiness(
+            &supervision,
+            &full_registration,
+            stopped,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, SharedSupervisorError::Unavailable(_)));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "full-pool errors must return promptly, took {:?}",
+            started.elapsed()
+        );
+    }
 }

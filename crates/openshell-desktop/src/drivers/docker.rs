@@ -8,7 +8,9 @@ use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServ
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_docker::launch::settings_from_table;
-use openshell_driver_docker::{DockerComputeConfig, DockerComputeDriver, detect_socket};
+use openshell_driver_docker::{
+    DockerComputeConfig, DockerComputeDriver, DockerSupervisorNetworkMode, detect_socket,
+};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
@@ -62,7 +64,8 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
 }
 
 fn requires_dedicated_supervisor(config: &DockerComputeConfig) -> bool {
-    config.upstream_proxy.https_proxy.is_some()
+    config.supervisor_network_mode == DockerSupervisorNetworkMode::Bridge
+        || config.upstream_proxy.https_proxy.is_some()
         || config.proxy_ca_bundle.is_some()
         || config.provider_spiffe_workload_api_socket.is_some()
 }
@@ -119,8 +122,8 @@ impl ComputeDriverFactory for DockerFactory {
             config.ipv6_egress.clone(),
         )
         .await?;
-        let use_in_process = shared.is_some();
         let driver = self.build_driver(&context, config, shared).await?;
+        let use_in_process = driver.uses_shared_supervisor();
         Ok(crate::drivers::finish_driver_instance(
             driver,
             use_in_process,
@@ -183,5 +186,19 @@ impl DockerFactory {
             context.network_trust_bundle().cloned(),
         )
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_network_mode_requires_dedicated_supervisor() {
+        let mut config = DockerComputeConfig::default();
+        assert!(!requires_dedicated_supervisor(&config));
+
+        config.supervisor_network_mode = DockerSupervisorNetworkMode::Bridge;
+        assert!(requires_dedicated_supervisor(&config));
     }
 }

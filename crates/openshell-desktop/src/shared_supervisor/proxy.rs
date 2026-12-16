@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use openshell_container_runtime::shared_supervisor::{
-    SharedControlEndpoint, SharedSupervisorError,
+    SharedControlEndpoint, SharedSupervisorError, validate_owned_dir,
 };
 use openshell_sandbox_backend::runtime_routed::encode_route_preface;
 use tokio::io::AsyncWriteExt as _;
@@ -23,7 +23,16 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tracing::warn;
 
-use super::{stopped_signal, wait_backoff};
+use crate::shared_supervisor::{stopped_signal, wait_backoff};
+
+/// Maximum concurrent forwarded control connections per sandbox endpoint.
+/// Enough for one live control session plus overlapping reconnects/handshakes,
+/// while preventing one sandbox endpoint from exhausting shared host resources.
+const MAX_CONCURRENT_CONNECTIONS_PER_ENDPOINT: usize = 8;
+
+/// Bound on establishing the loopback TCP connection to the shared supervisor
+/// and writing the route preface.
+const UPSTREAM_SETUP_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Running per-sandbox control proxy whose stop signal tears down both the
 /// accept loop and every in-flight forwarded connection.
@@ -60,16 +69,41 @@ impl StagedControlProxy {
         runtime_address: watch::Receiver<Option<SocketAddr>>,
         route: String,
     ) -> Result<Self, SharedSupervisorError> {
+        Self::bind_with_limits(
+            endpoint,
+            runtime_address,
+            route,
+            MAX_CONCURRENT_CONNECTIONS_PER_ENDPOINT,
+            UPSTREAM_SETUP_TIMEOUT,
+        )
+    }
+
+    fn bind_with_limits(
+        endpoint: SharedControlEndpoint,
+        runtime_address: watch::Receiver<Option<SocketAddr>>,
+        route: String,
+        max_connections: usize,
+        setup_timeout: Duration,
+    ) -> Result<Self, SharedSupervisorError> {
         let preface = encode_route_preface(&route)
             .map_err(|error| SharedSupervisorError::InvalidRegistration(error.to_string()))?;
 
         match endpoint {
-            SharedControlEndpoint::Unix(target_path) => {
-                bind_unix(&target_path, runtime_address, preface)
-            }
-            SharedControlEndpoint::Vsock { guest_cid, port } => {
-                bind_vsock(guest_cid, port, runtime_address, preface)
-            }
+            SharedControlEndpoint::Unix(target_path) => bind_unix(
+                &target_path,
+                runtime_address,
+                preface,
+                max_connections,
+                setup_timeout,
+            ),
+            SharedControlEndpoint::Vsock { guest_cid, port } => bind_vsock(
+                guest_cid,
+                port,
+                runtime_address,
+                preface,
+                max_connections,
+                setup_timeout,
+            ),
         }
     }
 
@@ -98,6 +132,8 @@ fn bind_unix(
     target_path: &Path,
     runtime_address: watch::Receiver<Option<SocketAddr>>,
     preface: Vec<u8>,
+    max_connections: usize,
+    setup_timeout: Duration,
 ) -> Result<StagedControlProxy, SharedSupervisorError> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let parent = target_path.parent().ok_or_else(|| {
@@ -106,10 +142,24 @@ fn bind_unix(
             target_path.display()
         ))
     })?;
+    validate_owned_dir(parent).map_err(|error| {
+        SharedSupervisorError::Internal(format!(
+            "validate socket dir {}: {error}",
+            parent.display()
+        ))
+    })?;
     // Keep the staging filename short (shorter than `control.sock`) so it
     // never exceeds the 108-byte `sun_path` limit when `target_path` fits.
     let nonce = COUNTER.fetch_add(1, Ordering::Relaxed);
     let staging_path = parent.join(format!(".{nonce:x}.s"));
+    if let Ok(meta) = std::fs::symlink_metadata(&staging_path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(SharedSupervisorError::Internal(format!(
+            "refusing to replace symlinked staging socket {}",
+            staging_path.display()
+        )));
+    }
     let _ = std::fs::remove_file(&staging_path);
 
     let listener = tokio::net::UnixListener::bind(&staging_path).map_err(|error| {
@@ -133,6 +183,8 @@ fn bind_unix(
         ProxyListener::Unix(listener),
         runtime_address,
         preface,
+        max_connections,
+        setup_timeout,
         stopped,
     ));
     Ok(StagedControlProxy {
@@ -149,6 +201,8 @@ fn bind_vsock(
     port: u32,
     runtime_address: watch::Receiver<Option<SocketAddr>>,
     preface: Vec<u8>,
+    max_connections: usize,
+    setup_timeout: Duration,
 ) -> Result<StagedControlProxy, SharedSupervisorError> {
     let socket = socket2::Socket::new(socket2::Domain::VSOCK, socket2::Type::STREAM, None)
         .map_err(|error| {
@@ -176,6 +230,8 @@ fn bind_vsock(
         },
         runtime_address,
         preface,
+        max_connections,
+        setup_timeout,
         stopped,
     ));
     Ok(StagedControlProxy {
@@ -225,6 +281,8 @@ async fn run_proxy(
     listener: ProxyListener,
     runtime_address: watch::Receiver<Option<SocketAddr>>,
     preface: Vec<u8>,
+    max_connections: usize,
+    setup_timeout: Duration,
     mut stopped: watch::Receiver<bool>,
 ) {
     let mut connections = JoinSet::new();
@@ -232,7 +290,7 @@ async fn run_proxy(
         let accepted = tokio::select! {
             () = stopped_signal(&mut stopped) => break,
             Some(_) = connections.join_next(), if !connections.is_empty() => continue,
-            result = listener.accept() => result,
+            result = listener.accept(), if connections.len() < max_connections => result,
         };
         let mut inbound = match accepted {
             Ok(stream) => stream,
@@ -251,9 +309,19 @@ async fn run_proxy(
         let preface = preface.clone();
         connections.spawn(async move {
             let result = async {
-                let mut outbound =
-                    openshell_core::net::connect_tcp_nodelay_best_effort(target).await?;
-                outbound.write_all(&preface).await?;
+                let mut outbound = tokio::time::timeout(setup_timeout, async {
+                    let mut stream =
+                        openshell_core::net::connect_tcp_nodelay_best_effort(target).await?;
+                    stream.write_all(&preface).await?;
+                    Ok::<_, std::io::Error>(stream)
+                })
+                .await
+                .map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "shared supervisor control connection setup timed out",
+                    )
+                })??;
                 tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await
             }
             .await;
@@ -352,5 +420,91 @@ mod tests {
         assert_eq!(&received[preface_a.len()..], b"still-alive");
 
         live.stop();
+    }
+
+    #[tokio::test]
+    async fn proxy_bounds_forwards_per_endpoint_without_disrupting_other_endpoints() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_a = dir.path().join("a.sock");
+        let socket_b = dir.path().join("b.sock");
+        let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_addr_tx, addr_rx) = watch::channel(Some(upstream.local_addr().unwrap()));
+
+        let route_a = new_route_handle();
+        let preface_a = encode_route_preface(&route_a).unwrap();
+        let route_b = new_route_handle();
+        let preface_b = encode_route_preface(&route_b).unwrap();
+
+        let budget = 2;
+        let proxy_a = StagedControlProxy::bind_with_limits(
+            SharedControlEndpoint::Unix(socket_a.clone()),
+            addr_rx.clone(),
+            route_a,
+            budget,
+            UPSTREAM_SETUP_TIMEOUT,
+        )
+        .unwrap()
+        .commit()
+        .unwrap();
+        let proxy_b = StagedControlProxy::bind_with_limits(
+            SharedControlEndpoint::Unix(socket_b.clone()),
+            addr_rx,
+            route_b,
+            budget,
+            UPSTREAM_SETUP_TIMEOUT,
+        )
+        .unwrap()
+        .commit()
+        .unwrap();
+
+        // Fill endpoint A's forwarding budget with held connections.
+        let mut held_clients = Vec::new();
+        let mut held_servers = Vec::new();
+        for _ in 0..budget {
+            let client = tokio::net::UnixStream::connect(&socket_a).await.unwrap();
+            let (mut server, _) = upstream.accept().await.unwrap();
+            let mut got_preface = vec![0_u8; preface_a.len()];
+            server.read_exact(&mut got_preface).await.unwrap();
+            assert_eq!(got_preface, preface_a);
+            held_clients.push(client);
+            held_servers.push(server);
+        }
+
+        // Extra synthetic connections to endpoint A must not allocate another
+        // upstream forward while the budget is full.
+        let _extra_client = tokio::net::UnixStream::connect(&socket_a).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), upstream.accept())
+                .await
+                .is_err(),
+            "in-flight forwards for endpoint A must stay within its budget"
+        );
+
+        // Endpoint B must still forward immediately while A is saturated.
+        let mut client_b = tokio::net::UnixStream::connect(&socket_b).await.unwrap();
+        let (mut server_b, _) = tokio::time::timeout(Duration::from_secs(2), upstream.accept())
+            .await
+            .expect("endpoint B must not be blocked by endpoint A")
+            .unwrap();
+        client_b.write_all(b"ok").await.unwrap();
+        let mut received_b = vec![0_u8; preface_b.len() + 2];
+        server_b.read_exact(&mut received_b).await.unwrap();
+        assert_eq!(&received_b[..preface_b.len()], preface_b.as_slice());
+        assert_eq!(&received_b[preface_b.len()..], b"ok");
+
+        // Releasing one held connection on A frees a slot for the queued one.
+        drop(held_clients.pop());
+        drop(held_servers.pop());
+        let (mut server_a_extra, _) =
+            tokio::time::timeout(Duration::from_secs(2), upstream.accept())
+                .await
+                .expect("releasing a held connection should admit the next forward")
+                .unwrap();
+        let mut got_preface = vec![0_u8; preface_a.len()];
+        server_a_extra.read_exact(&mut got_preface).await.unwrap();
+        assert_eq!(got_preface, preface_a);
+
+        proxy_a.stop();
+        proxy_b.stop();
     }
 }

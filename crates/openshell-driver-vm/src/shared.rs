@@ -61,7 +61,17 @@ impl SandboxSupervision {
                 supervisor,
                 sandbox_id,
             } => {
-                supervisor.withdraw(sandbox_id);
+                let confirmed = supervisor
+                    .withdraw_within(sandbox_id, grace)
+                    .await
+                    .unwrap_or(false);
+                if !confirmed {
+                    warn!(
+                        %sandbox_id,
+                        ?grace,
+                        "VM shared supervisor teardown did not confirm orderly shutdown; guest filesystem flush was not confirmed and recent writes may be lost"
+                    );
+                }
                 Ok(())
             }
         }
