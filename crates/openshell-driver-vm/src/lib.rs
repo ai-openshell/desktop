@@ -20,6 +20,10 @@ pub mod internal_worker;
 #[cfg(feature = "compute-driver")]
 mod isolation;
 #[cfg(feature = "compute-driver")]
+mod kernel_format;
+#[cfg(feature = "compute-driver")]
+mod kernel_image;
+#[cfg(feature = "compute-driver")]
 mod layer_applier;
 #[cfg(feature = "compute-driver")]
 pub mod lifecycle;
@@ -40,6 +44,8 @@ mod shared;
 
 #[cfg(feature = "compute-driver")]
 pub use driver::{VmDriver, VmDriverConfig};
+#[cfg(feature = "compute-driver")]
+pub use kernel_image::{fetch_kernel_image, parse_kernel_image, validate_kernel_source};
 #[cfg(feature = "compute-driver")]
 pub use lifecycle::{
     BackendFeature, ExtensionCapabilities, ExtensionDescriptor, GuestInitDropin, LaunchAbortReason,
