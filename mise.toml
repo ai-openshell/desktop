@@ -13,6 +13,7 @@ lockfile_platforms = ["linux-x64", "linux-arm64", "macos-arm64"]
 actionlint = "1.7.12"
 oras = "1.3.6"
 shellcheck = "0.11.0"
+uv = "0.10.12"
 zizmor = "1.32.0"
 
 [tasks.fmt]
@@ -45,8 +46,30 @@ description = "Move the OpenShell pin: mise run openshell:bump -- <sha> (hack/op
 run = "hack/openshell-bump.sh"
 
 [tasks."hack:test"]
-description = "Offline tests of the OpenShell pin bump scripts"
-run = "hack/automation/openshell-bump-test.sh"
+description = "Offline tests of the pin bump scripts and local gateway launcher"
+run = [
+  "hack/automation/openshell-bump-test.sh",
+  "mise run gateway:test",
+]
+
+[tasks.gateway]
+description = "Build and run a local development gateway (Podman, then Docker)"
+raw = true
+run = "uv run --no-project --python 3.11 python hack/gateway.py"
+
+[tasks."gateway:test"]
+description = "Run offline checks of the local gateway launcher"
+run = "uv run --no-project --python 3.11 python -m unittest discover -s hack -p gateway_test.py"
+
+[tasks."gateway:podman"]
+description = "Build and run a local Podman development gateway"
+raw = true
+run = "uv run --no-project --python 3.11 python hack/gateway.py --driver podman"
+
+[tasks."gateway:docker"]
+description = "Build and run a local Docker development gateway"
+raw = true
+run = "uv run --no-project --python 3.11 python hack/gateway.py --driver docker"
 
 [tasks."workflows:check"]
 description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck)"

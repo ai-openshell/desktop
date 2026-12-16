@@ -31,7 +31,7 @@ jobs:
         uses: ai-openshell/workflows/spdx-check@0b051efd25c3f7319634fed863d2e03e1bd55d7b
         with:
           include: >-
-            *.rs *.sh *.toml *.yml *.yaml *.json
+            *.rs *.sh *.py *.toml *.yml *.yaml *.json
           exclude: .github/workflows/release-vm-kernel.yml
 
   # Every Cargo.toml and Cargo.lock, including the test workspaces, must pin the same OpenShell
@@ -104,7 +104,10 @@ jobs:
           install: false
 
       - name: Install tools
-        run: mise install --locked actionlint shellcheck zizmor
+        run: mise install --locked actionlint shellcheck uv zizmor
+
+      - name: Test the local gateway launcher
+        run: mise run gateway:test
 
       - name: Lint workflows
         run: mise run workflows:check

@@ -6,10 +6,11 @@ The OpenShell desktop compute drivers (Docker, Podman and VM) and the code they 
 
 ## Commands
 
+- `mise gateway` starts a local Podman or Docker development gateway; see `CONTRIBUTING.md` for local core checkout selection.
 - `mise run ci` runs format check, clippy (`-D warnings`) and the tests.
 - `cargo test --workspace` needs `mke2fs` (e2fsprogs 1.43 or newer) for the VM driver's tests.
 - `mise run workflows:check` lints the GitHub workflows and the `hack/` scripts; `mise run hack:test`
-  tests the pin bump scripts.
+  tests the pin bump scripts and local gateway launcher.
 
 ## Code conventions
 

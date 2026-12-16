@@ -21,6 +21,73 @@ from `nix shell nixpkgs#e2fsprogs` or your package manager.
 | `mise run workflows:check` | Lint the GitHub workflows and the `hack/` scripts |
 | `mise run openshell:bump -- <sha>` | Move the OpenShell pin (see OpenShell versions) |
 
+## Local gateway development
+
+Start Podman Machine or Docker Desktop, then run:
+
+```shell
+mise gateway
+```
+
+The task prefers a reachable Podman service, then Docker. Use `mise gateway:podman`
+or `mise gateway:docker` to select one explicitly. VM development is not included.
+Run `mise install` first to install uv; uv supplies Python 3.11 for the launcher.
+The core image build tasks have their own prerequisites; install those with
+`mise install` in the selected core checkout.
+
+By default, the task fetches desktop's pinned core revision into `target/dev-gateway/core/`.
+To develop against a local core checkout, including uncommitted changes:
+
+```shell
+OPENSHELL_SOURCE=~/Projects/nvidia/OpenShell3 mise gateway
+```
+
+For a persistent per-checkout setting, add this to an untracked `mise.local.toml`:
+
+```toml
+[env]
+OPENSHELL_SOURCE = "{{ env.OPENSHELL_SOURCE | default(value='/absolute/path/to/openshell') }}"
+```
+
+The launcher builds the selected driver from desktop and the gateway and CLI from core.
+The driver retains desktop's pinned SDK dependencies, so a newer core checkout's Rust API
+changes do not prevent gateway development. Both source trees' working changes are included.
+
+To test shared core libraries or SDK changes in the driver too, use
+`OPENSHELL_LOCAL_SDK=1 OPENSHELL_SOURCE=/path/to/core mise gateway`.
+This replaces core Git dependencies with local paths in an isolated driver workspace under
+`target/dev-gateway/`; desktop's source manifests, lockfiles and pins stay unchanged.
+This mode requires compatible Rust APIs; Cargo reports API mismatches as build failures.
+
+Each run refreshes the supervisor and sandbox images through core's mise tasks. To reuse
+images already present in the selected runtime, set `OPENSHELL_SUPERVISOR_IMAGE` and
+`OPENSHELL_SANDBOX_RUNTIME_IMAGE` to their full image references. Overridden images are
+inspected locally and are not rebuilt or pulled.
+The launcher also ensures the workload image matches the runtime's native architecture,
+pulling that platform when the local image is missing or has another architecture.
+With `OPENSHELL_SANDBOX_IMAGE_PULL_POLICY=never`, preload a native workload image.
+
+The gateway runs in the foreground on loopback port 18080, using plaintext and allowing
+unauthenticated local users. Both runtimes use IPv4 loopback by default. After the health check
+succeeds, the launcher registers and selects it for the CLI. Use the CLI binary printed
+at startup to test core CLI changes. Ctrl-C stops the gateway.
+
+State, signing keys, the database and generated config are kept under
+`target/dev-gateway/<core-path-id>/<driver>/`. Image tags and the default gateway name also
+include the core path ID, so different core checkouts use separate state. Set
+`OPENSHELL_SERVER_PORT` to run them on different ports. `OPENSHELL_GATEWAY_NAME`,
+`OPENSHELL_BIND_ADDRESS` (loopback only), `OPENSHELL_SANDBOX_IMAGE`,
+`OPENSHELL_GRPC_ENDPOINT` and `OPENSHELL_LOG_LEVEL` override the corresponding dev settings.
+The generated gateway process uses this dev config rather than inherited gateway environment
+settings. Runtime image overrides, workload image/pull policy, proxy URL/bypass/auth-file
+settings and `OPENSHELL_DEV_OTLP_ENDPOINT` are written into that config explicitly.
+
+Run the launcher's offline checks with:
+
+```shell
+mise gateway:test
+```
+
 ## Commits and pull requests
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/):

@@ -16,6 +16,10 @@ cargo test --workspace
 
 The VM driver's tests build ext4 images and need `mke2fs` (e2fsprogs 1.43 or newer).
 
+For local development, `mise gateway` builds and starts a Podman or Docker gateway;
+see [Local gateway development](CONTRIBUTING.md#local-gateway-development) to use a local
+core checkout alongside desktop.
+
 ## CI
 
 `ci.yml` checks the license headers, runs `cargo fmt`, `cargo clippy` and `cargo test`, and lints the
@@ -27,7 +31,7 @@ built here replacing the ones in OpenShell's packaged gateway: the Docker driver
 `fedora-podman-rootless` with the rpm. The packaged gateway launches the replaced driver from
 `/usr/libexec/openshell`.
 
-Nothing from OpenShell is built here. The gateway packages, the runtime images and
+In CI, the gateway packages, the runtime images and
 `openshell-conformance` come from OpenShell's published test-inputs bundle
 (`ghcr.io/ai-openshell/openshell/test-inputs:<sha>`, which does not expire), and tmachine is checked
 out at the same commit. That commit is the one the drivers build against, read from `Cargo.toml` by
