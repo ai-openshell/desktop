@@ -1587,7 +1587,7 @@ impl VmDriver {
             openshell_core::extension_protocol::ExtensionFamily::Compute,
             "openshell/vm",
             openshell_core::VERSION,
-            [],
+            [openshell_core::extension_protocol::COMPUTE_PRIVILEGED.to_string()],
         );
         extension
             .required_capabilities
@@ -1635,6 +1635,13 @@ impl VmDriver {
             sandbox,
         )?;
         validate_vm_sandbox(sandbox, self.config.gpu_enabled)?;
+        if sandbox.spec.as_ref().is_some_and(|spec| spec.privileged)
+            && sandbox_requests_gpu(sandbox)
+        {
+            return Err(Status::failed_precondition(
+                "privileged VM sandboxes are not yet supported with GPU/VFIO passthrough; a qualified BPF LSM + BTF GPU kernel is required",
+            ));
+        }
         let driver_config =
             VmSandboxDriverConfig::from_sandbox(sandbox).map_err(Status::invalid_argument)?;
         validate_vm_driver_mounts(
@@ -2041,16 +2048,28 @@ impl VmDriver {
             return Err(err);
         }
 
-        if let Err(err) = Self::validate_launch_plan_backend(is_gpu, &plan).and_then(|()| {
-            // Cannot fail today: `validate_sandbox` already ran and non-GPU
-            // QEMU is blocked above. Keeps virtiofs mounts off QEMU once that
-            // guard is lifted.
-            validate_vm_driver_mounts(
-                &driver_config.mounts,
-                &self.config,
-                plan.backend == VmBackend::Qemu,
-            )
-        }) {
+        let is_privileged = sandbox.spec.as_ref().is_some_and(|spec| spec.privileged);
+        if let Err(err) = Self::validate_launch_plan_backend(is_gpu, is_privileged, &plan)
+            .and_then(|()| {
+                // Cannot fail today: `validate_sandbox` already ran and non-GPU
+                // QEMU is blocked above. Keeps virtiofs mounts off QEMU once that
+                // guard is lifted.
+                validate_vm_driver_mounts(
+                    &driver_config.mounts,
+                    &self.config,
+                    plan.backend == VmBackend::Qemu,
+                )
+            })
+            .and_then(|()| {
+                if is_privileged && plan.backend == VmBackend::Libkrun {
+                    crate::runtime::configured_runtime_dir()
+                        .and_then(|dir| crate::runtime::validate_privileged_runtime_dir(&dir))
+                        .map_err(Status::failed_precondition)
+                } else {
+                    Ok(())
+                }
+            })
+        {
             self.lifecycle_extensions
                 .after_launch_failed(
                     &sandbox,
@@ -2147,6 +2166,12 @@ impl VmDriver {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        let is_privileged = sandbox.spec.as_ref().is_some_and(|spec| spec.privileged);
+        let sandbox_tls = if is_privileged {
+            privileged_guest_boundary_tls_paths(&boundary_generation)
+        } else {
+            guest_boundary_tls_paths(&boundary_generation)
+        };
         let provisioning = VmBoundarySpec {
             boundary_id: sandbox.id.clone(),
             generation: launch_authentication
@@ -2161,12 +2186,13 @@ impl VmDriver {
             image_identity,
             transport,
             supervisor_tls,
-            sandbox_tls: guest_boundary_tls_paths(&boundary_generation),
+            sandbox_tls,
             control_port: VM_CONTROL_PORT,
             agent_uid: sandbox_owner_state.uid,
             agent_gid: sandbox_owner_state.gid,
             child_env: merged_environment(&sandbox),
             gpu_requested: is_gpu,
+            privileged: is_privileged,
         }
         .provision()
         .map_err(|error| Status::failed_precondition(error.to_string()))?;
@@ -3091,7 +3117,16 @@ impl VmDriver {
     }
 
     #[allow(clippy::result_large_err)]
-    fn validate_launch_plan_backend(is_gpu: bool, plan: &LaunchPlan) -> Result<(), Status> {
+    fn validate_launch_plan_backend(
+        is_gpu: bool,
+        is_privileged: bool,
+        plan: &LaunchPlan,
+    ) -> Result<(), Status> {
+        if is_privileged && plan.backend == VmBackend::Qemu {
+            return Err(Status::failed_precondition(
+                "privileged VM sandboxes are not yet supported on the QEMU/GPU backend; a qualified BPF LSM + BTF GPU kernel is required",
+            ));
+        }
         // NOTE: this guard exists because the non-GPU QEMU launch path
         // (PCI device transport, VFIO root port wiring) has not landed
         // yet. Until then, even though the resolver will happily promote
@@ -6803,6 +6838,9 @@ fn build_guest_environment(sandbox: &Sandbox, config: &VmDriverConfig) -> Vec<St
         openshell_core::sandbox_env::TELEMETRY_ENABLED.to_string(),
         openshell_core::telemetry::enabled_env_value().to_string(),
     );
+    if sandbox.spec.as_ref().is_some_and(|spec| spec.privileged) {
+        environment.insert("OPENSHELL_VM_PRIVILEGED".to_string(), "1".to_string());
+    }
     let mut pairs = environment.into_iter().collect::<Vec<_>>();
     pairs.sort_by(|left, right| left.0.cmp(&right.0));
     pairs
@@ -7668,6 +7706,10 @@ fn inject_guest_boundary_bundle(
     let config_path = overlay_upper_path(guest_path);
     write_rootfs_image_file(overlay_disk, &config_path, &encoded_config)?;
     set_rootfs_image_file_mode(overlay_disk, &config_path, 0o600)?;
+    let is_privileged = config
+        .privileged_profile()
+        .map_err(|err| format!("invalid privileged boundary config claim: {err}"))?
+        .is_some();
     for (guest_path, contents) in [
         (
             tls.certificate_chain_path,
@@ -7675,7 +7717,17 @@ fn inject_guest_boundary_bundle(
         ),
         (tls.private_key_path, material.private_key_pem.as_bytes()),
     ] {
-        let path = overlay_upper_path(guest_path.to_string_lossy().as_ref());
+        // Privileged mode stages TLS material from `GUEST_BOUNDARY_CONFIG_DIR`
+        // into runtime-private `/run/openshell/bootstrap` before removing the
+        // staging directory from the workload overlay.
+        let staged_guest_path = if is_privileged
+            && let Some(file_name) = guest_path.file_name().and_then(|n| n.to_str())
+        {
+            format!("{GUEST_BOUNDARY_CONFIG_DIR}/{file_name}")
+        } else {
+            guest_path.to_string_lossy().into_owned()
+        };
+        let path = overlay_upper_path(&staged_guest_path);
         write_rootfs_image_file(overlay_disk, &path, contents)?;
         set_rootfs_image_file_mode(overlay_disk, &path, 0o600)?;
     }
@@ -7704,6 +7756,17 @@ fn guest_boundary_tls_paths(generation: &str) -> SandboxTlsServerConfig {
         )),
         private_key_path: PathBuf::from(format!(
             "{GUEST_BOUNDARY_CONFIG_DIR}/sandbox-{generation}.key"
+        )),
+    }
+}
+
+fn privileged_guest_boundary_tls_paths(generation: &str) -> SandboxTlsServerConfig {
+    SandboxTlsServerConfig {
+        certificate_chain_path: PathBuf::from(format!(
+            "/run/openshell/bootstrap/sandbox-{generation}.crt"
+        )),
+        private_key_path: PathBuf::from(format!(
+            "/run/openshell/bootstrap/sandbox-{generation}.key"
         )),
     }
 }
@@ -13940,7 +14003,7 @@ while :; do sleep 0.05; done"#,
             env: Vec::new(),
         };
 
-        let err = VmDriver::validate_launch_plan_backend(false, &plan)
+        let err = VmDriver::validate_launch_plan_backend(false, false, &plan)
             .expect_err("external kernels require a compatible backend");
         assert_eq!(err.code(), Code::FailedPrecondition);
         assert!(err.message().contains("external kernel images"));
@@ -13951,7 +14014,12 @@ while :; do sleep 0.05; done"#,
         std::fs::write(&kernel, b"kernel").unwrap();
         plan.backend = VmBackend::Qemu;
         plan.kernel_image = Some(kernel);
-        VmDriver::validate_launch_plan_backend(true, &plan).expect("existing kernel is accepted");
+        VmDriver::validate_launch_plan_backend(true, false, &plan)
+            .expect("existing kernel is accepted");
+        let priv_err = VmDriver::validate_launch_plan_backend(true, true, &plan)
+            .expect_err("privileged mode on QEMU/GPU must be rejected");
+        assert_eq!(priv_err.code(), Code::FailedPrecondition);
+        assert!(priv_err.message().contains("BPF LSM"));
         let _ = std::fs::remove_dir_all(base);
     }
 
