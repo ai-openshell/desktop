@@ -7,7 +7,9 @@ v0.1.11 release; `hack/migration/FREEZE` records the commit.
 
 The crates depend on OpenShell's platform crates (`openshell-core`, `openshell-driver-sdk`,
 `openshell-driver-launch` and others) through git dependencies pinned to one OpenShell commit in the
-root `Cargo.toml`. The gateway launches the drivers as separate processes (see each driver's README).
+root `Cargo.toml`. The gateway launches the drivers as separate processes; see the
+[Docker](crates/openshell-driver-docker/README.md), [Podman](crates/openshell-driver-podman/README.md)
+and [VM](crates/openshell-driver-vm/README.md) driver READMEs.
 
 ```sh
 cargo build --workspace
