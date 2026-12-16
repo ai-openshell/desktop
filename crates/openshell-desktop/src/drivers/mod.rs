@@ -136,6 +136,10 @@ pub async fn start_shared_supervisor(
 }
 
 #[cfg(not(all(target_os = "linux", feature = "supervisor")))]
+#[allow(
+    clippy::unused_async,
+    reason = "keeps the same async signature as the Linux implementation"
+)]
 pub async fn start_shared_supervisor(
     _context: &ComputeDriverBuildContext<'_>,
     _requires_dedicated_supervisor: bool,
