@@ -461,6 +461,34 @@ async fn docker_constructor_rejects_proxy_ca_bundle_without_proxy() {
     assert!(error.to_string().contains("https_proxy"), "{error}");
 }
 
+#[tokio::test]
+async fn docker_constructor_fails_when_the_sandbox_runtime_image_cannot_be_fetched() {
+    // A loopback port nothing listens on; the fetch runs before any Docker I/O.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let directory = TempDir::new().expect("create socket directory");
+    let config = DockerComputeConfig {
+        socket_path: Some(directory.path().join("unused-docker.sock")),
+        sandbox_runtime_path: None,
+        sandbox_runtime_image: Some(format!("127.0.0.1:{port}/sandbox:test")),
+        ..DockerComputeConfig::default()
+    };
+
+    let Err(error) =
+        DockerComputeDriver::new("127.0.0.1:17670".parse().unwrap(), "info", &config, None).await
+    else {
+        panic!("startup must not succeed without the sandbox binary");
+    };
+
+    assert!(
+        error.to_string().contains("failed to fetch manifest"),
+        "{error}"
+    );
+}
+
 #[test]
 fn docker_proxy_ca_bundle_uses_fixed_supervisor_path() {
     let proxy = UpstreamProxyConfig {
@@ -4013,6 +4041,64 @@ fn the_sandbox_runtime_path_override_wins_over_the_table() {
         config.sandbox_runtime_path,
         Some("/flag/openshell-sandbox".into())
     );
+}
+
+#[test]
+fn an_image_or_a_path_satisfies_the_sandbox_source() {
+    let none = DockerComputeConfig::default();
+    let error = none.validate_sandbox_source().unwrap_err();
+    assert!(
+        error.contains("sandbox_runtime_path is required"),
+        "{error}"
+    );
+    assert!(error.contains("sandbox_runtime_image"), "{error}");
+
+    let image = DockerComputeConfig {
+        sandbox_runtime_image: Some("quay.io/example/sandbox:1".into()),
+        ..Default::default()
+    };
+    image.validate_sandbox_source().unwrap();
+
+    let dir = TempDir::new().unwrap();
+    let script = dir.path().join("openshell-sandbox");
+    fs::write(&script, b"#!/bin/sh\n").unwrap();
+    let bad_path = DockerComputeConfig {
+        sandbox_runtime_path: Some(script),
+        sandbox_runtime_image: Some("quay.io/example/sandbox:1".into()),
+        ..Default::default()
+    };
+    assert!(
+        bad_path.validate_sandbox_source().is_err(),
+        "an explicit path is validated even when an image is also set"
+    );
+}
+
+#[test]
+fn a_blank_or_malformed_image_is_rejected_unless_a_path_is_set() {
+    for bad in [
+        "",
+        "   ",
+        "not a reference",
+        "quay.io/x@sha256:abc",
+        "quay.io/x:",
+    ] {
+        let config = DockerComputeConfig {
+            sandbox_runtime_image: Some(bad.into()),
+            ..Default::default()
+        };
+        let error = config.validate_sandbox_source().unwrap_err();
+        assert!(error.contains("sandbox_runtime_image"), "{bad:?}: {error}");
+    }
+
+    let dir = TempDir::new().unwrap();
+    let binary = dir.path().join("openshell-sandbox");
+    fs::write(&binary, b"\x7fELFsandbox").unwrap();
+    let config = DockerComputeConfig {
+        sandbox_runtime_path: Some(binary),
+        sandbox_runtime_image: Some("not a reference".into()),
+        ..Default::default()
+    };
+    config.validate_sandbox_source().unwrap();
 }
 
 #[tokio::test]

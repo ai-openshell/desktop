@@ -268,11 +268,6 @@ Docker reads the file at startup and stages those bytes in each workload.
 The deprecated `supervisor_bin` alias is still accepted. Setting both keys
 is an error.
 
-`sandbox_runtime_image` and `OPENSHELL_SANDBOX_RUNTIME_IMAGE` no longer supply
-the sandbox binary. The driver still accepts the key so an existing table
-starts, ignores it with a warning when `sandbox_runtime_path` is set, and
-reports it in the error when `sandbox_runtime_path` is missing.
-
 `supervisor_image` supplies `/openshell-supervisor` in the companion container.
 
 ## Gateway session and TLS

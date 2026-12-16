@@ -109,10 +109,6 @@ cleanup removed or altered it, the driver restores it from the bytes it read at
 startup, so a create does not fail on a missing mount source. Selecting new
 binary contents still needs a driver restart.
 
-`sandbox_runtime_image` and `OPENSHELL_SANDBOX_RUNTIME_IMAGE` no longer supply
-the sandbox binary. The driver still accepts the key so an existing table
-starts, ignores it with a warning when `sandbox_runtime_path` is set, and
-reports it in the error when `sandbox_runtime_path` is missing.
 Workloads mount that copy read-only so SELinux relabeling leaves the
 configured file untouched.
 
