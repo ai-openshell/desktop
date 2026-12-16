@@ -179,6 +179,8 @@ async fn apply_configure(
     let supervisor_otlp = openshell_driver_sdk::supervisor_otlp(request.telemetry.as_ref())?;
     let admission =
         openshell_driver_sdk::admission_from_json(&request.resource_admission_policy_json)?;
+    let mut settings = settings;
+    apply_image_overrides(&mut settings, request.image_overrides.as_ref());
     let config = driver_config(
         settings,
         &gateway,
@@ -189,6 +191,16 @@ async fn apply_configure(
         gpu,
     )?;
     VmDriver::new(config).await.map_err(Status::internal)
+}
+
+/// The gateway's sandbox runtime image override wins over the table.
+fn apply_image_overrides(
+    settings: &mut VmSettings,
+    images: Option<&openshell_driver_sdk::launch::ImageOverrides>,
+) {
+    if let Some(image) = images.and_then(|images| images.sandbox_runtime_image.as_ref()) {
+        settings.sandbox_runtime_image = Some(image.clone());
+    }
 }
 
 /// The driver configuration for `settings` and the gateway's metadata. An
@@ -232,8 +244,9 @@ fn driver_config(
         launcher_bin: None,
         default_image: settings.default_image,
         bootstrap_image: settings.bootstrap_image,
-        kernel_path: settings.kernel_path,
         sandbox_runtime_path: settings.sandbox_runtime_path,
+        kernel_path: settings.kernel_path,
+        sandbox_runtime_image: settings.sandbox_runtime_image,
         bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
         log_level: log_level.to_string(),
         krun_log_level: settings.krun_log_level,
@@ -377,6 +390,26 @@ mod tests {
         .unwrap();
         assert!(built.allow_driver_config);
         assert!(!config("", &gateway, None).unwrap().allow_driver_config);
+    }
+
+    #[test]
+    fn the_sandbox_runtime_image_override_wins_over_the_table() {
+        let mut settings = settings_from_table(r#"sandbox_runtime_image = "table-image""#).unwrap();
+        apply_image_overrides(&mut settings, None);
+        assert_eq!(
+            settings.sandbox_runtime_image.as_deref(),
+            Some("table-image")
+        );
+
+        let overrides = openshell_driver_sdk::launch::ImageOverrides {
+            sandbox_runtime_image: Some("gateway-image".to_string()),
+            ..Default::default()
+        };
+        apply_image_overrides(&mut settings, Some(&overrides));
+        assert_eq!(
+            settings.sandbox_runtime_image.as_deref(),
+            Some("gateway-image")
+        );
     }
 
     #[test]

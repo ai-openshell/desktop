@@ -4045,11 +4045,18 @@ dependencies = [
 name = "openshell-container-runtime"
 version = "0.0.0"
 dependencies = [
+ "flate2",
  "nix 0.29.0",
+ "oci-client",
  "openshell-core",
  "openshell-sandbox-backend",
  "rustix",
  "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
+ "zstd 0.14.4",
 ]
 
 [[package]]

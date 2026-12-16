@@ -116,6 +116,11 @@ struct Args {
     #[arg(long)]
     sandbox_runtime_path: Option<PathBuf>,
 
+    /// OCI image holding the static `openshell-sandbox` binary, fetched when
+    /// no `--sandbox-runtime-path` is given.
+    #[arg(long)]
+    sandbox_runtime_image: Option<String>,
+
     /// OCI image containing the `openshell-supervisor` control binary.
     #[arg(long, env = openshell_core::config::SUPERVISOR_IMAGE_ENV)]
     supervisor_image: Option<String>,
@@ -259,7 +264,9 @@ async fn main() -> Result<()> {
             sandbox_runtime_path: args
                 .sandbox_runtime_path
                 .filter(|path| !path.as_os_str().is_empty()),
-            sandbox_runtime_image: None,
+            sandbox_runtime_image: args
+                .sandbox_runtime_image
+                .filter(|image| !image.trim().is_empty()),
             supervisor_image: args
                 .supervisor_image
                 .unwrap_or_else(openshell_core::config::default_supervisor_image),

@@ -10,7 +10,7 @@ use openshell_core::{Error, Result};
 use openshell_driver_vm::driver::require_host_supervisor_from_env;
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
 use openshell_driver_vm::{
-    VmDriver, VmDriverConfig, validate_kernel_path, validate_sandbox_runtime_path,
+    VmDriver, VmDriverConfig, validate_kernel_path, validate_sandbox_source,
 };
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
@@ -48,24 +48,29 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
     check_availability(
         settings.kernel_path.as_deref(),
         settings.sandbox_runtime_path.as_deref(),
+        settings.sandbox_runtime_image.as_deref(),
     )
 }
 
 fn check_availability(
     kernel_path: Option<&std::path::Path>,
     sandbox_runtime_path: Option<&std::path::Path>,
+    sandbox_runtime_image: Option<&str>,
 ) -> DriverDetection {
     if let Err(reason) = validate_kernel_path(kernel_path) {
         return DriverDetection::Unavailable(reason);
     }
-    check_sandbox_runtime(sandbox_runtime_path)
+    check_sandbox_runtime(sandbox_runtime_path, sandbox_runtime_image)
 }
 
 /// The sandbox binary and host checks that follow the kernel check. The kernel
 /// format check depends on the host architecture, so tests exercise this part
 /// without a kernel.
-fn check_sandbox_runtime(sandbox_runtime_path: Option<&std::path::Path>) -> DriverDetection {
-    if let Err(reason) = validate_sandbox_runtime_path(sandbox_runtime_path) {
+fn check_sandbox_runtime(
+    sandbox_runtime_path: Option<&std::path::Path>,
+    sandbox_runtime_image: Option<&str>,
+) -> DriverDetection {
+    if let Err(reason) = validate_sandbox_source(sandbox_runtime_path, sandbox_runtime_image) {
         return DriverDetection::Unavailable(reason);
     }
 
@@ -224,8 +229,9 @@ impl VmFactory {
             launcher_bin: Some(current_exe.clone()),
             default_image: settings.default_image,
             bootstrap_image: settings.bootstrap_image,
-            kernel_path: settings.kernel_path,
             sandbox_runtime_path: settings.sandbox_runtime_path,
+            kernel_path: settings.kernel_path,
+            sandbox_runtime_image: settings.sandbox_runtime_image,
             bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
             log_level: context.gateway_log_level().to_string(),
             krun_log_level: settings.krun_log_level,
@@ -312,10 +318,22 @@ mod tests {
         let script = dir.path().join("openshell-sandbox");
         std::fs::write(&script, b"#!/bin/sh\n").unwrap();
 
-        let DriverDetection::Unavailable(reason) = check_sandbox_runtime(Some(&script)) else {
+        let DriverDetection::Unavailable(reason) = check_sandbox_runtime(Some(&script), None)
+        else {
             panic!("a non-ELF sandbox binary must make the driver unavailable");
         };
         assert!(reason.contains("sandbox_runtime_path"), "{reason}");
         assert!(reason.contains("not a Linux ELF executable"), "{reason}");
+    }
+
+    #[test]
+    fn the_driver_is_unavailable_when_the_sandbox_image_is_blank_or_malformed() {
+        for bad in ["", "   ", "not a reference"] {
+            let DriverDetection::Unavailable(reason) = check_sandbox_runtime(None, Some(bad))
+            else {
+                panic!("{bad:?} must make the driver unavailable");
+            };
+            assert!(reason.contains("sandbox_runtime_image"), "{reason}");
+        }
     }
 }

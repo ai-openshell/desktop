@@ -6,6 +6,6 @@
 //! Everything here is used only by the Docker, Podman, and VM drivers, so the
 //! crate moves with them when they leave this repository.
 
+pub mod oci_binary;
 pub mod podman_socket;
-pub mod removed_settings;
 pub mod shared_supervisor;

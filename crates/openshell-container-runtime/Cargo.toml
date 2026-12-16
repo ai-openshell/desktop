@@ -11,15 +11,24 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-openshell-core = { workspace = true, default-features = false, features = ["jwt"] }
+flate2 = "1"
+oci-client = "0.19"
+openshell-core = { workspace = true, default-features = false, features = ["driver-extraction", "jwt"] }
 openshell-sandbox-backend = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
+tar = "0.4"
+tokio = { workspace = true }
+zstd = "0.14"
 
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
 
 [lints]
 workspace = true

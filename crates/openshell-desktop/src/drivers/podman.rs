@@ -52,10 +52,7 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         Ok(config) => config,
         Err(error) => return DriverDetection::InvalidConfig(error.to_string()),
     };
-    if let Err(reason) = config
-        .required_sandbox_runtime_path()
-        .and_then(openshell_core::driver_utils::validate_linux_elf_binary)
-    {
+    if let Err(reason) = config.validate_sandbox_source() {
         return DriverDetection::Unavailable(reason);
     }
     let responsive = config.socket_path.map_or_else(detect_socket, |socket| {
