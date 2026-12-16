@@ -6220,8 +6220,8 @@ where
 
 fn registry_error_is_retryable(err: &OciDistributionError) -> bool {
     match err {
-        OciDistributionError::AuthenticationFailure(message) => {
-            registry_message_is_retryable(message)
+        OciDistributionError::AuthenticationFailure { reason, .. } => {
+            registry_message_is_retryable(reason)
         }
         OciDistributionError::RegistryError { envelope, .. } => {
             envelope.errors.iter().any(|error| {
@@ -8519,6 +8519,7 @@ mod tests {
     #[test]
     fn registry_throttling_errors_are_retryable() {
         let error = OciDistributionError::RegistryError {
+            code: 429,
             envelope: oci_client::errors::OciEnvelope {
                 errors: vec![oci_client::errors::OciError {
                     code: OciErrorCode::Toomanyrequests,
