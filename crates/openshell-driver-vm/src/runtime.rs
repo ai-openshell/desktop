@@ -295,7 +295,8 @@ fn procguard_kill_children() {
 }
 
 fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
-    let kernel = validate_kernel_path(config.kernel_image.as_deref())?;
+    let kernel = crate::kernel::resolve_kernel_path(config.kernel_image.as_deref())?;
+    let kernel = kernel.as_path();
     if !config.root_disk.is_file() {
         return Err(format!(
             "root disk image not found: {}",
@@ -454,49 +455,15 @@ pub fn validate_kernel_path(path: Option<&Path>) -> Result<&Path, String> {
     }
     let file = std::fs::File::open(path)
         .map_err(|error| format!("cannot read kernel_path {}: {error}", path.display()))?;
-    check_kernel_format(&file)
+    check_kernel_file(&file)
         .map_err(|error| format!("invalid kernel_path {}: {error}", path.display()))?;
     Ok(path)
 }
 
-#[cfg(target_arch = "x86_64")]
-fn check_kernel_format(file: &std::fs::File) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind::InvalidData};
-
-    // Linux x86 boot protocol: payload_offset is relative to the protected-mode
-    // kernel, after the boot sector and setup_sects (zero historically means four).
-    let mut header = [0; 0x24c];
-    file.read_exact_at(&mut header, 0)?;
-    if &header[0x202..0x206] != b"HdrS" {
-        return Err(Error::new(InvalidData, "expected an x86_64 Linux bzImage"));
-    }
-    let setup_sects = match header[0x1f1] {
-        0 => 4,
-        n => u64::from(n),
-    };
-    let offset = u32::from_le_bytes(header[0x248..0x24c].try_into().unwrap());
-    let mut magic = [0; 3];
-    file.read_exact_at(&mut magic, (setup_sects + 1) * 512 + u64::from(offset))?;
-    if magic != [0x1f, 0x8b, 0x08] {
-        return Err(Error::new(
-            InvalidData,
-            "expected a gzip-compressed bzImage payload (CONFIG_KERNEL_GZIP=y)",
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(target_arch = "aarch64")]
-fn check_kernel_format(file: &std::fs::File) -> std::io::Result<()> {
-    let mut magic = [0; 4];
-    file.read_exact_at(&mut magic, 0x38)?;
-    if &magic != b"ARM\x64" {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "expected an uncompressed arm64 Linux Image",
-        ));
-    }
-    Ok(())
+pub fn check_kernel_file(file: &std::fs::File) -> std::io::Result<()> {
+    crate::kernel_format::check_kernel_format(std::env::consts::ARCH, &|buf, offset| {
+        file.read_exact_at(buf, offset)
+    })
 }
 
 struct VmContext {

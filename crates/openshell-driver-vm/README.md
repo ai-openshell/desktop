@@ -19,6 +19,7 @@ binaries.
 The driver links libkrun statically and boots a separate Linux kernel through
 `krun_set_kernel`. It embeds the guest sandbox, guest init helper, host
 supervisor and umoci when built with the [runtime artifacts](runtime/README.md).
+A build can also embed a guest kernel; `kernel_path` overrides it.
 
 Each sandbox boots from a cached immutable bootstrap ext4 root disk plus a per-sandbox writable overlay disk. When the requested sandbox image differs from the bootstrap image, the driver prepares a read-only image ext4 disk inside a bootstrap VM and mounts that unpacked rootfs as the sandbox lowerdir.
 
@@ -64,7 +65,12 @@ VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transpor
 ## Building and starting the VM driver
 
 From the repository root, stage the four [runtime artifacts](runtime/README.md)
-in `target/vm-runtime-compressed/`.
+in `target/vm-runtime-compressed/`. To embed a guest kernel too, so that
+`kernel_path` becomes optional, also stage `kernel.zst` there.
+
+```shell
+tasks/scripts/vm/download-guest-kernel.sh
+```
 
 ```shell
 nix develop
@@ -79,8 +85,9 @@ nix build .#vm-kernel --out-link target/vm-kernel
 realpath "target/vm-kernel/$(nix eval --raw .#vm-kernel.target)"
 ```
 
-Use the printed path or the path to a compatible local
-[guest kernel](runtime/README.md#guest-kernel) in `gateway.toml`.
+Without an embedded kernel, use the printed path or the path to a compatible
+local [guest kernel](runtime/README.md#guest-kernel) in `gateway.toml`. With
+one, this setting is optional and overrides the embedded kernel.
 
 ```toml
 [openshell]
@@ -118,7 +125,7 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 | `driver_dir` | unset | Deprecated in this table: set `driver_dir` in `[openshell.gateway]`. The directory is searched before the standard locations. |
 | `default_image` | OpenShell base image | Sandbox image used when a create request omits one. |
 | `bootstrap_image` | unset | VM runtime image used as the immutable bootstrap root disk. Falls back only to the operator-configured `default_image`; the driver refuses to start when both are empty. |
-| `kernel_path` | unset | Local Linux kernel file required for libkrun. The VM detection probe checks readability and the architecture-specific kernel format. |
+| `kernel_path` | unset | Local Linux kernel file for libkrun. When set it always wins. When unset the driver uses the kernel embedded at build time, extracted once into a private per-user cache. The VM detection probe reports the driver unavailable when neither exists, and checks the architecture-specific kernel format of whichever it uses. |
 | `vcpus` | `2` | vCPUs per sandbox. |
 | `mem_mib` | `2048` | Memory per sandbox, in MiB. |
 | `overlay_disk_mib` | `4096` | Sparse writable overlay disk size per sandbox, in MiB. |

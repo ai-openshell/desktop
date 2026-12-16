@@ -8,7 +8,7 @@ use std::sync::Arc;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
-use openshell_driver_vm::{VmDriver, VmDriverConfig, validate_kernel_path};
+use openshell_driver_vm::{VmDriver, VmDriverConfig, resolve_kernel_path};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
@@ -41,7 +41,7 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         Ok(settings) => settings,
         Err(error) => return DriverDetection::InvalidConfig(error.to_string()),
     };
-    if let Err(reason) = validate_kernel_path(settings.kernel_path.as_deref()) {
+    if let Err(reason) = resolve_kernel_path(settings.kernel_path.as_deref()) {
         return DriverDetection::Unavailable(reason);
     }
 

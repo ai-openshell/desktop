@@ -15,6 +15,10 @@ individually zstd-compressed executables before running Cargo.
 | `openshell-vm-init.zst` | Linux guest |
 | `umoci.zst` | Linux guest |
 
+`kernel.zst` is an optional fifth input: the [guest kernel](#guest-kernel) for
+the build's architecture. When it is missing or empty the driver embeds no
+kernel and needs `kernel_path` at runtime.
+
 Without this directory, a clean build uses empty resources for development
 and tests.
 
@@ -25,12 +29,43 @@ This boot path needs no separate libkrun init binary.
 
 ## Guest kernel
 
-Set `kernel_path` in [`[openshell.drivers.vm]`](../README.md#building-and-starting-the-vm-driver)
-or pass `--kernel-path` when running the standalone driver directly. Both
-image preparation and sandbox launch use this local file for libkrun.
-Use a Linux kernel with
-the [sandbox kernel options](https://github.com/ai-openshell/sandbox-kernels)
-for the guest architecture.
+libkrun boots a Linux kernel for the guest architecture, either one embedded
+in the driver or one named by configuration. `kernel_path` always wins, and
+the driver does not fall back to the embedded kernel when `kernel_path` is set
+but invalid. The VM driver is unavailable only when there is neither.
+
+- **`kernel_path`** in [`[openshell.drivers.vm]`](../README.md#building-and-starting-the-vm-driver),
+  or `--kernel-path` when running the standalone driver directly, names a local
+  file. Both image preparation and sandbox launch use it.
+- **Embedded kernel**: put `kernel.zst` (the zstd-compressed kernel file) in
+  `OPENSHELL_VM_RUNTIME_COMPRESSED_DIR`. `build.rs` decompresses it, runs the
+  same header check as the runtime and fails the build for a wrong-architecture
+  or wrongly compressed kernel. It then embeds the file and the SHA-256 of the
+  decompressed kernel. libkrun needs a file path, so the driver extracts the
+  kernel once into `$XDG_CACHE_HOME/openshell/vm-kernel` (`~/.cache/...`, or
+  `~/Library/Caches/...` on macOS). The directory is mode 0700, the file is
+  written to a temporary name and renamed, symlinks are not followed, and the
+  file name carries the content hash. The format is checked again before each
+  use.
+
+`openshell_driver_vm::embedded_kernel_digest()` returns that SHA-256 (or
+`None` without an embedded kernel), so the kernel a sandbox booted with can be
+recorded as its identity.
+
+To stage `kernel.zst` from the public
+[sandbox kernel](https://github.com/ai-openshell/sandbox-kernels) image, run
+`tasks/scripts/vm/download-guest-kernel.sh`. It needs `oras`, `jq` and `zstd`
+on the `PATH`; the repository's `mise.toml` pins `oras` (`mise install`), but
+the script does not call mise. The script pins the image index by digest
+(`SANDBOX_KERNEL_INDEX_DIGEST` in `pins.env`; the tag `linux-lts-6.18.67` is
+informational), picks the `linux/amd64` or `linux/arm64` manifest from that
+index, downloads its single layer and extracts one file, `/bzImage` or
+`/Image`. It fails if a manifest or the layer does not match its digest. To
+move the pin, update the digest in `pins.env` and rerun the script.
+
+Any Linux kernel with the
+[sandbox kernel options](https://github.com/ai-openshell/sandbox-kernels)
+for the guest architecture works.
 
 | Architecture | File | Required format |
 |---|---|---|
@@ -40,12 +75,12 @@ for the guest architecture.
 ### Debian and macOS packaging
 
 The current Debian and macOS release binaries omit the VM driver. For a
-VM-enabled build, the Debian packaging or Homebrew formula should fetch the
-[upstream kernel artifact](https://github.com/ai-openshell/sandbox-kernels)
-for the guest architecture and install the file listed above. For example,
-`quay.io/ai-openshell/sandbox-kernel:linux-lts-6.18.67` contains `/bzImage`
-on `linux/amd64` and `/Image` on `linux/arm64` (including Apple silicon guests).
-Set `kernel_path` to the installed file. The driver never pulls the artifact.
+VM-enabled build, the Debian packaging or Homebrew formula should either embed
+the kernel by staging `kernel.zst` with `download-guest-kernel.sh`, or install
+the file listed above and set `kernel_path`. The image
+`quay.io/ai-openshell/sandbox-kernel` contains `/bzImage` on `linux/amd64` and
+`/Image` on `linux/arm64` (including Apple silicon guests). The driver never
+pulls the artifact at runtime.
 
 ### QEMU
 

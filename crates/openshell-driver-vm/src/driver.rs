@@ -26,7 +26,7 @@ use crate::rootfs::{
     sandbox_guest_user_ids_from_overlay_image, set_rootfs_image_file_mode,
     validate_host_supervisor, write_rootfs_image_file,
 };
-use crate::runtime::{VmBackend, validate_kernel_path};
+use crate::runtime::VmBackend;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use bollard::Docker;
 use bollard::errors::Error as BollardError;
@@ -4675,7 +4675,7 @@ impl VmDriver {
         command.stderr(Stdio::inherit());
         command.arg("--internal-run-vm");
         if *backend == VmBackend::Libkrun {
-            let kernel = validate_kernel_path(self.config.kernel_path.as_deref())
+            let kernel = crate::kernel::resolve_kernel_path(self.config.kernel_path.as_deref())
                 .map_err(Status::failed_precondition)?;
             command.arg("--vm-kernel-image").arg(kernel);
         }
