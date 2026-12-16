@@ -230,10 +230,80 @@ jobs:
       family: drivers
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
+  # Proof of concept for ai-openshell/openshell#6411: the Docker driver suite
+  # on an environment this repository defines (flake.nix, with OpenShell's
+  # tmachine library), on OpenShell's binaries installer, run with this
+  # repository's own wrapper. The environment's pieces come from OpenShell's
+  # Cachix; any this repository adds are built here.
+  tmachine-library:
+    name: tmachine library (drivers/docker, ubuntu-docker-rootful-additional-ca, binaries)
+    needs: [prepare-inputs, build-suite-bundles]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost \
+            /usr/local/julia* /opt/microsoft /usr/share/swift /usr/local/.ghcup
+          df -h /
+
+      - name: Check KVM is available
+        run: |
+          if [[ ! -c /dev/kvm ]]; then
+            echo "::error::The runner did not expose /dev/kvm"
+            exit 1
+          fi
+          sudo chmod 0666 /dev/kvm
+
+      # Read-only: this job pushes nothing to the shared cache.
+      - uses: ./.github/actions/setup-nix
+
+      - name: Download integration inputs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: tmachine-inputs
+          path: artifacts
+
+      - name: Download the suite bundle
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: driver-suite-bundles-x86_64-unknown-linux-musl
+          path: artifacts/prebuilt-bundle
+
+      - name: Build the environment
+        run: |
+          # Retry dependency preparation, then build once.
+          nix build --no-link .#openshell-test-runner .#tmachine-envs.ubuntu-docker-rootful-additional-ca \
+            || nix build --no-link .#openshell-test-runner .#tmachine-envs.ubuntu-docker-rootful-additional-ca
+
+      - name: Run the Docker driver suite
+        run: |
+          nix run .#openshell-test-runner -- run \
+            --matrix tests/suites/ci-matrix.yaml \
+            --suite drivers/docker \
+            --environment ubuntu-docker-rootful-additional-ca \
+            --installer binaries \
+            --bundle artifacts/prebuilt-bundle/drivers-docker \
+            --results artifacts/test-results
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: e2e-results-tmachine-library
+          path: artifacts/test-results
+          if-no-files-found: ignore
+
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration]
+    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration, tmachine-library]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded

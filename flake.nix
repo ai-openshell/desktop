@@ -22,6 +22,9 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Proof of concept: the tmachine library from ai-openshell/openshell#6411.
+    # It keeps its own inputs, so its layers match the ones core's CI caches.
+    openshell.url = "github:ai-openshell/openshell/3a57c0fa0c3c9e83f635be44190f48f6ed59ba91";
   };
 
   outputs =
@@ -29,6 +32,7 @@
       flake-utils,
       nixpkgs,
       rust-overlay,
+      openshell,
       ...
     }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
@@ -69,6 +73,29 @@
           (pkgs.callPackage ./nix/pkgs/aws-lc.nix { inherit stdenv; })
         ];
         inherit (import ./nix/toolchain) mkToolchain;
+        # This repository's tmachine environments, built with OpenShell's
+        # tmachine library (its tests/tmachine/README.md).
+        tmachine = openshell.lib.${system}.tmachine;
+        additionalCa = import ./tests/tmachine/features/additional-ca.nix {
+          inherit pkgs;
+          inherit (tmachine) tmachineLib;
+          dockerBases = [ ];
+          podmanBases = [ ];
+        };
+        machines = tmachine.mkTmachine {
+          environments = [
+            (tmachine.mkEnvironment {
+              name = "ubuntu-docker-rootful-additional-ca";
+              base = tmachine.bases.ubuntu-docker-rootful;
+              layers = additionalCa.layers tmachine.bases.ubuntu-docker-rootful;
+            })
+          ];
+          installers = [
+            tmachine.installers.binaries
+            tmachine.installers.none
+          ];
+          testsuites = builtins.attrValues tmachine.testsuites;
+        };
         toolchains = {
           x86_64-gnu = mkToolchain {
             pkgs = pkgs.pkgsCross.gnu64;
@@ -94,6 +121,13 @@
         };
       in
       {
+        # `nix run .#tmachine` and `.#openshell-test-runner` build these on
+        # demand.
+        legacyPackages.tmachine-envs = machines.environments;
+        packages = {
+          tmachine = machines.tmachine;
+          openshell-test-runner = machines.testRunner;
+        };
 
         devShells.default = pkgs.mkShellNoCC {
           packages = [ rustToolchain ] ++ devShellPackages;
