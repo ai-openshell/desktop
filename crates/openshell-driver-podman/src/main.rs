@@ -259,6 +259,7 @@ async fn main() -> Result<()> {
             sandbox_runtime_path: args
                 .sandbox_runtime_path
                 .filter(|path| !path.as_os_str().is_empty()),
+            sandbox_runtime_image: None,
             supervisor_image: args
                 .supervisor_image
                 .unwrap_or_else(openshell_core::config::default_supervisor_image),

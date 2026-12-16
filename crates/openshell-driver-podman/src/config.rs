@@ -74,6 +74,11 @@ pub struct PodmanComputeConfig {
     pub stop_timeout_secs: u32,
     /// Required host path to the static Linux `openshell-sandbox` binary.
     pub sandbox_runtime_path: Option<PathBuf>,
+
+    /// Removed. This image no longer supplies the sandbox binary; use
+    /// `sandbox_runtime_path`. The key stays accepted so an existing table gets
+    /// a message that says so instead of an unknown-field error.
+    pub sandbox_runtime_image: Option<String>,
     /// OCI image containing the dynamically linked `openshell-supervisor` binary.
     pub supervisor_image: String,
     /// Host path to the CA certificate for sandbox-to-gateway TLS.
@@ -348,11 +353,29 @@ impl PodmanComputeConfig {
 
     /// Resolve the required sandbox binary before driver startup.
     pub fn required_sandbox_runtime_path(&self) -> Result<&Path, String> {
-        self.sandbox_runtime_path.as_deref().ok_or_else(|| {
-            "sandbox_runtime_path is required: set it in [openshell.drivers.podman] or pass \
-             --sandbox-runtime-path"
-                .to_string()
-        })
+        let removed_image_is_set =
+            openshell_container_runtime::removed_settings::sandbox_runtime_image_is_set(
+                self.sandbox_runtime_image.as_deref(),
+            );
+        if let Some(path) = self.sandbox_runtime_path.as_deref() {
+            if removed_image_is_set {
+                tracing::warn!(
+                    "{}",
+                    openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED
+                );
+            }
+            return Ok(path);
+        }
+        let mut message = "sandbox_runtime_path is required: set it in \
+             [openshell.drivers.podman] or pass --sandbox-runtime-path"
+            .to_string();
+        if removed_image_is_set {
+            message.push_str(". ");
+            message.push_str(
+                openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED,
+            );
+        }
+        Err(message)
     }
 
     /// Supervisor IPv6 egress settings in their shared form.
@@ -629,6 +652,7 @@ impl Default for PodmanComputeConfig {
             host_gateway_ip: Self::default_host_gateway_ip(),
             stop_timeout_secs: DEFAULT_PODMAN_STOP_TIMEOUT_SECS,
             sandbox_runtime_path: None,
+            sandbox_runtime_image: None,
             supervisor_image: openshell_core::config::default_supervisor_image(),
             guest_tls_ca: None,
             guest_tls_cert: None,
@@ -668,6 +692,7 @@ impl std::fmt::Debug for PodmanComputeConfig {
             .field("host_gateway_ip", &self.host_gateway_ip)
             .field("stop_timeout_secs", &self.stop_timeout_secs)
             .field("sandbox_runtime_path", &self.sandbox_runtime_path)
+            .field("sandbox_runtime_image", &self.sandbox_runtime_image)
             .field("supervisor_image", &self.supervisor_image)
             .field("guest_tls_ca", &self.guest_tls_ca)
             .field("guest_tls_cert", &self.guest_tls_cert)
@@ -742,6 +767,28 @@ mod tests {
         ] {
             assert_eq!(podman_image_pull_policy(policy), expected);
         }
+    }
+
+    #[test]
+    fn the_removed_sandbox_runtime_image_is_accepted_and_named_in_the_error() {
+        let config = settings_from_table("sandbox_runtime_image = \"quay.io/example/sandbox:1\"")
+            .expect("an existing table must still parse");
+        let error = config.required_sandbox_runtime_path().unwrap_err();
+        assert!(
+            error.contains("sandbox_runtime_path is required"),
+            "{error}"
+        );
+        assert!(error.contains("sandbox_runtime_image"), "{error}");
+
+        let with_path = settings_from_table(
+            "sandbox_runtime_image = \"quay.io/example/sandbox:1\"\n\
+             sandbox_runtime_path = \"/opt/openshell-sandbox\"",
+        )
+        .unwrap();
+        assert_eq!(
+            with_path.required_sandbox_runtime_path().unwrap(),
+            Path::new("/opt/openshell-sandbox")
+        );
     }
 
     #[test]

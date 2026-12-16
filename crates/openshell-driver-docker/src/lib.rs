@@ -230,6 +230,11 @@ pub struct DockerComputeConfig {
     #[serde(alias = "supervisor_bin")]
     pub sandbox_runtime_path: Option<PathBuf>,
 
+    /// Removed. This image no longer supplies the sandbox binary; use
+    /// `sandbox_runtime_path`. The key stays accepted so an existing table gets
+    /// a message that says so instead of an unknown-field error.
+    pub sandbox_runtime_image: Option<String>,
+
     /// Image containing the trusted `openshell-supervisor` binary.
     pub supervisor_image: Option<String>,
 
@@ -305,11 +310,29 @@ impl DockerComputeConfig {
 
     /// Resolve the required sandbox binary before driver startup.
     pub fn required_sandbox_runtime_path(&self) -> Result<&Path, String> {
-        self.sandbox_runtime_path.as_deref().ok_or_else(|| {
-            "sandbox_runtime_path is required: set it in [openshell.drivers.docker] or pass \
-             --sandbox-runtime-path"
-                .to_string()
-        })
+        let removed_image_is_set =
+            openshell_container_runtime::removed_settings::sandbox_runtime_image_is_set(
+                self.sandbox_runtime_image.as_deref(),
+            );
+        if let Some(path) = self.sandbox_runtime_path.as_deref() {
+            if removed_image_is_set {
+                tracing::warn!(
+                    "{}",
+                    openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED
+                );
+            }
+            return Ok(path);
+        }
+        let mut message = "sandbox_runtime_path is required: set it in \
+             [openshell.drivers.docker] or pass --sandbox-runtime-path"
+            .to_string();
+        if removed_image_is_set {
+            message.push_str(". ");
+            message.push_str(
+                openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED,
+            );
+        }
+        Err(message)
     }
 
     /// Apply the standalone driver flag over the table.
@@ -361,6 +384,7 @@ impl Default for DockerComputeConfig {
             supervisor_otlp: openshell_core::sandbox_env::SupervisorOtlp::default(),
             supervisor_gateway_name: None,
             sandbox_runtime_path: None,
+            sandbox_runtime_image: None,
             supervisor_image: None,
             guest_tls_ca: None,
             guest_tls_cert: None,

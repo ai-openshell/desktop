@@ -104,6 +104,11 @@ Restart the driver after replacing the file.
 At startup the driver copies the binary into
 `$XDG_DATA_HOME/openshell/podman-sandbox/`, keyed by its SHA-256.
 It replaces a cached copy if its contents differ from the configured file.
+
+`sandbox_runtime_image` and `OPENSHELL_SANDBOX_RUNTIME_IMAGE` no longer supply
+the sandbox binary. The driver still accepts the key so an existing table
+starts, ignores it with a warning when `sandbox_runtime_path` is set, and
+reports it in the error when `sandbox_runtime_path` is missing.
 Workloads mount that copy read-only so SELinux relabeling leaves the
 configured file untouched.
 
