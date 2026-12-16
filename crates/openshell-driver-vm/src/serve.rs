@@ -225,7 +225,7 @@ fn driver_config(
         default_image: settings.default_image,
         bootstrap_image: settings.bootstrap_image,
         kernel_path: settings.kernel_path,
-        sandbox_bin_path: settings.sandbox_bin_path,
+        sandbox_runtime_path: settings.sandbox_runtime_path,
         bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
         log_level: log_level.to_string(),
         krun_log_level: settings.krun_log_level,
@@ -296,19 +296,19 @@ mod tests {
     }
 
     #[test]
-    fn the_sandbox_bin_path_reaches_the_driver_config() {
+    fn the_sandbox_runtime_path_reaches_the_driver_config() {
         let gateway = GatewayContext {
             gateway_port: Some(8080),
             ..Default::default()
         };
         let built = config(
-            "sandbox_bin_path = \"/opt/openshell-sandbox\"",
+            "sandbox_runtime_path = \"/opt/openshell-sandbox\"",
             &gateway,
             None,
         )
         .unwrap();
         assert_eq!(
-            built.sandbox_bin_path,
+            built.sandbox_runtime_path,
             Some("/opt/openshell-sandbox".into())
         );
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Staging of the operator's `sandbox_bin_path` binary.
+//! Staging of the operator's `sandbox_runtime_path` binary.
 
 use std::path::{Path, PathBuf};
 

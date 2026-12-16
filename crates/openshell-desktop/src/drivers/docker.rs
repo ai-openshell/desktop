@@ -35,11 +35,7 @@ fn parse_table(table: &toml::map::Map<String, toml::Value>) -> Result<DockerComp
     crate::drivers::strip_gateway_owned_keys(&mut table);
     let rendered = toml::to_string(&table)
         .map_err(|error| Error::config(format!("invalid docker driver table: {error}")))?;
-    let mut config = settings_from_table(&rendered).map_err(Error::config)?;
-    config.override_sandbox_bin_path(
-        std::env::var_os("OPENSHELL_SANDBOX_BIN_PATH").map(std::path::PathBuf::from),
-    );
-    Ok(config)
+    settings_from_table(&rendered).map_err(Error::config)
 }
 
 fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
@@ -47,6 +43,12 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         Ok(config) => config,
         Err(error) => return DriverDetection::InvalidConfig(error.to_string()),
     };
+    if let Err(reason) = config
+        .required_sandbox_runtime_path()
+        .and_then(openshell_core::driver_utils::validate_linux_elf_binary)
+    {
+        return DriverDetection::Unavailable(reason);
+    }
     let responsive = config.socket_path.map_or_else(detect_socket, |socket| {
         openshell_core::local_api_socket::first_responsive_socket(&[socket], |response| {
             openshell_core::local_api_socket::http_response_is_success(response)
@@ -166,11 +168,6 @@ impl DockerFactory {
         }
         config.allow_driver_config = admission.allow_driver_config;
         config.resource_admission = admission.resource_admission;
-        if let Ok(image) = std::env::var(openshell_core::config::SANDBOX_RUNTIME_IMAGE_ENV)
-            && !image.trim().is_empty()
-        {
-            config.sandbox_runtime_image = Some(image);
-        }
         if let Ok(image) = std::env::var(openshell_core::config::SUPERVISOR_IMAGE_ENV)
             && !image.trim().is_empty()
         {

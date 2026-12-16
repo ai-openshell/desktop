@@ -112,12 +112,12 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_bin_path_and_its_deprecated_alias_set_the_same_field() {
-        for key in ["sandbox_bin_path", "supervisor_bin"] {
+    fn sandbox_runtime_path_and_its_deprecated_alias_set_the_same_field() {
+        for key in ["sandbox_runtime_path", "supervisor_bin"] {
             let config =
                 settings_from_table(&format!("{key} = \"/opt/openshell-sandbox\"")).unwrap();
             assert_eq!(
-                config.sandbox_bin_path,
+                config.sandbox_runtime_path,
                 Some("/opt/openshell-sandbox".into()),
                 "{key}"
             );
@@ -125,10 +125,10 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_bin_path_and_its_alias_together_are_rejected() {
-        let error =
-            settings_from_table("sandbox_bin_path = \"/a\"\nsupervisor_bin = \"/b\"").unwrap_err();
-        assert!(error.contains("sandbox_bin_path"), "{error}");
+    fn sandbox_runtime_path_and_its_alias_together_are_rejected() {
+        let error = settings_from_table("sandbox_runtime_path = \"/a\"\nsupervisor_bin = \"/b\"")
+            .unwrap_err();
+        assert!(error.contains("sandbox_runtime_path"), "{error}");
     }
 
     #[tokio::test]

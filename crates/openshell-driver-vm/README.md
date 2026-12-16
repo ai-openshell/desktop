@@ -19,7 +19,7 @@ binaries.
 The driver links libkrun statically and boots a separate Linux kernel through
 `krun_set_kernel`. It embeds the host supervisor and umoci when built with the
 [runtime artifacts](runtime/README.md). It does not embed the guest sandbox:
-`sandbox_bin_path` names the static Linux `openshell-sandbox` binary on the
+`sandbox_runtime_path` names the static Linux `openshell-sandbox` binary on the
 host, and the driver installs that file in every bootstrap root disk.
 
 Each sandbox boots from a cached immutable bootstrap ext4 root disk plus a per-sandbox writable overlay disk. When the requested sandbox image differs from the bootstrap image, the driver prepares a read-only image ext4 disk inside a bootstrap VM and mounts that unpacked rootfs as the sandbox lowerdir.
@@ -66,11 +66,9 @@ VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transpor
 ## Building and starting the VM driver
 
 From the repository root, stage the two [runtime artifacts](runtime/README.md)
-in `target/vm-runtime-compressed/`. The guest sandbox is supplied separately
-through `sandbox_bin_path`, which the Nix development shell sets when the pinned
-sandbox matches the OpenShell revision. Outside the shell, export
-`OPENSHELL_SANDBOX_BIN_PATH=/path/to/openshell-sandbox` before starting the
-gateway.
+in `target/vm-runtime-compressed/`. The guest sandbox is supplied separately:
+set `sandbox_runtime_path` in the gateway configuration to the static Linux
+`openshell-sandbox` binary before starting the VM driver.
 
 ```shell
 nix develop
@@ -94,7 +92,7 @@ version = 2
 
 [openshell.drivers.vm]
 kernel_path = "/path/to/bzImage"
-sandbox_bin_path = "/path/to/openshell-sandbox"
+sandbox_runtime_path = "/path/to/openshell-sandbox"
 ```
 
 On macOS, sign the executable that launches the VM with the Hypervisor
@@ -126,7 +124,7 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 | `default_image` | OpenShell base image | Sandbox image used when a create request omits one. |
 | `bootstrap_image` | unset | VM runtime image used as the immutable bootstrap root disk. Falls back only to the operator-configured `default_image`; the driver refuses to start when both are empty. |
 | `kernel_path` | unset | Local Linux kernel file required for libkrun. Detection checks readability and format. Restart the gateway to use a [replacement kernel](runtime/README.md#guest-kernel). |
-| `sandbox_bin_path` | unset | Required. Host path to the static Linux `openshell-sandbox` binary that runs as guest PID 1. `OPENSHELL_SANDBOX_BIN_PATH` overrides the table, unlike the `OPENSHELL_VM_*` variables, and the standalone driver accepts `--sandbox-bin-path`. The driver refuses to start when it is unset, unreadable, or not a Linux ELF file, and gateway auto-detection then reports the driver as unavailable. The file is read each time a bootstrap root disk is prepared and its contents are part of the root disk cache key, so a replaced binary takes effect for the next sandbox. It is never looked up on `$PATH`. |
+| `sandbox_runtime_path` | unset | Required. Host path to the static Linux `openshell-sandbox` binary that runs as guest PID 1. The standalone driver accepts `--sandbox-runtime-path`. The driver refuses to start when it is unset, unreadable, or not a Linux ELF file, and gateway auto-detection then reports the driver as unavailable. The file is read each time a bootstrap root disk is prepared and its contents are part of the root disk cache key, so a replaced binary takes effect for the next sandbox. It is never looked up on `$PATH`. |
 | `vcpus` | `2` | vCPUs per sandbox. |
 | `mem_mib` | `2048` | Memory per sandbox, in MiB. |
 | `overlay_disk_mib` | `4096` | Sparse writable overlay disk size per sandbox, in MiB. |
@@ -276,4 +274,4 @@ openshell-driver-vm serve --bind-socket <path> --expected-peer-pid <pid> --log-l
 openshell-driver-vm preflight                                                                  < table.toml
 ```
 
-`settings_from_table` in `src/settings.rs` is the only place the table is parsed and validated. `serve` exits 78 on an invalid table. A setting the table leaves unset still falls back to the driver's environment variable (for example `OPENSHELL_VM_UPSTREAM_PROXY`), as it did when the gateway passed flags; `OPENSHELL_SANDBOX_BIN_PATH` instead overrides the table. A `false` or an empty list in the table counts as unset for `enable_bind_mounts`, `provider_spiffe_allow_guest_tcp` and `nat64_prefixes`, so the environment can still enable them; an environment `false` for the two proxy acknowledgements means unset. The table rejects `guest_tls_ca`, `gateway_port` and the admission keys, which the gateway supplies in `Configure`. The driver binds its socket and answers `GetLaunchInfo` at once, but `ComputeDriver` calls return `UNAVAILABLE` and no VM state is created until `Configure` succeeds. `preflight` validates the table and exits.
+`settings_from_table` in `src/settings.rs` is the only place the table is parsed and validated. `serve` exits 78 on an invalid table. A setting the table leaves unset still falls back to the driver's environment variable (for example `OPENSHELL_VM_UPSTREAM_PROXY`), as it did when the gateway passed flags. The sandbox runtime path has no environment override. A `false` or an empty list in the table counts as unset for `enable_bind_mounts`, `provider_spiffe_allow_guest_tcp` and `nat64_prefixes`, so the environment can still enable them; an environment `false` for the two proxy acknowledgements means unset. The table rejects `guest_tls_ca`, `gateway_port` and the admission keys, which the gateway supplies in `Configure`. The driver binds its socket and answers `GetLaunchInfo` at once, but `ComputeDriver` calls return `UNAVAILABLE` and no VM state is created until `Configure` succeeds. `preflight` validates the table and exits.

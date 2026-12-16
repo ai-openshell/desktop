@@ -26,8 +26,6 @@ fn driver(args: &[&str], table: &str) -> Command {
     let mut command = Command::new(BIN);
     command
         .args(args)
-        // The table is the only source of `sandbox_bin_path` in these tests.
-        .env_remove("OPENSHELL_SANDBOX_BIN_PATH")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -120,7 +118,7 @@ async fn serve(table: &str) -> Serving {
     }
 }
 
-const TABLE: &str = "state_dir = \"@STATE@\"\ndefault_image = \"example.test/sandbox:1\"\nsandbox_bin_path = \"@SANDBOX@\"\n";
+const TABLE: &str = "state_dir = \"@STATE@\"\ndefault_image = \"example.test/sandbox:1\"\nsandbox_runtime_path = \"@SANDBOX@\"\n";
 
 fn configure(version: u32, port: u32) -> ConfigureRequest {
     ConfigureRequest {
@@ -202,7 +200,9 @@ async fn configure_fails_without_a_sandbox_binary() {
         .unwrap_err();
 
     assert!(
-        status.message().contains("sandbox_bin_path is required"),
+        status
+            .message()
+            .contains("sandbox_runtime_path is required"),
         "{status}"
     );
 }

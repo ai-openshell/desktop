@@ -53,7 +53,7 @@ bypassed. The trusted supervisor companion originates approved egress. Its
 operator-owned `supervisor_network_mode` defaults to `host`. Set `bridge` to
 run the supervisor on Docker's bridge network; `auto` also selects host.
 
-The driver copies trusted runtime bytes from the configured supervisor image
+The driver copies the configured sandbox binary into the stopped workload
 through the Docker archive API. No workload launch depends on a host bind
 mount or a tool supplied by the workload image, so the same path works with
 local, remote, and VM-backed Docker daemons.
@@ -247,26 +247,21 @@ openshell sandbox create \
   -- claude
 ```
 
-## Runtime Image
+## Sandbox binary and supervisor image
 
-`sandbox_runtime_image` contains the statically linked musl
-`/openshell-sandbox` binary. The driver extracts that binary as bytes and
-stages it into the stopped workload. `supervisor_image` contains the
-dynamically linked glibc `/openshell-supervisor` binary that runs in the
-supervisor companion container. Release and gateway image builds bake
-matching image tags into the binary.
+Set `sandbox_runtime_path` to the host path of the static Linux
+`openshell-sandbox` binary. Use the same OpenShell release or commit as
+the gateway and supervisor. The driver checks the ELF header only and
+cannot detect a version mismatch.
 
-Use a static Linux binary from the same OpenShell release or commit as the
-gateway and supervisor. The driver checks the ELF header only and cannot
-detect a version mismatch.
+The standalone driver's `--sandbox-runtime-path` flag overrides the TOML
+setting. Restart the driver after replacing the file.
 
-Set `sandbox_bin_path` to use an `openshell-sandbox` binary from the host
-instead: the driver validates that the file is a Linux ELF executable, reads
-it once at startup, and does not pull `sandbox_runtime_image`. A changed file
-takes effect after a driver restart. The standalone driver also accepts
-`--sandbox-bin-path`. `OPENSHELL_SANDBOX_BIN_PATH` and the flag override the
-table. `supervisor_bin` is the deprecated name of
-this key and is still accepted; setting both is an error.
+Docker reads the file at startup and stages those bytes in each workload.
+The deprecated `supervisor_bin` alias is still accepted. Setting both keys
+is an error.
+
+`supervisor_image` supplies `/openshell-supervisor` in the companion container.
 
 ## Gateway session and TLS
 
@@ -341,4 +336,4 @@ The gateway passes the `[openshell.drivers.docker]` table on stdin and gateway m
 
 `serve` resolves the Docker socket from `socket_path`, then `DOCKER_HOST` and the usual locations, and pings it before it binds. The ping gets 20 seconds, so the gateway, which waits 30 seconds for a driver to start, receives the report instead of killing the driver. It exits 69 when Docker is not reachable and 78 when the table is invalid. Until `Configure` succeeds, both gRPC services (`ComputeDriver` and `ComputeDriverConfigurationUpdates`) return `UNAVAILABLE` and the driver creates no volumes, networks or containers. `preflight` validates the table without contacting Docker.
 
-The gateway supplies the CA, the admission policy, its listener address, trusted runtime images from its environment, destination trust, and OTLP settings through `Configure`, so the table rejects `guest_tls_ca`, `allow_driver_config` and `resource_admission`. `grpc_endpoint` remains an optional override, and an `https://` endpoint needs the gateway CA.
+The gateway supplies the CA, the admission policy, its listener address, the supervisor image override, destination trust, and OTLP settings through `Configure`, so the table rejects `guest_tls_ca`, `allow_driver_config` and `resource_admission`. `grpc_endpoint` remains an optional override, and an `https://` endpoint needs the gateway CA.

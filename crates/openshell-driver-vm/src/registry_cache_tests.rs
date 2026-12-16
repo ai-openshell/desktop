@@ -6,7 +6,7 @@ use oci_client::client::ClientProtocol;
 use oci_client::manifest::OCI_IMAGE_INDEX_MEDIA_TYPE;
 use tokio::io::AsyncReadExt as _;
 
-/// Stands in for the bytes read from the operator's `sandbox_bin_path`.
+/// Stands in for the bytes read from the operator's `sandbox_runtime_path`.
 const SANDBOX_BINARY: &[u8] = b"\x7fELFsandbox";
 
 /// A loopback registry with independent HEAD identity and GET contents. Blob

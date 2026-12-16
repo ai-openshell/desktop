@@ -117,8 +117,8 @@ struct Args {
     kernel_path: Option<PathBuf>,
     /// Host path to the static Linux `openshell-sandbox` binary installed in
     /// every guest. Required to run the driver.
-    #[arg(long, env = "OPENSHELL_SANDBOX_BIN_PATH")]
-    sandbox_bin_path: Option<PathBuf>,
+    #[arg(long)]
+    sandbox_runtime_path: Option<PathBuf>,
 
     #[arg(long, env = "OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES")]
     bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
@@ -362,8 +362,8 @@ async fn main() -> Result<()> {
         default_image: args.default_image.clone(),
         bootstrap_image: args.bootstrap_image.clone(),
         kernel_path: args.kernel_path,
-        sandbox_bin_path: args
-            .sandbox_bin_path
+        sandbox_runtime_path: args
+            .sandbox_runtime_path
             .clone()
             .filter(|path| !path.as_os_str().is_empty()),
         bootstrap_extraction_max_bytes: args.bootstrap_extraction_max_bytes,

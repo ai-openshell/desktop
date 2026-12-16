@@ -58,11 +58,7 @@ pub async fn dispatch() -> Option<i32> {
 fn read_settings() -> Result<DockerComputeConfig, StartResult> {
     let table = openshell_driver_sdk::read_stdin_table()
         .map_err(|error| StartResult::invalid_config(format!("read driver table: {error}")))?;
-    let mut config = settings_from_table(&table).map_err(StartResult::invalid_config)?;
-    config.override_sandbox_bin_path(
-        std::env::var_os("OPENSHELL_SANDBOX_BIN_PATH").map(PathBuf::from),
-    );
-    Ok(config)
+    settings_from_table(&table).map_err(StartResult::invalid_config)
 }
 
 fn preflight() -> i32 {
@@ -175,8 +171,7 @@ async fn apply_configure(
 
 /// The driver configuration for `settings` and the gateway's metadata, and
 /// the gateway's listener. The gateway supplies the CA and the admission
-/// policy, which the table cannot set. Image overrides win over the table, as
-/// the environment did when the gateway built the configuration itself.
+/// policy, which the table cannot set. The supervisor image override wins over the table.
 fn driver_config(
     mut settings: DockerComputeConfig,
     gateway: &GatewayContext,
@@ -197,13 +192,8 @@ fn driver_config(
     }
     settings.allow_driver_config = admission.allow_driver_config;
     settings.resource_admission = admission.resource_admission.clone();
-    if let Some(images) = images {
-        if let Some(image) = &images.sandbox_runtime_image {
-            settings.sandbox_runtime_image = Some(image.clone());
-        }
-        if let Some(image) = &images.supervisor_image {
-            settings.supervisor_image = Some(image.clone());
-        }
+    if let Some(image) = images.and_then(|images| images.supervisor_image.as_ref()) {
+        settings.supervisor_image = Some(image.clone());
     }
     settings.supervisor_otlp = supervisor_otlp;
     settings
@@ -296,14 +286,11 @@ mod tests {
     }
 
     #[test]
-    fn image_overrides_win_over_the_table_as_the_environment_did() {
-        let table = settings_from_table(
-            "sandbox_runtime_image = \"table-runtime\"\nsupervisor_image = \"table-supervisor\"",
-        )
-        .unwrap();
+    fn the_supervisor_image_override_wins_over_the_table() {
+        let table = settings_from_table("supervisor_image = \"table-supervisor\"").unwrap();
         let overrides = ImageOverrides {
-            sandbox_runtime_image: Some("env-runtime".to_string()),
-            supervisor_image: None,
+            supervisor_image: Some("env-supervisor".to_string()),
+            ..Default::default()
         };
         let (config, _) = build(
             table,
@@ -312,7 +299,6 @@ mod tests {
             &DriverAdmissionConfig::default(),
         )
         .unwrap();
-        assert_eq!(config.sandbox_runtime_image.as_deref(), Some("env-runtime"));
-        assert_eq!(config.supervisor_image.as_deref(), Some("table-supervisor"));
+        assert_eq!(config.supervisor_image.as_deref(), Some("env-supervisor"));
     }
 }

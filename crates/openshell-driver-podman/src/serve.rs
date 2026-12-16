@@ -62,9 +62,6 @@ fn read_settings() -> Result<PodmanComputeConfig, StartResult> {
     if let Ok(path) = std::env::var("OPENSHELL_PODMAN_SOCKET") {
         config.socket_path = Some(path.into());
     }
-    config.override_sandbox_bin_path(
-        std::env::var_os("OPENSHELL_SANDBOX_BIN_PATH").map(PathBuf::from),
-    );
     Ok(config)
 }
 
@@ -171,8 +168,7 @@ async fn apply_configure(
 
 /// The driver configuration for `settings` and the gateway's metadata. The
 /// gateway supplies the port and the CA, which the table cannot set. The
-/// image overrides win, as the environment did when the gateway built the
-/// configuration itself.
+/// supervisor image override wins over the table.
 fn driver_config(
     mut settings: PodmanComputeConfig,
     gateway: &GatewayContext,
@@ -190,13 +186,8 @@ fn driver_config(
             "grpc_endpoint uses https:// but the gateway supplied no CA path",
         ));
     }
-    if let Some(images) = images {
-        if let Some(image) = &images.sandbox_runtime_image {
-            settings.sandbox_runtime_image.clone_from(image);
-        }
-        if let Some(image) = &images.supervisor_image {
-            settings.supervisor_image.clone_from(image);
-        }
+    if let Some(image) = images.and_then(|images| images.supervisor_image.as_ref()) {
+        settings.supervisor_image.clone_from(image);
     }
     settings.supervisor_otlp = supervisor_otlp;
     settings
@@ -258,17 +249,13 @@ mod tests {
     }
 
     #[test]
-    fn image_overrides_win_over_the_table_as_the_environment_did() {
-        let table = settings_from_table(
-            "sandbox_runtime_image = \"table-runtime\"\nsupervisor_image = \"table-supervisor\"",
-        )
-        .unwrap();
+    fn the_supervisor_image_override_wins_over_the_table() {
+        let table = settings_from_table("supervisor_image = \"table-supervisor\"").unwrap();
         let overrides = ImageOverrides {
-            sandbox_runtime_image: Some("env-runtime".to_string()),
-            supervisor_image: None,
+            supervisor_image: Some("env-supervisor".to_string()),
+            ..Default::default()
         };
         let built = build(table, &gateway(None, None), Some(&overrides)).unwrap();
-        assert_eq!(built.sandbox_runtime_image, "env-runtime");
-        assert_eq!(built.supervisor_image, "table-supervisor");
+        assert_eq!(built.supervisor_image, "env-supervisor");
     }
 }

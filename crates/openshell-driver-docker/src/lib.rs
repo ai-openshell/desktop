@@ -32,10 +32,9 @@ use openshell_core::driver_mounts;
 use openshell_core::driver_utils::{
     CONDITION_EXITED, CONDITION_RUNTIME_RESTART, CONDITION_WORKSPACE_VALIDATION_FAILED,
     LABEL_MANAGED_BY, LABEL_MANAGED_BY_VALUE, LABEL_SANDBOX_ID, LABEL_SANDBOX_NAME,
-    LABEL_SANDBOX_NAMESPACE, LABEL_SANDBOX_WORKSPACE, SANDBOX_RUNTIME_IMAGE_BINARY_PATH,
-    SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED, WORKSPACE_VALIDATION_FAILED_MESSAGE,
-    extract_first_tar_entry, supervisor_image_should_refresh, temp_extract_container_name,
-    validate_linux_elf_binary,
+    LABEL_SANDBOX_NAMESPACE, LABEL_SANDBOX_WORKSPACE, SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED,
+    WORKSPACE_VALIDATION_FAILED_MESSAGE, extract_first_tar_entry, supervisor_image_should_refresh,
+    temp_extract_container_name, validate_linux_elf_binary,
 };
 use openshell_core::gpu::{
     CdiGpuDefaultSelector, CdiGpuInventory, CdiGpuSelectionError, driver_gpu_requirements,
@@ -225,16 +224,11 @@ pub struct DockerComputeConfig {
     #[serde(skip)]
     pub supervisor_gateway_name: Option<String>,
 
-    /// Image containing the trusted `openshell-sandbox` binary.
-    pub sandbox_runtime_image: Option<String>,
-
-    /// Optional host path to the trusted `openshell-sandbox` binary. When set,
-    /// the driver uses this file instead of extracting the binary from
-    /// `sandbox_runtime_image`.
+    /// Required host path to the static Linux `openshell-sandbox` binary.
     ///
     /// `supervisor_bin` is the deprecated name of this key.
     #[serde(alias = "supervisor_bin")]
-    pub sandbox_bin_path: Option<PathBuf>,
+    pub sandbox_runtime_path: Option<PathBuf>,
 
     /// Image containing the trusted `openshell-supervisor` binary.
     pub supervisor_image: Option<String>,
@@ -309,11 +303,19 @@ impl DockerComputeConfig {
         Ok(())
     }
 
-    /// Apply the `--sandbox-bin-path` flag or `OPENSHELL_SANDBOX_BIN_PATH`. It
-    /// wins over the table, like the image overrides.
-    pub fn override_sandbox_bin_path(&mut self, value: Option<PathBuf>) {
+    /// Resolve the required sandbox binary before driver startup.
+    pub fn required_sandbox_runtime_path(&self) -> Result<&Path, String> {
+        self.sandbox_runtime_path.as_deref().ok_or_else(|| {
+            "sandbox_runtime_path is required: set it in [openshell.drivers.docker] or pass \
+             --sandbox-runtime-path"
+                .to_string()
+        })
+    }
+
+    /// Apply the standalone driver flag over the table.
+    pub fn override_sandbox_runtime_path(&mut self, value: Option<PathBuf>) {
         if let Some(path) = value.filter(|path| !path.as_os_str().is_empty()) {
-            self.sandbox_bin_path = Some(path);
+            self.sandbox_runtime_path = Some(path);
         }
     }
 
@@ -358,8 +360,7 @@ impl Default for DockerComputeConfig {
             host_gateway_ip: None,
             supervisor_otlp: openshell_core::sandbox_env::SupervisorOtlp::default(),
             supervisor_gateway_name: None,
-            sandbox_runtime_image: None,
-            sandbox_bin_path: None,
+            sandbox_runtime_path: None,
             supervisor_image: None,
             guest_tls_ca: None,
             guest_tls_cert: None,
@@ -933,6 +934,10 @@ impl DockerComputeDriver {
         network_trust: Option<NetworkSupervisorTrustBundle>,
     ) -> CoreResult<Self> {
         docker_config.validate_configuration(gateway_bind_address)?;
+        let path = docker_config
+            .required_sandbox_runtime_path()
+            .map_err(Error::config)?;
+        let sandbox_binary = Arc::new(load_sandbox_binary(path).await?);
         let socket_path = docker_config
             .socket_path
             .clone()
@@ -996,8 +1001,7 @@ impl DockerComputeDriver {
             .supervisor_image
             .clone()
             .unwrap_or_else(openshell_core::config::default_supervisor_image);
-        let supervisor_image_id =
-            ensure_runtime_image(&docker, &supervisor_image, "supervisor").await?;
+        let supervisor_image_id = ensure_supervisor_image(&docker, &supervisor_image).await?;
         let host_gateway_ip = if let Some(ip) = docker_config.host_gateway_ip {
             Some(validate_docker_host_gateway_ip(
                 ip,
@@ -1011,25 +1015,6 @@ impl DockerComputeDriver {
             Some(resolve_docker_host_gateway(&docker, &supervisor_image_id, &docker_config.sandbox_label).await?)
         } else {
             docker_supervisor_host_address(&supervisor_grpc_endpoint)
-        };
-        let sandbox_binary = if let Some(path) = docker_config.sandbox_bin_path.as_deref() {
-            Arc::new(load_sandbox_binary(path).await?)
-        } else {
-            let sandbox_runtime_image = docker_config
-                .sandbox_runtime_image
-                .clone()
-                .unwrap_or_else(openshell_core::config::default_sandbox_runtime_image);
-            let sandbox_runtime_image_id =
-                ensure_runtime_image(&docker, &sandbox_runtime_image, "sandbox runtime").await?;
-            Arc::new(
-                extract_sandbox_binary_bytes(&docker, &sandbox_runtime_image_id)
-                    .await
-                    .map_err(|error| {
-                        Error::config(format!(
-                            "failed to load trusted sandbox binary from Docker image '{sandbox_runtime_image}': {error}"
-                        ))
-                    })?,
-            )
         };
         let guest_tls = docker_guest_tls_paths(&docker_config)?;
         let shared_supervisor = if docker_config.supervisor_network_mode
@@ -1631,22 +1616,20 @@ impl DockerComputeDriver {
             })?;
 
         let result = async {
-            let passwd =
-                download_path_from_container(&self.docker, &container_name, "/etc/passwd", true)
-                    .await
-                    .map_err(|error| {
-                        Status::failed_precondition(format!(
-                            "read immutable image /etc/passwd for workload identity: {error}"
-                        ))
-                    })?;
-            let group =
-                download_path_from_container(&self.docker, &container_name, "/etc/group", true)
-                    .await
-                    .map_err(|error| {
-                        Status::failed_precondition(format!(
-                            "read immutable image /etc/group for workload identity: {error}"
-                        ))
-                    })?;
+            let passwd = download_path_from_container(&self.docker, &container_name, "/etc/passwd")
+                .await
+                .map_err(|error| {
+                    Status::failed_precondition(format!(
+                        "read immutable image /etc/passwd for workload identity: {error}"
+                    ))
+                })?;
+            let group = download_path_from_container(&self.docker, &container_name, "/etc/group")
+                .await
+                .map_err(|error| {
+                    Status::failed_precondition(format!(
+                        "read immutable image /etc/group for workload identity: {error}"
+                    ))
+                })?;
             resolve_docker_identity_from_accounts(sandbox, image, &passwd, &group)
         }
         .await;
@@ -7134,7 +7117,7 @@ fn sanitize_docker_name(value: &str) -> String {
         .to_string()
 }
 
-async fn pull_runtime_image(docker: &Docker, image: &str, role: &str) -> CoreResult<()> {
+async fn pull_supervisor_image(docker: &Docker, image: &str) -> CoreResult<()> {
     let mut stream = docker.create_image(
         Some(CreateImageOptions {
             from_image: Some(normalize_pull_reference(image).into_owned()),
@@ -7146,46 +7129,43 @@ async fn pull_runtime_image(docker: &Docker, image: &str, role: &str) -> CoreRes
     while let Some(result) = stream.next().await {
         result.map_err(|err| {
             Error::config(format!(
-                "failed to pull Docker {role} image '{image}': {err}",
+                "failed to pull Docker supervisor image '{image}': {err}",
             ))
         })?;
     }
     Ok(())
 }
 
-async fn ensure_runtime_image(docker: &Docker, image: &str, role: &str) -> CoreResult<String> {
+async fn ensure_supervisor_image(docker: &Docker, image: &str) -> CoreResult<String> {
     let local_image_present = docker.inspect_image(image).await.is_ok();
     if supervisor_image_should_refresh(image) {
-        info!(
-            image = image,
-            role, "Refreshing mutable Docker runtime image"
-        );
-        if let Err(error) = pull_runtime_image(docker, image, role).await {
+        info!(image = image, "Refreshing mutable Docker supervisor image");
+        if let Err(error) = pull_supervisor_image(docker, image).await {
             if !local_image_present {
                 return Err(error);
             }
             warn!(
                 image = image,
                 error = %error,
-                "failed to refresh mutable Docker runtime image; using the local image",
+                "failed to refresh mutable Docker supervisor image; using the local image",
             );
         }
     } else if !local_image_present {
-        pull_runtime_image(docker, image, role).await?;
+        pull_supervisor_image(docker, image).await?;
     }
     let inspect = docker.inspect_image(image).await.map_err(|error| {
         Error::config(format!(
-            "failed to inspect Docker {role} image '{image}': {error}"
+            "failed to inspect Docker supervisor image '{image}': {error}"
         ))
     })?;
     inspect.id.filter(|id| !id.is_empty()).ok_or_else(|| {
         Error::config(format!(
-            "Docker {role} image '{image}' has no immutable image ID"
+            "Docker supervisor image '{image}' has no immutable image ID"
         ))
     })
 }
 
-/// Read the trusted sandbox binary from the operator's `sandbox_bin_path`.
+/// Read the trusted sandbox binary from the operator's `sandbox_runtime_path`.
 async fn load_sandbox_binary(path: &Path) -> CoreResult<Vec<u8>> {
     validate_linux_elf_binary(path).map_err(Error::config)?;
     tokio::fs::read(path).await.map_err(|error| {
@@ -7196,73 +7176,10 @@ async fn load_sandbox_binary(path: &Path) -> CoreResult<Vec<u8>> {
     })
 }
 
-/// Create a short-lived container from `image`, stream out the sandbox
-/// binary as a tar archive, and return the untarred file bytes. The
-/// container is always removed, even on error paths.
-async fn extract_sandbox_binary_bytes(docker: &Docker, image: &str) -> CoreResult<Vec<u8>> {
-    let bytes =
-        extract_runtime_path_archive(docker, image, SANDBOX_RUNTIME_IMAGE_BINARY_PATH, true)
-            .await?;
-    if !bytes.starts_with(b"\x7fELF") {
-        return Err(Error::config(format!(
-            "Docker sandbox runtime image '{image}' contains an invalid sandbox binary"
-        )));
-    }
-    Ok(bytes)
-}
-
-async fn extract_runtime_path_archive(
-    docker: &Docker,
-    image: &str,
-    path: &str,
-    extract_single_file: bool,
-) -> CoreResult<Vec<u8>> {
-    let container_name = temp_extract_container_name();
-    docker
-        .create_container(
-            Some(
-                CreateContainerOptionsBuilder::default()
-                    .name(container_name.as_str())
-                    .build(),
-            ),
-            ContainerCreateBody {
-                image: Some(image.to_string()),
-                entrypoint: Some(vec![path.to_string()]),
-                cmd: Some(Vec::new()),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|err| {
-            Error::config(format!(
-                "failed to create extractor container from '{image}': {err}",
-            ))
-        })?;
-
-    // Always tear down the extractor container, even if extraction fails.
-    let result =
-        download_path_from_container(docker, &container_name, path, extract_single_file).await;
-    if let Err(remove_err) = docker
-        .remove_container(
-            &container_name,
-            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
-        )
-        .await
-    {
-        warn!(
-            container = container_name,
-            error = %remove_err,
-            "Failed to remove runtime image extractor container",
-        );
-    }
-    result
-}
-
 async fn download_path_from_container(
     docker: &Docker,
     container_name: &str,
     path: &str,
-    extract_single_file: bool,
 ) -> CoreResult<Vec<u8>> {
     let options = DownloadFromContainerOptionsBuilder::default()
         .path(path)
@@ -7273,21 +7190,17 @@ async fn download_path_from_container(
     while let Some(chunk) = stream.next().await {
         let chunk: Bytes = chunk.map_err(|err| {
             Error::config(format!(
-                "failed to read supervisor binary stream from '{container_name}': {err}",
+                "failed to read '{path}' from '{container_name}': {err}",
             ))
         })?;
         tar_bytes.extend_from_slice(&chunk);
     }
 
-    if extract_single_file {
-        extract_first_tar_entry(&tar_bytes).map_err(|err| {
-            Error::config(format!(
-                "failed to extract supervisor binary from tar archive returned by '{container_name}': {err}",
-            ))
-        })
-    } else {
-        Ok(tar_bytes)
-    }
+    extract_first_tar_entry(&tar_bytes).map_err(|err| {
+        Error::config(format!(
+            "failed to extract '{path}' from tar archive returned by '{container_name}': {err}",
+        ))
+    })
 }
 
 fn canonicalize_existing_file(path: &Path, description: &str) -> CoreResult<PathBuf> {
@@ -7507,7 +7420,7 @@ async fn verify_docker_shared_control_dir_access(
             )
             .await
             .ok()?;
-        let bytes = download_path_from_container(docker, &container_name, &probe_target, true)
+        let bytes = download_path_from_container(docker, &container_name, &probe_target)
             .await
             .ok()?;
         Some(bytes == nonce.as_bytes())
@@ -7570,7 +7483,7 @@ async fn resolve_docker_host_gateway(
                 status.status_code
             )));
         }
-        let hosts = download_path_from_container(docker, &name, "/etc/hosts", true).await?;
+        let hosts = download_path_from_container(docker, &name, "/etc/hosts").await?;
         parse_docker_host_gateway_hosts(&hosts)
     })
     .await

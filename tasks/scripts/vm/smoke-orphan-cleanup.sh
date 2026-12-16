@@ -12,7 +12,7 @@
 
 set -euo pipefail
 
-: "${OPENSHELL_SANDBOX_BIN_PATH:?Set OPENSHELL_SANDBOX_BIN_PATH to the static Linux openshell-sandbox binary}"
+SANDBOX_RUNTIME_PATH="${1:?Usage: $0 /path/to/openshell-sandbox}"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$ROOT"
@@ -64,6 +64,7 @@ driver_dir = "$ROOT/target/debug"
 disable_tls = true
 
 [openshell.drivers.vm]
+sandbox_runtime_path = "$SANDBOX_RUNTIME_PATH"
 grpc_endpoint = "http://host.containers.internal:$PORT"
 state_dir = "$STATE_DIR"
 EOF

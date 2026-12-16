@@ -52,4 +52,4 @@ pub use runtime::{
     validate_kernel_path,
 };
 #[cfg(feature = "compute-driver")]
-pub use sandbox_binary::validate_sandbox_bin_path;
+pub use sandbox_binary::validate_sandbox_runtime_path;

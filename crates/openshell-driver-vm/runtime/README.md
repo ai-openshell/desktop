@@ -16,7 +16,7 @@ individually zstd-compressed executables before running Cargo.
 Without this directory, a clean build uses empty resources for development
 and tests.
 
-The guest sandbox is not embedded. Configure `sandbox_bin_path` with the host
+The guest sandbox is not embedded. Configure `sandbox_runtime_path` with the host
 path to a static Linux `openshell-sandbox` built for the guest architecture from
 the same OpenShell release or commit as the gateway and supervisor.
 

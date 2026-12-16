@@ -93,27 +93,22 @@ supplementary groups. Root and unresolved identities fail before provisioning.
 Images must not prepopulate the reserved `/.openshell` hierarchy; this prevents
 image-controlled symlinks from aliasing private control state into user mounts.
 
-`sandbox_runtime_image` supplies the statically linked musl
-`/openshell-sandbox` binary. Podman's read-only image volume delivers it to the
-workload; user-namespace modes that cannot use image volumes retain the trusted
-binary extraction path. `supervisor_image` supplies the dynamically linked
-glibc `/openshell-supervisor` binary outside the workload. Image and request
-environment belong to agent children, never the supervisor process.
+Set `sandbox_runtime_path` to the host path of the static Linux
+`openshell-sandbox` binary. Use the same OpenShell release or commit as
+the gateway and supervisor. The driver checks the ELF header only and
+cannot detect a version mismatch.
 
-Use a static Linux binary from the same OpenShell release or commit as the
-gateway and supervisor. The driver checks the ELF header only and cannot
-detect a version mismatch.
+Pass `--sandbox-runtime-path` when running the standalone driver.
+Restart the driver after replacing the file.
 
-Set `sandbox_bin_path` to use an `openshell-sandbox` binary from the host
-instead. At startup the driver validates that the file is a Linux ELF
-executable and copies it into its cache under
-`$XDG_DATA_HOME/openshell/podman-sandbox/`, keyed by the file's SHA-256.
+At startup the driver copies the binary into
+`$XDG_DATA_HOME/openshell/podman-sandbox/`, keyed by its SHA-256.
 It replaces a cached copy if its contents differ from the configured file.
-Sandboxes mount that copy read-only, so the SELinux relabel never touches the
-configured file, and `sandbox_runtime_image` is neither pulled nor inspected.
-A changed file takes effect after a driver restart. The standalone driver also
-accepts `--sandbox-bin-path`. `OPENSHELL_SANDBOX_BIN_PATH` and the flag
-override the table.
+Workloads mount that copy read-only so SELinux relabeling leaves the
+configured file untouched.
+
+`supervisor_image` supplies `/openshell-supervisor` in the companion container.
+Image and request environment variables apply only to agent children.
 
 ## OCI working directory
 
@@ -191,4 +186,4 @@ The gateway passes the `[openshell.drivers.podman]` table on stdin and gateway m
 
 `serve` resolves the Podman socket from `OPENSHELL_PODMAN_SOCKET`, `socket_path`, or discovery, and pings it before it binds. The ping gets 20 seconds, so the gateway, which waits 30 seconds for a driver to start, receives the report instead of killing the driver. It exits 69 when Podman is not reachable and 78 when the table is invalid. Until `Configure` succeeds, `ComputeDriver` calls return `UNAVAILABLE` and the driver creates no networks, volumes, or secrets. `preflight` validates the table without contacting Podman.
 
-The gateway port and name, trusted runtime images, and OTLP settings come from `Configure`. Trusted runtime images from the gateway's environment take precedence over the table, as they did when the driver ran in process. The gateway supplies `gateway_port` and the CA, so the table rejects `gateway_port`, `guest_tls_ca` and the admission keys (`allow_driver_config`, `resource_admission`), which the gateway delivers in `Configure`. `grpc_endpoint` remains an optional override, and an `https://` endpoint needs the gateway CA.
+The gateway port and name, supervisor image override, and OTLP settings come from `Configure`. The supervisor image override takes precedence over the table. The gateway supplies `gateway_port` and the CA, so the table rejects `gateway_port`, `guest_tls_ca` and the admission keys (`allow_driver_config`, `resource_admission`), which the gateway delivers in `Configure`. `grpc_endpoint` remains an optional override, and an `https://` endpoint needs the gateway CA.

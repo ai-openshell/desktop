@@ -112,14 +112,9 @@ struct Args {
     )]
     health_check_interval_secs: Option<NonZeroU64>,
 
-    /// OCI image containing the `openshell-sandbox` runtime binary.
-    #[arg(long, env = openshell_core::config::SANDBOX_RUNTIME_IMAGE_ENV)]
-    sandbox_runtime_image: Option<String>,
-
-    /// Host path to the `openshell-sandbox` binary. When set, the driver uses
-    /// this file instead of extracting the binary from the runtime image.
-    #[arg(long, env = "OPENSHELL_SANDBOX_BIN_PATH")]
-    sandbox_bin_path: Option<PathBuf>,
+    /// Required host path to the static Linux `openshell-sandbox` binary.
+    #[arg(long)]
+    sandbox_runtime_path: Option<PathBuf>,
 
     /// OCI image containing the `openshell-supervisor` control binary.
     #[arg(long, env = openshell_core::config::SUPERVISOR_IMAGE_ENV)]
@@ -261,11 +256,8 @@ async fn main() -> Result<()> {
             ssh_socket_path: args.sandbox_ssh_socket_path,
             network_name: args.network_name,
             stop_timeout_secs: args.stop_timeout,
-            sandbox_runtime_image: args
-                .sandbox_runtime_image
-                .unwrap_or_else(openshell_core::config::default_sandbox_runtime_image),
-            sandbox_bin_path: args
-                .sandbox_bin_path
+            sandbox_runtime_path: args
+                .sandbox_runtime_path
                 .filter(|path| !path.as_os_str().is_empty()),
             supervisor_image: args
                 .supervisor_image

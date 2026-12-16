@@ -30,7 +30,7 @@ use crate::rootfs::{
     set_rootfs_image_file_mode, validate_host_supervisor, write_rootfs_image_file,
 };
 use crate::runtime::VmBackend;
-use crate::sandbox_binary::{load_sandbox_binary, validate_sandbox_bin_path};
+use crate::sandbox_binary::{load_sandbox_binary, validate_sandbox_runtime_path};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use bollard::Docker;
 use bollard::errors::Error as BollardError;
@@ -364,7 +364,7 @@ pub struct VmDriverConfig {
     /// every guest. Required: the driver embeds no sandbox binary. Image
     /// preparation workers read it, so the path is part of their request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sandbox_bin_path: Option<PathBuf>,
+    pub sandbox_runtime_path: Option<PathBuf>,
     /// Per-image byte limit for host extraction of registry bootstrap layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
@@ -451,7 +451,7 @@ impl std::fmt::Debug for VmDriverConfig {
             .field("default_image", &self.default_image)
             .field("bootstrap_image", &self.bootstrap_image)
             .field("kernel_path", &self.kernel_path)
-            .field("sandbox_bin_path", &self.sandbox_bin_path)
+            .field("sandbox_runtime_path", &self.sandbox_runtime_path)
             .field(
                 "bootstrap_extraction_max_bytes",
                 &self.bootstrap_extraction_max_bytes,
@@ -531,7 +531,7 @@ impl Default for VmDriverConfig {
             default_image: String::new(),
             bootstrap_image: String::new(),
             kernel_path: None,
-            sandbox_bin_path: None,
+            sandbox_runtime_path: None,
             bootstrap_extraction_max_bytes: None,
             log_level: "info".to_string(),
             krun_log_level: 1,
@@ -1246,7 +1246,7 @@ impl VmDriver {
         validate_openshell_endpoint(&config.grpc_endpoint)?;
         let _ = config.tls_paths()?;
         initialize_additional_ca_snapshot(&mut config)?;
-        validate_sandbox_bin_path(config.sandbox_bin_path.as_deref())?;
+        validate_sandbox_runtime_path(config.sandbox_runtime_path.as_deref())?;
         config.state_dir = absolute_state_dir(&config.state_dir)?;
         let kernel = if let Some(path) = config.kernel_path.clone() {
             Some(
@@ -3839,7 +3839,7 @@ impl VmDriver {
     ) -> Result<String, Status> {
         let span_status = openshell_otel::ErrorStatusGuard::current();
         // Read once, so the cache key and the rootfs come from the same bytes.
-        let sandbox_binary = load_sandbox_binary(self.config.sandbox_bin_path.as_deref())
+        let sandbox_binary = load_sandbox_binary(self.config.sandbox_runtime_path.as_deref())
             .map_err(Status::failed_precondition)?;
         if let Some((engine, image_identity)) =
             self.resolve_local_container_image(image_ref).await?
@@ -11962,12 +11962,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("openshell-sandbox");
         fs::write(&script, b"#!/bin/sh\n").unwrap();
-        let startup_error = |sandbox_bin_path: Option<PathBuf>| async {
+        let startup_error = |sandbox_runtime_path: Option<PathBuf>| async {
             VmDriver::new(VmDriverConfig {
                 grpc_endpoint: "http://127.0.0.1:8080".to_string(),
                 bootstrap_image: "bootstrap:latest".to_string(),
                 state_dir: dir.path().join("state"),
-                sandbox_bin_path,
+                sandbox_runtime_path,
                 ..Default::default()
             })
             .await
@@ -11976,7 +11976,10 @@ mod tests {
         };
 
         let error = startup_error(None).await;
-        assert!(error.contains("sandbox_bin_path is required"), "{error}");
+        assert!(
+            error.contains("sandbox_runtime_path is required"),
+            "{error}"
+        );
         let error = startup_error(Some(script)).await;
         assert!(error.contains("not a Linux ELF executable"), "{error}");
         assert!(

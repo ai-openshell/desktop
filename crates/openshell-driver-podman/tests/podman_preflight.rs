@@ -28,10 +28,15 @@ async fn run_with_unreachable_podman_socket() -> (String, i32, Duration, PathBuf
     // inside it on platforms with long temporary-directory paths.
     let missing_socket = PathBuf::from("missing-podman.sock");
 
+    let binary = tmpdir.path().join("openshell-sandbox");
+    std::fs::write(&binary, b"\x7fELFtest").unwrap();
     let start = Instant::now();
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_openshell-driver-podman"));
     cmd.arg("--podman-socket")
         .arg(&missing_socket)
+        .arg("--sandbox-runtime-path")
+        .arg(binary)
+        .env("XDG_DATA_HOME", tmpdir.path())
         .current_dir(tmpdir.path())
         .kill_on_drop(true)
         .stdout(std::process::Stdio::piped())

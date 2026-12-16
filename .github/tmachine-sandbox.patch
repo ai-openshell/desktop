@@ -3,7 +3,7 @@
 diff --git a/tests/tmachine/config.nix b/tests/tmachine/config.nix
 --- a/tests/tmachine/config.nix
 +++ b/tests/tmachine/config.nix
-@@ -329,3 +329,4 @@
+@@ -539,3 +539,4 @@
            openshell_cli_binary = "../../artifacts/binaries/${muslTarget}/openshell";
 +          openshell_sandbox_binary = "../../artifacts/binaries/${muslTarget}/openshell-sandbox";
            openshell_gateway_binary = "../../artifacts/binaries/${gnuTarget}/openshell-gateway";
@@ -22,11 +22,19 @@ diff --git a/tests/tmachine/ansible/playbooks/openshell.yaml b/tests/tmachine/an
 +        src: "{{ openshell_sandbox_binary }}"
 +        dest: /usr/local/bin/openshell-sandbox
 +        mode: "0755"
-diff --git a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway.service.j2 b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway.service.j2
---- a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway.service.j2
-+++ b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway.service.j2
-@@ -12,3 +12,3 @@
- Environment=HOME={{ openshell_gateway_home }}
--Environment=OPENSHELL_SANDBOX_RUNTIME_IMAGE=docker.io/openshell/sandbox:tmachine
-+Environment=OPENSHELL_SANDBOX_BIN_PATH=/usr/local/bin/openshell-sandbox
- Environment=OPENSHELL_SUPERVISOR_IMAGE=docker.io/openshell/supervisor:tmachine
+diff --git a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-docker.toml.j2 b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-docker.toml.j2
+--- a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-docker.toml.j2
++++ b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-docker.toml.j2
+@@ -5,3 +5,4 @@
+ [openshell.drivers.docker]
++sandbox_runtime_path = "/usr/local/bin/openshell-sandbox"
+ socket_path = "{{ openshell_runtime_socket }}"
+ image_pull_policy = "if_not_present"
+diff --git a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-podman.toml.j2 b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-podman.toml.j2
+--- a/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-podman.toml.j2
++++ b/tests/tmachine/ansible/roles/openshell_gateway/templates/gateway-podman.toml.j2
+@@ -5,3 +5,4 @@
+ [openshell.drivers.podman]
++sandbox_runtime_path = "/usr/local/bin/openshell-sandbox"
+ socket_path = "{{ openshell_runtime_socket }}"
+ image_pull_policy = "if_not_present"

@@ -5,7 +5,7 @@
 //!
 //! This crate embeds the host supervisor and umoci it needs to assemble and
 //! boot guest root filesystems. The sandbox binary is not embedded; the driver
-//! reads it from `sandbox_bin_path`.
+//! reads it from `sandbox_runtime_path`.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};

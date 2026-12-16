@@ -76,10 +76,8 @@ const ADDITIONAL_CA_MOUNT_PATH: &str = openshell_core::driver_utils::ADDITIONAL_
 const PROVIDER_SPIFFE_WORKLOAD_API_SOCKET_MOUNT_DIR: &str =
     openshell_core::driver_utils::PROVIDER_SPIFFE_WORKLOAD_API_SOCKET_MOUNT_DIR;
 
-/// Directory inside sandbox containers where the supervisor binary is mounted.
-const SUPERVISOR_MOUNT_DIR: &str = openshell_core::driver_utils::SUPERVISOR_CONTAINER_DIR;
-/// Full path to the supervisor binary inside sandbox containers.
-const SUPERVISOR_BINARY_PATH: &str = openshell_core::driver_utils::SUPERVISOR_CONTAINER_BINARY;
+/// Full path to the sandbox binary inside workload containers.
+const SANDBOX_BINARY_PATH: &str = openshell_core::driver_utils::SUPERVISOR_CONTAINER_BINARY;
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1234,7 +1232,7 @@ pub fn build_container_spec_with_token_and_gpu_devices(
         token_secret_name,
         gpu_device_ids,
         &resolved_image,
-        None,
+        Path::new("/staged/openshell-sandbox"),
         None,
     )
 }
@@ -1246,7 +1244,7 @@ pub fn build_container_spec_for_image(
     token_secret_name: Option<&str>,
     gpu_device_ids: Option<&[String]>,
     image: &ResolvedPodmanImage,
-    supervisor_bin_path: Option<&Path>,
+    sandbox_bin: &Path,
     tls_secret_names: Option<&[String; 1]>,
 ) -> Result<Value, ComputeDriverError> {
     serde_json::to_value(build_base_spec(
@@ -1255,7 +1253,7 @@ pub fn build_container_spec_for_image(
         token_secret_name,
         gpu_device_ids,
         image,
-        supervisor_bin_path,
+        sandbox_bin,
         tls_secret_names,
     )?)
     .map_err(|error| ComputeDriverError::Message(format!("encode Podman spec: {error}")))
@@ -1267,7 +1265,7 @@ fn build_base_spec(
     token_secret_name: Option<&str>,
     gpu_device_ids: Option<&[String]>,
     image: &ResolvedPodmanImage,
-    supervisor_bin_path: Option<&Path>,
+    sandbox_bin: &Path,
     tls_secret_names: Option<&[String; 1]>,
 ) -> Result<ContainerSpec, ComputeDriverError> {
     if let Some(device_ids) = gpu_device_ids {
@@ -1280,9 +1278,7 @@ fn build_base_spec(
     let mut labels = build_labels(sandbox);
     labels.insert(
         "openshell.ai/runtime-binary-source".into(),
-        supervisor_bin_path
-            .map(|path| path.display().to_string())
-            .unwrap_or_default(),
+        sandbox_bin.display().to_string(),
     );
     let resource_limits = build_resource_limits(sandbox, config);
     let user_mounts = podman_user_mounts(sandbox, config.enable_bind_mounts)
@@ -1322,16 +1318,6 @@ fn build_base_spec(
         .collect::<Vec<_>>();
     volumes.extend(user_mounts.volumes);
 
-    let mut image_volumes = if supervisor_bin_path.is_some() {
-        Vec::new()
-    } else {
-        vec![ImageVolume {
-            source: config.sandbox_runtime_image.clone(),
-            destination: SUPERVISOR_MOUNT_DIR.into(),
-            rw: false,
-        }]
-    };
-    image_volumes.extend(user_mounts.image_volumes);
     let mut command = vec!["--workdir".to_string(), image.workspace_root.clone()];
     command.extend(upstream_proxy_cli_args(config));
     command.extend(config.ipv6_egress_config().supervisor_args());
@@ -1342,24 +1328,15 @@ fn build_base_spec(
         labels,
         env,
         volumes,
-        // Side-load the sandbox runtime binary from its standalone OCI image.
-        // Podman resolves image_volumes at the libpod layer, mounting the
-        // image's filesystem at the destination path without starting a
-        // container from it. The sandbox runtime image exposes the binary at
-        // /openshell-sandbox, so it appears at /opt/openshell/bin/openshell-sandbox.
-        image_volumes,
+        image_volumes: user_mounts.image_volumes,
         hostname: format!("sandbox-{}", sandbox.name),
         // This is the runtime's cwd, not the agent's: Podman must not create
         // or enter the image workspace before OpenShell validates it as the
         // final identity. Agent commands receive that path via --workdir.
         work_dir: "/".into(),
-        // Override the image's ENTRYPOINT so the supervisor binary runs
-        // directly. Workload images can set
-        // ENTRYPOINT ["/bin/bash"], and Podman's `command` field only
-        // overrides CMD — which gets appended as args to the entrypoint.
-        // Without this, the container would run the entrypoint binary with
-        // the supervisor path as an argument instead of executing it directly.
-        entrypoint: vec![SUPERVISOR_BINARY_PATH.into()],
+        // Podman appends `command` to the image entrypoint. Always run the
+        // sandbox binary directly, regardless of the workload's ENTRYPOINT.
+        entrypoint: vec![SANDBOX_BINARY_PATH.into()],
         // Pass the resolved workspace to the logical supervisor. Operator-owned
         // corporate proxy flags follow it; the workload command comes from the
         // reserved environment variable.
@@ -1501,18 +1478,16 @@ fn build_base_spec(
                     options: ro,
                 });
             }
-            if let Some(bin_path) = supervisor_bin_path {
-                let mut opts = vec!["ro".into(), "rbind".into()];
-                if is_selinux_enabled() {
-                    opts.push("z".into());
-                }
-                m.push(Mount {
-                    kind: "bind".into(),
-                    source: bin_path.display().to_string(),
-                    destination: SUPERVISOR_BINARY_PATH.into(),
-                    options: opts,
-                });
+            let mut opts = vec!["ro".into(), "rbind".into()];
+            if is_selinux_enabled() {
+                opts.push("z".into());
             }
+            m.push(Mount {
+                kind: "bind".into(),
+                source: sandbox_bin.display().to_string(),
+                destination: SANDBOX_BINARY_PATH.into(),
+                options: opts,
+            });
             if let Some(path) = provider_spiffe_workload_api_socket_mount_source(config) {
                 // No SELinux relabel - the SPIRE agent socket is shared host
                 // infrastructure and must keep its existing SELinux context.
@@ -1578,7 +1553,7 @@ pub struct IsolationSpecInput<'a> {
     pub resolver_secret: &'a str,
     pub gpu_devices: Option<&'a [String]>,
     pub image: &'a ResolvedPodmanImage,
-    pub supervisor_bin: Option<&'a Path>,
+    pub sandbox_bin: &'a Path,
     pub tls_secrets: Option<&'a [String; 1]>,
     /// Gateway-owned immutable destination-trust artifact. It is deliberately
     /// mounted only into the trusted supervisor spec.
@@ -1615,7 +1590,7 @@ pub fn build_isolation_specs(
             input.token_secret,
             input.gpu_devices,
             input.image,
-            input.supervisor_bin,
+            input.sandbox_bin,
             input.tls_secrets,
         )
     };
@@ -2014,7 +1989,7 @@ mod tests {
             resolver_secret: "resolver",
             gpu_devices: None,
             image: &image,
-            supervisor_bin: None,
+            sandbox_bin: Path::new("/staged/openshell-sandbox"),
             tls_secrets: None,
             network_trust: Some(&bundle),
             identity: &identity,
@@ -2124,7 +2099,7 @@ mod tests {
             resolver_secret: "resolver",
             gpu_devices: None,
             image: &image,
-            supervisor_bin: None,
+            sandbox_bin: Path::new("/staged/openshell-sandbox"),
             tls_secrets: None,
             network_trust: None,
             identity: &identity,
@@ -2208,7 +2183,7 @@ mod tests {
             resolver_secret: "resolver",
             gpu_devices: None,
             image: &ResolvedPodmanImage::new("sha256:image"),
-            supervisor_bin: None,
+            sandbox_bin: Path::new("/staged/openshell-sandbox"),
             tls_secrets: None,
             network_trust: None,
             identity: &default_identity,
@@ -2471,7 +2446,7 @@ mod tests {
             None,
             None,
             &image,
-            None,
+            Path::new("/staged/openshell-sandbox"),
             None,
         )
         .unwrap();
@@ -2801,10 +2776,10 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_driver_config_rejects_trusted_runtime_image_overrides() {
+    fn sandbox_driver_config_rejects_trusted_runtime_overrides() {
         use openshell_core::proto::compute::v1::DriverSandboxTemplate;
 
-        for field in ["sandbox_runtime_image", "supervisor_image"] {
+        for field in ["sandbox_runtime_path", "supervisor_image"] {
             let template = DriverSandboxTemplate {
                 driver_config: Some(json_struct(serde_json::json!({
                     (field): "registry.example.com/openshell/runtime:untrusted"
@@ -2813,7 +2788,7 @@ mod tests {
             };
 
             let error = PodmanSandboxDriverConfig::from_template(&template)
-                .expect_err("sandbox requests must not select trusted runtime images");
+                .expect_err("sandbox requests must not select trusted runtime binaries");
             assert!(error.to_string().contains("unknown field"), "{error}");
             assert!(error.to_string().contains(field), "{error}");
         }
@@ -2824,7 +2799,16 @@ mod tests {
         let sandbox = test_sandbox("test-id", "test-name");
         let config = test_config();
         let image = ResolvedPodmanImage::new("sha256:image");
-        let spec = build_base_spec(&sandbox, &config, None, None, &image, None, None).unwrap();
+        let spec = build_base_spec(
+            &sandbox,
+            &config,
+            None,
+            None,
+            &image,
+            Path::new("/staged/openshell-sandbox"),
+            None,
+        )
+        .unwrap();
         assert_eq!(spec.cap_drop, vec!["ALL"]);
         assert!(spec.cap_add.is_empty());
         assert!(spec.seccomp_profile_path.is_empty());
@@ -3452,39 +3436,6 @@ mod tests {
     }
 
     #[test]
-    fn container_spec_includes_sandbox_runtime_image_volume() {
-        let sandbox = test_sandbox("test-id", "test-name");
-        let config = test_config();
-        let spec = build_container_spec(&sandbox, &config);
-
-        let image_volumes = spec["image_volumes"]
-            .as_array()
-            .expect("image_volumes should be an array");
-        assert_eq!(
-            image_volumes.len(),
-            1,
-            "should have exactly one image volume"
-        );
-
-        let vol = &image_volumes[0];
-        assert_eq!(
-            vol["source"].as_str(),
-            Some(openshell_core::config::default_sandbox_runtime_image().as_str()),
-            "image volume source should be the sandbox runtime image"
-        );
-        assert_eq!(
-            vol["destination"].as_str(),
-            Some(SUPERVISOR_MOUNT_DIR),
-            "image volume destination should be /opt/openshell/bin"
-        );
-        assert_eq!(
-            vol["rw"].as_bool(),
-            Some(false),
-            "image volume should be read-only"
-        );
-    }
-
-    #[test]
     fn container_spec_includes_driver_config_mounts() {
         use openshell_core::proto::compute::v1::{DriverSandboxSpec, DriverSandboxTemplate};
 
@@ -3555,11 +3506,7 @@ mod tests {
         let image_volumes = spec["image_volumes"]
             .as_array()
             .expect("image_volumes should be an array");
-        let expected_sandbox_runtime = openshell_core::config::default_sandbox_runtime_image();
-        assert!(image_volumes.iter().any(|volume| {
-            volume["source"].as_str() == Some(expected_sandbox_runtime.as_str())
-                && volume["destination"].as_str() == Some("/opt/openshell/bin")
-        }));
+        assert_eq!(image_volumes.len(), 1);
         assert!(image_volumes.iter().any(|volume| {
             volume["source"].as_str() == Some("ghcr.io/acme/tools:latest")
                 && volume["destination"].as_str() == Some("/opt/tools")
@@ -3701,7 +3648,13 @@ mod tests {
                     .driver_config =
                     Some(json_struct(serde_json::json!({"mounts": [mount.clone()]})));
                 let result = build_container_spec_for_image(
-                    &sandbox, &config, None, None, &image, None, None,
+                    &sandbox,
+                    &config,
+                    None,
+                    None,
+                    &image,
+                    Path::new("/staged/openshell-sandbox"),
+                    None,
                 );
                 if target == "/workspace/project/cache" {
                     result.expect("mounts nested below the workspace remain valid");
@@ -4030,31 +3983,19 @@ mod tests {
         assert!(env_map.get("OPENSHELL_TLS_CERT").is_none());
         assert!(env_map.get("OPENSHELL_TLS_KEY").is_none());
 
-        // Verify only the CA bind mount exists.
-        let mounts = spec["mounts"]
+        let tls_binds: Vec<_> = spec["mounts"]
             .as_array()
-            .expect("mounts should be an array");
-        let bind_dests: Vec<&str> = mounts
+            .unwrap()
             .iter()
-            .filter(|m| m["type"].as_str() == Some("bind"))
-            .filter_map(|m| m["destination"].as_str())
+            .filter(|m| m["type"] == "bind" && m["destination"] != SANDBOX_BINARY_PATH)
             .collect();
-        assert!(
-            bind_dests.contains(&"/etc/openshell/tls/client/ca.crt"),
-            "should bind-mount CA cert"
-        );
-        assert_eq!(bind_dests.len(), 1);
-
-        // Verify SELinux relabel option is present iff SELinux is enabled.
-        let tls_binds: Vec<&Value> = mounts
+        assert_eq!(tls_binds.len(), 1);
+        assert_eq!(tls_binds[0]["destination"], TLS_CA_MOUNT_PATH);
+        let has_z = tls_binds[0]["options"]
+            .as_array()
+            .unwrap()
             .iter()
-            .filter(|m| m["type"].as_str() == Some("bind"))
-            .collect();
-        let has_z = tls_binds.iter().all(|m| {
-            m["options"]
-                .as_array()
-                .is_some_and(|opts| opts.iter().any(|o| o.as_str() == Some("z")))
-        });
+            .any(|option| option == "z");
         assert_eq!(
             has_z,
             is_selinux_enabled(),
@@ -4248,11 +4189,11 @@ mod tests {
         let mounts = spec["mounts"]
             .as_array()
             .expect("mounts should be an array");
-        let bind_count = mounts
-            .iter()
-            .filter(|m| m["type"].as_str() == Some("bind"))
-            .count();
-        assert_eq!(bind_count, 0, "no bind mounts without TLS config");
+        assert!(
+            mounts
+                .iter()
+                .all(|m| m["type"] != "bind" || m["destination"] == SANDBOX_BINARY_PATH)
+        );
     }
 
     #[test]
@@ -4383,75 +4324,24 @@ mod tests {
     }
 
     #[test]
-    fn container_spec_uses_bind_mount_for_supervisor_when_path_provided() {
-        let sandbox = test_sandbox("bind-sv-id", "bind-sv-name");
-        let config = test_config();
-        let image = resolve_image(&sandbox, &config);
-        let resolved = ResolvedPodmanImage::new(image);
-        let spec = build_container_spec_for_image(
-            &sandbox,
-            &config,
-            None,
-            None,
-            &resolved,
-            Some(Path::new("/host/cache/openshell-sandbox")),
-            None,
-        )
-        .unwrap();
-
-        let image_volumes = spec["image_volumes"]
+    fn container_spec_mounts_the_staged_sandbox_binary_read_only() {
+        let sandbox = test_sandbox("bind-id", "bind-name");
+        let spec = build_container_spec(&sandbox, &test_config());
+        assert!(spec["image_volumes"].as_array().unwrap().is_empty());
+        let mount = spec["mounts"]
             .as_array()
-            .expect("image_volumes should be an array");
-        assert!(
-            !image_volumes
-                .iter()
-                .any(|v| v["destination"].as_str() == Some(SUPERVISOR_MOUNT_DIR)),
-            "sandbox runtime image volume should not be present when bind path is provided"
-        );
-
-        let mounts = spec["mounts"]
-            .as_array()
-            .expect("mounts should be an array");
-        let sv_bind = mounts
+            .unwrap()
             .iter()
-            .find(|m| m["destination"].as_str() == Some(SUPERVISOR_BINARY_PATH));
+            .find(|mount| mount["destination"] == SANDBOX_BINARY_PATH)
+            .expect("sandbox binary bind mount");
+        assert_eq!(mount["source"], "/staged/openshell-sandbox");
+        assert_eq!(mount["type"], "bind");
         assert!(
-            sv_bind.is_some(),
-            "supervisor bind mount should be present at {SUPERVISOR_BINARY_PATH}"
-        );
-        let sv_bind = sv_bind.unwrap();
-        assert_eq!(
-            sv_bind["source"].as_str(),
-            Some("/host/cache/openshell-sandbox")
-        );
-        assert_eq!(sv_bind["type"].as_str(), Some("bind"));
-    }
-
-    #[test]
-    fn container_spec_uses_image_volume_when_no_bind_path() {
-        let sandbox = test_sandbox("imgvol-id", "imgvol-name");
-        let config = test_config();
-        let spec = build_container_spec(&sandbox, &config);
-
-        let image_volumes = spec["image_volumes"]
-            .as_array()
-            .expect("image_volumes should be an array");
-        assert!(
-            image_volumes
+            mount["options"]
+                .as_array()
+                .unwrap()
                 .iter()
-                .any(|v| v["destination"].as_str() == Some(SUPERVISOR_MOUNT_DIR)),
-            "sandbox runtime image volume should be present by default"
-        );
-
-        let mounts = spec["mounts"]
-            .as_array()
-            .expect("mounts should be an array");
-        assert!(
-            !mounts.iter().any(
-                |m| m["destination"].as_str() == Some(SUPERVISOR_BINARY_PATH)
-                    && m["type"].as_str() == Some("bind")
-            ),
-            "supervisor bind mount should not be present by default"
+                .any(|option| option == "ro")
         );
     }
 }

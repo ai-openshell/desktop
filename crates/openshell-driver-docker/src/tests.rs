@@ -2631,8 +2631,8 @@ fn validate_sandbox_rejects_unknown_driver_config_fields() {
 }
 
 #[test]
-fn sandbox_driver_config_rejects_trusted_runtime_image_overrides() {
-    for field in ["sandbox_runtime_image", "supervisor_image"] {
+fn sandbox_driver_config_rejects_trusted_runtime_overrides() {
+    for field in ["sandbox_runtime_path", "supervisor_image"] {
         let template = DriverSandboxTemplate {
             driver_config: Some(json_struct(serde_json::json!({
                 (field): "registry.example.com/openshell/runtime:untrusted"
@@ -2641,7 +2641,7 @@ fn sandbox_driver_config_rejects_trusted_runtime_image_overrides() {
         };
 
         let error = DockerSandboxDriverConfig::from_template(&template)
-            .expect_err("sandbox requests must not select trusted runtime images");
+            .expect_err("sandbox requests must not select trusted runtime binaries");
         assert!(error.contains("unknown field"), "{error}");
         assert!(error.contains(field), "{error}");
     }
@@ -3994,23 +3994,23 @@ fn docker_guest_tls_paths_allows_plain_http_without_tls_flags() {
 }
 
 #[test]
-fn the_sandbox_bin_path_override_wins_over_the_table() {
+fn the_sandbox_runtime_path_override_wins_over_the_table() {
     let mut config = DockerComputeConfig {
-        sandbox_bin_path: Some("/table/openshell-sandbox".into()),
+        sandbox_runtime_path: Some("/table/openshell-sandbox".into()),
         ..Default::default()
     };
 
-    config.override_sandbox_bin_path(None);
-    config.override_sandbox_bin_path(Some(PathBuf::new()));
+    config.override_sandbox_runtime_path(None);
+    config.override_sandbox_runtime_path(Some(PathBuf::new()));
     assert_eq!(
-        config.sandbox_bin_path,
+        config.sandbox_runtime_path,
         Some("/table/openshell-sandbox".into()),
         "an absent or empty override keeps the table's value"
     );
 
-    config.override_sandbox_bin_path(Some("/flag/openshell-sandbox".into()));
+    config.override_sandbox_runtime_path(Some("/flag/openshell-sandbox".into()));
     assert_eq!(
-        config.sandbox_bin_path,
+        config.sandbox_runtime_path,
         Some("/flag/openshell-sandbox".into())
     );
 }
