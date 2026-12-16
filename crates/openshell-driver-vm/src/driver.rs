@@ -6220,24 +6220,25 @@ where
 
 fn registry_error_is_retryable(err: &OciDistributionError) -> bool {
     match err {
-        OciDistributionError::AuthenticationFailure { reason, .. } => {
-            registry_message_is_retryable(reason)
+        OciDistributionError::AuthenticationFailure { status, reason } => {
+            registry_status_is_retryable(*status) || registry_message_is_retryable(reason)
         }
-        OciDistributionError::RegistryError { envelope, .. } => {
-            envelope.errors.iter().any(|error| {
-                error.code == OciErrorCode::Toomanyrequests
-                    || registry_message_is_retryable(&error.message)
-            })
+        OciDistributionError::RegistryError { code, envelope, .. } => {
+            registry_status_is_retryable(*code)
+                || envelope.errors.iter().any(|error| {
+                    error.code == OciErrorCode::Toomanyrequests
+                        || registry_message_is_retryable(&error.message)
+                })
         }
         OciDistributionError::RequestError(err) => {
             err.is_connect()
                 || err.is_timeout()
                 || err
                     .status()
-                    .is_some_and(|status| matches!(status.as_u16(), 408 | 425 | 429 | 500..=599))
+                    .is_some_and(|status| registry_status_is_retryable(status.as_u16()))
         }
         OciDistributionError::ServerError { code, message, .. } => {
-            matches!(code, 408 | 425 | 429 | 500..=599) || registry_message_is_retryable(message)
+            registry_status_is_retryable(*code) || registry_message_is_retryable(message)
         }
         OciDistributionError::IoError(err) => matches!(
             err.kind(),
@@ -6252,6 +6253,10 @@ fn registry_error_is_retryable(err: &OciDistributionError) -> bool {
         ),
         _ => false,
     }
+}
+
+fn registry_status_is_retryable(status: u16) -> bool {
+    matches!(status, 408 | 425 | 429 | 500..=599)
 }
 
 fn registry_message_is_retryable(message: &str) -> bool {
@@ -8531,6 +8536,34 @@ mod tests {
         };
 
         assert!(registry_error_is_retryable(&error));
+    }
+
+    #[test]
+    fn transient_http_statuses_in_structured_registry_errors_are_retryable() {
+        for code in [408_u16, 425, 429, 503] {
+            let error = OciDistributionError::RegistryError {
+                code,
+                envelope: oci_client::errors::OciEnvelope {
+                    errors: vec![oci_client::errors::OciError {
+                        code: OciErrorCode::Unsupported,
+                        message: "generic".to_string(),
+                        detail: serde_json::Value::Null,
+                    }],
+                },
+                url: "https://ghcr.io/v2/example/blobs/sha256:0".to_string(),
+            };
+            assert!(registry_error_is_retryable(&error), "{code}");
+        }
+        let error = OciDistributionError::AuthenticationFailure {
+            status: 503,
+            reason: "unavailable".to_string(),
+        };
+        assert!(registry_error_is_retryable(&error));
+        let error = OciDistributionError::AuthenticationFailure {
+            status: 403,
+            reason: "denied".to_string(),
+        };
+        assert!(!registry_error_is_retryable(&error));
     }
 
     #[test]
