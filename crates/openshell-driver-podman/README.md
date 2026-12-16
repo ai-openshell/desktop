@@ -94,12 +94,56 @@ Images must not prepopulate the reserved `/.openshell` hierarchy; this prevents
 image-controlled symlinks from aliasing private control state into user mounts.
 
 Set `sandbox_runtime_path` to the host path of the static Linux
-`openshell-sandbox` binary. Use the same OpenShell release or commit as
-the gateway and supervisor. The driver checks the ELF header only and
+`openshell-sandbox` binary, or set `sandbox_runtime_image` to an OCI image
+that holds it. One of the two is required. Use the same OpenShell release or
+commit as the gateway and supervisor. The driver checks the ELF header only and
 cannot detect a version mismatch.
 
 Pass `--sandbox-runtime-path` when running the standalone driver.
 Restart the driver after replacing the file.
+
+### Fetching the binary from an image
+
+`sandbox_runtime_image` is used only when `sandbox_runtime_path` is unset. The
+driver fetches the binary from the registry at startup, without a container
+runtime. The key comes only from the driver table, the standalone
+`--sandbox-runtime-image` flag or the gateway `image_overrides`. The
+`OPENSHELL_SANDBOX_RUNTIME_IMAGE` environment variable is not read.
+
+- The image must have exactly one layer (gzip, zstd or plain tar) holding
+  exactly one file, the static Linux ELF binary. A layer with any other entry is
+  rejected. Both the compressed layer and the unpacked archive are limited to
+  256 MiB.
+- The binary is cached at
+  `xdg_data_dir()/openshell/podman-sandbox-image/sha256-<digest>/openshell-sandbox`,
+  keyed by layer digest. The cache is trusted like any file in your data
+  directory: a cache hit checks the ELF magic only and does not hash the file
+  again.
+- Every start makes one manifest request to learn the layer digest, even with a
+  warm cache. The registry must be reachable, and a digest-pinned reference does
+  not avoid the request.
+- Pin the image by digest (`registry/name@sha256:...`). A tag trusts the
+  registry and TLS to return the image you meant. The connection to the
+  registry uses HTTPS.
+- `sandbox_runtime_image` needs a registry that serves HTTPS. A plain-HTTP
+  registry, such as an unsecured `localhost:5000`, is not supported. The image
+  is fetched from a registry, so an image that exists only in the local Docker
+  or Podman image store is not found.
+- Each registry request has a 10 s connect timeout and a 30 s read timeout. The
+  manifest and layer requests are tried up to 3 times, waiting 500 ms and then
+  1 s, on 5xx, 429, connection errors and timeouts. One attempt may take at most 180 s and the
+  whole fetch at most 600 s. 401, 404, digest mismatches, the size limit and
+  non-ELF layers fail at once.
+- For a private registry set `OPENSHELL_REGISTRY_TOKEN` (and optionally
+  `OPENSHELL_REGISTRY_USERNAME`, default `__token__`) and list the registry in
+  `OPENSHELL_REGISTRY_HOSTS`, a comma-separated list of `host` or `host:port`
+  values compared without regard to case. The credential is sent only to a
+  listed registry; with no token, or a registry that is not listed, the pull is
+  anonymous. oci-client 0.19 sends the credential only to the
+  registry's own origin, Docker Hub's `auth.docker.io`, or a configured trusted
+  token origin. This driver sets no trusted origins, so a registry whose token
+  service is on another origin fails with an untrusted token realm error. List
+  only registries you trust.
 
 At startup the driver copies the binary into
 `$XDG_DATA_HOME/openshell/podman-sandbox/`, keyed by its SHA-256.
@@ -107,7 +151,10 @@ It replaces a cached copy if its contents differ from the configured file.
 Before each sandbox create, the driver checks the cached copy again. If host
 cleanup removed or altered it, the driver restores it from the bytes it read at
 startup, so a create does not fail on a missing mount source. Selecting new
-binary contents still needs a driver restart.
+binary contents still needs a driver restart. A binary fetched from
+`sandbox_runtime_image` is cached under `podman-sandbox-image` instead, so the
+two directories are separate; the copy in `podman-sandbox/` is made from
+whichever file the driver ends up using.
 
 Workloads mount that copy read-only so SELinux relabeling leaves the
 configured file untouched.
