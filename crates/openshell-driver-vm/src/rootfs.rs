@@ -17,7 +17,6 @@ use crate::driver::{DEFAULT_SANDBOX_UID, PREPARED_IMAGE_ROOTFS_DIR};
 
 const SANDBOX: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openshell-sandbox.zst"));
 const SUPERVISOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openshell-supervisor.zst"));
-const VM_INIT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openshell-vm-init.zst"));
 const UMOCI: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/umoci.zst"));
 const ROOTFS_VARIANT_MARKER: &str = ".openshell-rootfs-variant";
 /// Leading bytes of a gzip stream, used to recognize `.tar.gz`/`.tgz` input
@@ -27,7 +26,6 @@ const SANDBOX_SUPERVISOR_PATH: &str = openshell_core::driver_utils::SUPERVISOR_C
 const SANDBOX_GUEST_INIT_PATH: &str = SANDBOX_SUPERVISOR_PATH;
 const SANDBOX_GUEST_INIT_ARG: &str = "vm-init";
 const SANDBOX_UMOCI_PATH: &str = openshell_core::container_paths::VM_UMOCI_PATH;
-const SANDBOX_VM_INIT_PATH: &str = "/opt/openshell/bin/openshell-vm-init";
 const ROOTFS_IMAGE_MIN_SIZE_BYTES: u64 = 512 * 1024 * 1024;
 const ROOTFS_IMAGE_MIN_HEADROOM_BYTES: u64 = 256 * 1024 * 1024;
 const EXT4_IMAGE_MIN_HEADROOM_BYTES: u64 = 16 * 1024 * 1024;
@@ -48,7 +46,6 @@ pub const fn sandbox_guest_init_arg() -> &'static str {
 pub fn sandbox_guest_runtime_identity() -> String {
     let mut hasher = Sha256::new();
     hasher.update(SANDBOX);
-    hasher.update(VM_INIT);
     hasher.update(UMOCI);
     format!("{:x}", hasher.finalize())
 }
@@ -555,7 +552,6 @@ fn prepare_sandbox_rootfs(
     }
 
     ensure_supervisor_binary(rootfs)?;
-    ensure_vm_init_binary(rootfs)?;
     ensure_umoci_binary(rootfs)?;
 
     let opt_dir = rootfs.join("opt/openshell");
@@ -574,7 +570,6 @@ fn prepare_sandbox_rootfs(
 
 pub fn validate_sandbox_rootfs(rootfs: &Path) -> Result<(), String> {
     require_rootfs_path(rootfs, SANDBOX_SUPERVISOR_PATH)?;
-    require_rootfs_path(rootfs, SANDBOX_VM_INIT_PATH)?;
     require_rootfs_path(rootfs, SANDBOX_UMOCI_PATH)?;
     Ok(())
 }
@@ -1116,35 +1111,6 @@ fn ensure_supervisor_binary(rootfs: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn ensure_vm_init_binary(rootfs: &Path) -> Result<(), String> {
-    let path = rootfs.join(SANDBOX_VM_INIT_PATH.trim_start_matches('/'));
-    if VM_INIT.is_empty() {
-        if !path.exists() {
-            return Err(
-                "VM guest init helper is not embedded. Rebuild with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR pointing to the directory containing openshell-vm-init.zst"
-                    .to_string(),
-            );
-        }
-    } else {
-        if let Some(parent) = path.parent() {
-            create_guest_dir_all(parent)?;
-        }
-        let helper = zstd::decode_all(Cursor::new(VM_INIT))
-            .map_err(|e| format!("decompress VM guest init helper: {e}"))?;
-        fs::write(&path, helper).map_err(|e| format!("write {}: {e}", path.display()))?;
-    }
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("chmod {}: {e}", path.display()))?;
-    }
-
-    Ok(())
-}
-
 fn ensure_umoci_binary(rootfs: &Path) -> Result<(), String> {
     let path = rootfs.join(SANDBOX_UMOCI_PATH.trim_start_matches('/'));
     if UMOCI.is_empty() {
@@ -1265,7 +1231,6 @@ mod tests {
 
         assert!(rootfs.join("opt/openshell/bin/openshell-sandbox").is_file());
         assert!(rootfs.join("opt/openshell/bin/umoci").is_file());
-        assert!(rootfs.join("opt/openshell/bin/openshell-vm-init").is_file());
         assert!(rootfs.join("sandbox").is_dir());
         assert!(rootfs.join("image-cache").is_dir());
         assert!(rootfs.join("lower").is_dir());
@@ -1655,11 +1620,6 @@ mod tests {
             b"sandbox",
         )
         .expect("write openshell-sandbox");
-        fs::write(
-            rootfs.join("opt/openshell/bin/openshell-vm-init"),
-            b"vm-init",
-        )
-        .expect("write openshell-vm-init");
         fs::write(rootfs.join("opt/openshell/bin/umoci"), b"umoci").expect("write umoci");
     }
 

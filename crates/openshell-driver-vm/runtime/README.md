@@ -12,7 +12,6 @@ individually zstd-compressed executables before running Cargo.
 |---|---|
 | `openshell-sandbox.zst` | Linux guest |
 | `openshell-supervisor.zst` | Native host |
-| `openshell-vm-init.zst` | Linux guest |
 | `umoci.zst` | Linux guest |
 
 Without this directory, a clean build uses empty resources for development
@@ -20,7 +19,7 @@ and tests.
 
 The guest kernel mounts the read-only ext4 disk at `/dev/vda` and runs
 `/opt/openshell/bin/openshell-sandbox vm-init` as PID 1.
-This boot path needs no separate libkrun init binary.
+The sandbox binary handles guest initialization and brings up loopback.
 
 ## Guest kernel
 

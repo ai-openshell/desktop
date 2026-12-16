@@ -3,16 +3,15 @@
 
 //! Build script for openshell-driver-vm.
 //!
-//! This crate embeds the sandbox, host supervisor, guest init and umoci it
+//! This crate embeds the sandbox, host supervisor and umoci it
 //! needs to assemble and boot guest root filesystems.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-const ARTIFACTS: [&str; 4] = [
+const ARTIFACTS: [&str; 3] = [
     "openshell-sandbox.zst",
     "openshell-supervisor.zst",
-    "openshell-vm-init.zst",
     "umoci.zst",
 ];
 

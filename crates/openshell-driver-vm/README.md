@@ -17,8 +17,8 @@ newly booted generations require matching embedded runtime and supervisor
 binaries.
 
 The driver links libkrun statically and boots a separate Linux kernel through
-`krun_set_kernel`. It embeds the guest sandbox, guest init helper, host
-supervisor and umoci when built with the [runtime artifacts](runtime/README.md).
+`krun_set_kernel`. It embeds the guest sandbox, host supervisor and umoci
+when built with the [runtime artifacts](runtime/README.md).
 
 Each sandbox boots from a cached immutable bootstrap ext4 root disk plus a per-sandbox writable overlay disk. When the requested sandbox image differs from the bootstrap image, the driver prepares a read-only image ext4 disk inside a bootstrap VM and mounts that unpacked rootfs as the sandbox lowerdir.
 
@@ -63,7 +63,7 @@ VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transpor
 
 ## Building and starting the VM driver
 
-From the repository root, stage the four [runtime artifacts](runtime/README.md)
+From the repository root, stage the three [runtime artifacts](runtime/README.md)
 in `target/vm-runtime-compressed/`.
 
 ```shell
