@@ -4193,6 +4193,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "tracing-subscriber",
+ "x509-parser 0.18.1",
 ]
 
 [[package]]
