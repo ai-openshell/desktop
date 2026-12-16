@@ -3,32 +3,75 @@
 //! Staging of the operator's `sandbox_runtime_path` binary.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use openshell_core::driver_utils::{
     supervisor_cache_path_with_base, validate_linux_elf_binary, write_cache_binary_atomic,
 };
 use sha2::{Digest, Sha256};
 
-/// Copy the binary at `source` into the driver cache under `cache_base`,
-/// keyed by its SHA-256, and return the copy's path.
+/// The operator's sandbox binary, copied into the driver cache.
 ///
-/// Sandboxes mount the copy, not `source`: the mount is relabelled on `SELinux`
-/// hosts, and rootless Podman cannot relabel a file the operator installed
-/// outside its own data directory.
-pub fn stage_sandbox_bin(cache_base: &Path, source: &Path) -> Result<PathBuf, String> {
-    validate_linux_elf_binary(source)?;
-    let bytes = std::fs::read(source).map_err(|error| {
-        format!(
-            "failed to read sandbox binary '{}': {error}",
-            source.display()
-        )
-    })?;
-    let digest = format!("host-sha256:{:x}", Sha256::digest(&bytes));
-    let staged = supervisor_cache_path_with_base(cache_base, "podman-sandbox", &digest);
-    if !staged.is_file() || !std::fs::read(&staged).is_ok_and(|cached| cached == bytes) {
-        write_cache_binary_atomic(&staged, &bytes)?;
+/// Sandboxes mount the copy, not the source: the mount is relabelled on
+/// `SELinux` hosts, and rootless Podman cannot relabel a file the operator
+/// installed outside its own data directory. The driver keeps the bytes it read
+/// at startup so it can put the copy back if host cleanup removes or alters it.
+/// Replacing the source file still needs a driver restart.
+#[derive(Clone)]
+pub struct StagedSandboxBin {
+    path: PathBuf,
+    bytes: Arc<Vec<u8>>,
+}
+
+impl StagedSandboxBin {
+    /// Copy the binary at `source` into the driver cache under `cache_base`,
+    /// keyed by its SHA-256.
+    pub fn stage(cache_base: &Path, source: &Path) -> Result<Self, String> {
+        validate_linux_elf_binary(source)?;
+        let bytes = std::fs::read(source).map_err(|error| {
+            format!(
+                "failed to read sandbox binary '{}': {error}",
+                source.display()
+            )
+        })?;
+        let digest = format!("host-sha256:{:x}", Sha256::digest(&bytes));
+        let staged = Self {
+            path: supervisor_cache_path_with_base(cache_base, "podman-sandbox", &digest),
+            bytes: Arc::new(bytes),
+        };
+        staged.ensure_staged()?;
+        Ok(staged)
     }
-    Ok(staged)
+
+    /// The path sandboxes mount.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Write the startup bytes back if the copy is missing or differs from
+    /// them. The write is atomic, so a concurrent mount never sees a partial
+    /// file.
+    pub fn ensure_staged(&self) -> Result<(), String> {
+        if !self.path.is_file()
+            || !std::fs::read(&self.path).is_ok_and(|cached| cached == *self.bytes)
+        {
+            write_cache_binary_atomic(&self.path, &self.bytes)?;
+        }
+        Ok(())
+    }
+
+    /// A real staged copy in a directory that lives as long as the test
+    /// process, for driver tests that go through the create path.
+    #[cfg(test)]
+    pub fn for_test() -> Self {
+        let dir = tempfile::tempdir().expect("create a staging directory");
+        let source = dir.path().join("openshell-sandbox");
+        std::fs::write(&source, b"\x7fELFtest").expect("write the test sandbox binary");
+        let staged = Self::stage(dir.path(), &source).expect("stage the test sandbox binary");
+        std::mem::forget(dir);
+        staged
+    }
 }
 
 #[cfg(test)]
@@ -39,6 +82,10 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, bytes).unwrap();
         path
+    }
+
+    fn stage_sandbox_bin(cache_base: &Path, source: &Path) -> Result<PathBuf, String> {
+        StagedSandboxBin::stage(cache_base, source).map(|staged| staged.path().to_path_buf())
     }
 
     #[test]
@@ -88,5 +135,62 @@ mod tests {
         assert!(error.contains("not a Linux ELF executable"), "{error}");
         let error = stage_sandbox_bin(dir.path(), &dir.path().join("absent")).unwrap_err();
         assert!(error.contains("absent"), "{error}");
+    }
+
+    #[test]
+    fn a_removed_staged_copy_is_restored_from_the_startup_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = write(dir.path(), "openshell-sandbox", b"\x7fELFone");
+        let staged = StagedSandboxBin::stage(dir.path(), &source).unwrap();
+        std::fs::remove_file(staged.path()).unwrap();
+
+        staged.ensure_staged().unwrap();
+
+        assert_eq!(std::fs::read(staged.path()).unwrap(), b"\x7fELFone");
+    }
+
+    #[test]
+    fn an_altered_staged_copy_is_restored() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = write(dir.path(), "openshell-sandbox", b"\x7fELFone");
+        let staged = StagedSandboxBin::stage(dir.path(), &source).unwrap();
+        std::fs::write(staged.path(), b"\x7fELFaltered").unwrap();
+
+        staged.ensure_staged().unwrap();
+
+        assert_eq!(std::fs::read(staged.path()).unwrap(), b"\x7fELFone");
+    }
+
+    #[test]
+    fn restoring_uses_the_startup_bytes_not_a_replaced_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = write(dir.path(), "openshell-sandbox", b"\x7fELFone");
+        let staged = StagedSandboxBin::stage(dir.path(), &source).unwrap();
+        std::fs::write(&source, b"\x7fELFnew").unwrap();
+        std::fs::remove_file(staged.path()).unwrap();
+
+        staged.ensure_staged().unwrap();
+
+        // Selecting new contents still takes a driver restart.
+        assert_eq!(std::fs::read(staged.path()).unwrap(), b"\x7fELFone");
+    }
+
+    #[test]
+    fn an_intact_staged_copy_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = write(dir.path(), "openshell-sandbox", b"\x7fELFone");
+        let staged = StagedSandboxBin::stage(dir.path(), &source).unwrap();
+        let before = std::fs::metadata(staged.path())
+            .unwrap()
+            .modified()
+            .unwrap();
+
+        staged.ensure_staged().unwrap();
+
+        let after = std::fs::metadata(staged.path())
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after);
     }
 }

@@ -104,6 +104,10 @@ Restart the driver after replacing the file.
 At startup the driver copies the binary into
 `$XDG_DATA_HOME/openshell/podman-sandbox/`, keyed by its SHA-256.
 It replaces a cached copy if its contents differ from the configured file.
+Before each sandbox create, the driver checks the cached copy again. If host
+cleanup removed or altered it, the driver restores it from the bytes it read at
+startup, so a create does not fail on a missing mount source. Selecting new
+binary contents still needs a driver restart.
 
 `sandbox_runtime_image` and `OPENSHELL_SANDBOX_RUNTIME_IMAGE` no longer supply
 the sandbox binary. The driver still accepts the key so an existing table

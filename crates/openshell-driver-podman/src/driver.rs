@@ -160,8 +160,9 @@ pub struct PodmanComputeDriver {
     network_trust_staging: Option<Arc<tempfile::TempDir>>,
     /// Validated daemon-owned root directory for Podman shared launch records.
     shared_state_root: Option<PathBuf>,
-    /// The driver's cached copy of the operator's `sandbox_runtime_path` binary.
-    sandbox_bin: PathBuf,
+    /// The driver's cached copy of the operator's `sandbox_runtime_path`
+    /// binary, with the bytes it was staged from.
+    sandbox_bin: crate::sandbox_bin::StagedSandboxBin,
 }
 
 impl std::fmt::Debug for PodmanComputeDriver {
@@ -1177,6 +1178,24 @@ impl PodmanComputeDriver {
         Ok(())
     }
 
+    /// Put the staged sandbox binary back if host cleanup removed or changed
+    /// it, so a missing bind-mount source does not fail the create.
+    async fn verify_sandbox_bin(&self) -> Result<(), ComputeDriverError> {
+        let staged = self.sandbox_bin.clone();
+        tokio::task::spawn_blocking(move || staged.ensure_staged())
+            .await
+            .map_err(|error| {
+                ComputeDriverError::Precondition(format!(
+                    "verify the staged sandbox binary: {error}"
+                ))
+            })?
+            .map_err(|error| {
+                ComputeDriverError::Precondition(format!(
+                    "restore the staged sandbox binary: {error}"
+                ))
+            })
+    }
+
     fn expected_network_trust_generation(&self) -> &str {
         self.network_trust.as_ref().map_or(
             NETWORK_SUPERVISOR_TRUST_GENERATION_NONE,
@@ -1218,6 +1237,7 @@ impl PodmanComputeDriver {
         // any workload/supervisor pair is admitted. Do not turn a tampered
         // artifact into a runtime-only supervisor failure.
         self.verify_network_trust()?;
+        self.verify_sandbox_bin().await?;
         if sandbox.name.is_empty() {
             return Err(ComputeDriverError::Precondition(
                 "sandbox name is required".into(),
@@ -1558,7 +1578,7 @@ impl PodmanComputeDriver {
                     resolver_secret: &resolver_secret_name,
                     gpu_devices: gpu_devices.as_deref(),
                     image: &resolved_image,
-                    sandbox_bin: &self.sandbox_bin,
+                    sandbox_bin: self.sandbox_bin.path(),
                     tls_secrets: tls_secret_names.as_ref(),
                     network_trust: self.network_trust.as_ref(),
                     identity: &identity,
@@ -2644,7 +2664,7 @@ impl PodmanComputeDriver {
             network_trust: None,
             network_trust_staging: None,
             shared_state_root: None,
-            sandbox_bin: PathBuf::from("/staged/openshell-sandbox"),
+            sandbox_bin: crate::sandbox_bin::StagedSandboxBin::for_test(),
         }
     }
 }
@@ -2717,11 +2737,14 @@ fn check_subuid_range() {
 }
 
 /// Copy the operator's `sandbox_runtime_path` binary into the driver cache.
-fn stage_configured_sandbox_bin(source: &Path) -> Result<PathBuf, PodmanApiError> {
+fn stage_configured_sandbox_bin(
+    source: &Path,
+) -> Result<crate::sandbox_bin::StagedSandboxBin, PodmanApiError> {
     let cache_base = openshell_core::paths::xdg_data_dir().map_err(|error| {
         PodmanApiError::InvalidInput(format!("failed to resolve XDG data dir: {error}"))
     })?;
-    crate::sandbox_bin::stage_sandbox_bin(&cache_base, source).map_err(PodmanApiError::InvalidInput)
+    crate::sandbox_bin::StagedSandboxBin::stage(&cache_base, source)
+        .map_err(PodmanApiError::InvalidInput)
 }
 
 fn podman_child_environment(
@@ -4773,6 +4796,35 @@ mod tests {
             .map(|(_, query)| query.split('&').next().unwrap())
             .collect();
         assert_eq!(pulls, ["supervisor", "workload"]);
+        let _ = fs::remove_file(socket_path);
+    }
+
+    #[tokio::test]
+    async fn create_restores_a_staged_sandbox_binary_removed_while_running() {
+        let sandbox_id = "sandbox-restaged";
+        let (socket_path, _requests, handle) = spawn_podman_stub(
+            "create-restages-sandbox-bin",
+            create_setup_responses(false, sandbox_id)
+                .into_iter()
+                .chain(create_launch_responses())
+                .collect(),
+        );
+        let driver = test_driver_with_config(PodmanComputeConfig {
+            socket_path: Some(socket_path.clone()),
+            supervisor_image: "supervisor".into(),
+            default_image: "workload".into(),
+            ..Default::default()
+        });
+        let staged = driver.sandbox_bin.path().to_path_buf();
+        fs::remove_file(&staged).expect("host cleanup removes the staged copy");
+
+        driver
+            .create_sandbox(&plain_sandbox(sandbox_id, "demo"))
+            .await
+            .expect("create should restore the copy and succeed");
+
+        handle.await.expect("stub task should finish");
+        assert_eq!(fs::read(&staged).unwrap(), b"\x7fELFtest");
         let _ = fs::remove_file(socket_path);
     }
 
