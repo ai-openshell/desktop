@@ -69,7 +69,9 @@ VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transpor
 From the repository root, stage the [runtime artifact](runtime/README.md)
 in `target/vm-runtime-compressed/`. The guest sandbox is supplied separately:
 set `sandbox_runtime_path` in the gateway configuration to the static Linux
-`openshell-sandbox` binary before starting the VM driver.
+`openshell-sandbox` binary, or `sandbox_runtime_image` to an OCI image that
+holds it, before starting the VM driver. See
+[Fetching the binary from an image](#fetching-the-binary-from-an-image).
 
 ```shell
 nix develop
@@ -125,7 +127,8 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 | `default_image` | OpenShell base image | Sandbox image used when a create request omits one. |
 | `bootstrap_image` | unset | VM runtime image used as the immutable bootstrap root disk. Falls back only to the operator-configured `default_image`; the driver refuses to start when both are empty. |
 | `kernel_path` | unset | Local Linux kernel file required for libkrun. Detection checks readability and format. Restart the gateway to use a [replacement kernel](runtime/README.md#guest-kernel). |
-| `sandbox_runtime_path` | unset | Required. Host path to the static Linux `openshell-sandbox` binary that runs as guest PID 1. The standalone driver accepts `--sandbox-runtime-path`. The driver refuses to start when it is unset, unreadable, or not a Linux ELF file, and gateway auto-detection then reports the driver as unavailable. The file is read each time a bootstrap root disk is prepared and its contents are part of the root disk cache key, so a replaced binary takes effect for the next sandbox. It is never looked up on `$PATH`. |
+| `sandbox_runtime_image` | unset | OCI image holding the static Linux `openshell-sandbox` binary. Used only when `sandbox_runtime_path` is unset. The standalone driver accepts `--sandbox-runtime-image`. See [Fetching the binary from an image](#fetching-the-binary-from-an-image). |
+| `sandbox_runtime_path` | unset | Required unless `sandbox_runtime_image` is set. Host path to the static Linux `openshell-sandbox` binary that runs as guest PID 1. The standalone driver accepts `--sandbox-runtime-path`. The driver refuses to start when neither is set, or when the path is unreadable or not a Linux ELF file, and gateway auto-detection then reports the driver as unavailable. The file is read each time a bootstrap root disk is prepared and its contents are part of the root disk cache key, so a replaced binary takes effect for the next sandbox. It is never looked up on `$PATH`. |
 | `vcpus` | `2` | vCPUs per sandbox. |
 | `mem_mib` | `2048` | Memory per sandbox, in MiB. |
 | `overlay_disk_mib` | `4096` | Sparse writable overlay disk size per sandbox, in MiB. |
@@ -141,6 +144,50 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 | `enable_bind_mounts` | `false` | Allow per-sandbox `driver_config.vm.mounts` host directory shares (libkrun virtiofs only). The driver writes a `tag\ttarget\tmode` manifest to `/.openshell/mounts.manifest` in the overlay, and guest init mounts each share after `/sandbox` ownership fixups. Rejected while resource admission is enabled. |
 
 The proxy settings are operator-owned and deployment-level: they are not accepted through `template.driver_config.vm`, and the driver passes them only to native host control. Every present-but-invalid value is fatal at gateway or sandbox startup rather than degrading to a direct dial.
+
+### Fetching the binary from an image
+
+`sandbox_runtime_image` is used only when `sandbox_runtime_path` is unset. The
+driver fetches the binary from the registry at startup, without a container
+runtime. The key comes only from the driver table, the standalone
+`--sandbox-runtime-image` flag or the gateway `image_overrides`. The
+`OPENSHELL_SANDBOX_RUNTIME_IMAGE` environment variable is not read.
+
+- The image must have exactly one layer (gzip, zstd or plain tar) holding
+  exactly one file, the static Linux ELF binary. A layer with any other entry is
+  rejected. Both the compressed layer and the unpacked archive are limited to
+  256 MiB.
+- The binary is cached at
+  `<state_dir>/sandbox-binary/openshell/vm-sandbox/sha256-<digest>/openshell-sandbox`,
+  keyed by layer digest. The cache is trusted like any file in the state
+  directory: a cache hit checks the ELF magic only and does not hash the file
+  again.
+- Every start makes one manifest request to learn the layer digest, even with a
+  warm cache. The registry must be reachable, and a digest-pinned reference does
+  not avoid the request.
+- Pin the image by digest (`registry/name@sha256:...`). A tag trusts the
+  registry and TLS to return the image you meant. The connection to the
+  registry uses HTTPS.
+- `sandbox_runtime_image` needs a registry that serves HTTPS. A plain-HTTP
+  registry, such as an unsecured `localhost:5000`, is not supported. The image
+  is fetched from a registry, so an image that exists only in the local Docker
+  or Podman image store is not found.
+- Each registry request has a 10 s connect timeout and a 30 s read timeout. The
+  manifest and layer requests are tried up to 3 times, waiting 500 ms and then
+  1 s, on 5xx, 429, connection errors and timeouts. One attempt may take at most 180 s and the
+  whole fetch at most 600 s. 401, 404, digest mismatches, the size limit and
+  non-ELF layers fail at once.
+- For a private registry set `OPENSHELL_REGISTRY_TOKEN` (and optionally
+  `OPENSHELL_REGISTRY_USERNAME`, default `__token__`) and list the registry in
+  `OPENSHELL_REGISTRY_HOSTS`, a comma-separated list of `host` or `host:port`
+  values compared without regard to case. The credential is sent only to a
+  listed registry; with no token, or a registry that is not listed, the pull is
+  anonymous. oci-client 0.19 sends the credential only to the
+  registry's own origin, Docker Hub's `auth.docker.io`, or a configured trusted
+  token origin. This driver sets no trusted origins, so a registry whose token
+  service is on another origin fails with an untrusted token realm error. List
+  only registries you trust. This applies to the sandbox
+  binary fetch only.
 
 See `openshelld --help` for the gateway flags.
 
