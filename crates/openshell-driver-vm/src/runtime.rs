@@ -71,10 +71,6 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
     if !config.mounts.is_empty() {
         return Err("virtiofs mounts are not yet supported with the QEMU backend".to_string());
     }
-    let gpu_bdf = config
-        .gpu_bdf
-        .as_deref()
-        .ok_or("gpu_bdf is required for QEMU backend")?;
     let vsock_cid = config
         .vsock_cid
         .ok_or("vsock_cid is required for QEMU backend")?;
@@ -118,10 +114,11 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
 
     let kernel_cmdline = build_kernel_cmdline(config);
 
-    let mut qemu_cmd = StdCommand::new("qemu-system-x86_64");
+    let (qemu_bin, qemu_machine) = qemu_binary_and_machine();
+    let mut qemu_cmd = StdCommand::new(qemu_bin);
     qemu_cmd
         .arg("-machine")
-        .arg("q35,accel=kvm")
+        .arg(qemu_machine)
         .arg("-cpu")
         .arg("host")
         .arg("-smp")
@@ -141,11 +138,15 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
         .arg("-device")
         .arg(format!(
             "vhost-vsock-pci,guest-cid={vsock_cid},bus=vsock_root"
-        ))
-        .arg("-device")
-        .arg("pcie-root-port,id=gpu_root,slot=2")
-        .arg("-device")
-        .arg(format!("vfio-pci,host={gpu_bdf},bus=gpu_root"))
+        ));
+    if let Some(gpu_bdf) = config.gpu_bdf.as_deref() {
+        qemu_cmd
+            .arg("-device")
+            .arg("pcie-root-port,id=gpu_root,slot=2")
+            .arg("-device")
+            .arg(format!("vfio-pci,host={gpu_bdf},bus=gpu_root"));
+    }
+    qemu_cmd
         .arg("-serial")
         .arg(format!("file:{}", config.console_output.display()));
 
@@ -254,9 +255,31 @@ fn shell_escape(s: &str) -> String {
         .replace('\r', "\\r")
 }
 
+fn qemu_binary_and_machine() -> (&'static str, &'static str) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        ("qemu-system-aarch64", "virt,accel=kvm")
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        ("qemu-system-x86_64", "q35,accel=kvm")
+    }
+}
+
+fn qemu_console_arg() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "console=ttyAMA0"
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        "console=ttyS0"
+    }
+}
+
 fn build_kernel_cmdline(config: &VmLaunchConfig) -> String {
     let mut parts = vec![
-        "console=ttyS0".to_string(),
+        qemu_console_arg().to_string(),
         "root=/dev/vda".to_string(),
         "rootfstype=ext4".to_string(),
         "ro".to_string(),
@@ -925,5 +948,18 @@ mod tests {
             &"file=/image-rootfs.ext4,if=none,format=raw,id=image,readonly=on".to_string()
         ));
         assert!(args.contains(&"virtio-blk-pci,drive=image".to_string()));
+    }
+
+    #[test]
+    fn non_gpu_qemu_cmdline_and_env_omit_gpu_settings() {
+        let mut config = qemu_config();
+        config.gpu_bdf = None;
+
+        let cmdline = build_kernel_cmdline(&config);
+        assert!(cmdline.contains(qemu_console_arg()));
+        assert!(!cmdline.contains("firmware_class.path="));
+
+        let env = qemu_guest_env_vars(&config);
+        assert!(!env.contains(&"GPU_ENABLED=true".to_string()));
     }
 }

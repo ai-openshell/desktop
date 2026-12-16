@@ -418,7 +418,8 @@ pub struct VmDriverConfig {
     #[serde(default)]
     pub enable_bind_mounts: bool,
     /// Shared supervisor that replaces the per-sandbox host supervisor for
-    /// libkrun sandboxes. Set by the hosting process, never by configuration.
+    /// VM sandboxes (libkrun and QEMU). Set by the hosting process, never by
+    /// configuration.
     #[serde(skip)]
     pub shared_supervisor:
         Option<Arc<dyn openshell_container_runtime::shared_supervisor::SharedSupervisor>>,
@@ -2014,7 +2015,8 @@ impl VmDriver {
             None
         };
 
-        let needs_qemu = is_gpu;
+        let needs_qemu =
+            is_gpu || matches!(std::env::var("OPENSHELL_VM_BACKEND").as_deref(), Ok("qemu"));
 
         let mut plan =
             match self.build_vm_launch_plan(&sandbox.id, needs_qemu, is_gpu, gpu_bdf.clone()) {
@@ -2322,22 +2324,15 @@ impl VmDriver {
             launcher_pid = child.id().unwrap_or(0),
                 "vm driver: launcher spawned"
         );
-        let shared = self.config.shared_supervisor.as_ref().filter(|_| {
-            matches!(
-                runtime_descriptor.transport,
-                SandboxTransport::RuntimeInitiatedUnix { .. }
-            )
-        });
-        let supervised = match shared {
-            // The shared supervisor serves the socket libkrun maps the
-            // guest's control vsock port to.
+        let supervised = match self.config.shared_supervisor.as_ref() {
+            // The shared supervisor serves the control endpoint (Unix socket
+            // for libkrun, host vsock port for QEMU).
             Some(shared) => {
                 crate::shared::launch(
                     shared,
                     &sandbox,
                     runtime_descriptor.clone(),
                     launch_authentication.supervisor.clone(),
-                    &control_socket,
                 )
                 .await
             }
@@ -3156,18 +3151,16 @@ impl VmDriver {
         // Remove this guard once the non-GPU QEMU launch path supports
         // emitting `pcie-root-port` + `vfio-pci` for arbitrary device
         // descriptors.
-        if plan.backend == VmBackend::Qemu && !is_gpu {
-            let offending_feature = plan
+        if plan.backend == VmBackend::Qemu
+            && !is_gpu
+            && plan
                 .required_backend_features
-                .iter()
-                .find(|feature| feature.requires_qemu())
-                .map_or("(explicit QEMU backend requirement)", |feature| {
-                    feature.as_str()
-                });
-            return Err(Status::failed_precondition(format!(
-                "vm lifecycle extension required '{offending_feature}', which resolves to the QEMU backend, \
-                 but non-GPU QEMU launch is not yet supported (pending PCI device transport)"
-            )));
+                .contains(&BackendFeature::PciPassthrough)
+        {
+            return Err(Status::failed_precondition(
+                "vm lifecycle extension required 'pci_passthrough', which resolves to the QEMU backend, \
+                 but non-GPU PCI passthrough launch is not yet supported (pending PCI device transport)",
+            ));
         }
         if plan.backend != VmBackend::Qemu && is_gpu {
             return Err(Status::failed_precondition(

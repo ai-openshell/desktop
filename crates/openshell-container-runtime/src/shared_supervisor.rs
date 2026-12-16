@@ -5,9 +5,11 @@
 //!
 //! The driver keeps building everything it builds for a dedicated supervisor
 //! (TLS material, runtime descriptor, auth bundle, main-process spec) and the
-//! sandbox runtime keeps dialing a per-sandbox Unix socket. `openshelld`
-//! implements this trait: it registers the sandbox with the shared supervisor
-//! and serves the socket, so the drivers need no gateway or supervisor types.
+//! sandbox runtime keeps dialing its control endpoint (a per-sandbox Unix
+//! socket for containers and libkrun VMs, or a guest-scoped host vsock port
+//! for QEMU VMs). `openshelld` implements this trait: it registers the sandbox
+//! with the shared supervisor and serves the control endpoint, so the drivers
+//! need no gateway or supervisor types.
 
 use std::fmt;
 use std::future::Future;
@@ -49,6 +51,17 @@ impl std::error::Error for SharedSupervisorError {}
 pub type SharedSupervisorFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, SharedSupervisorError>> + Send + 'a>>;
 
+/// Host-side control endpoint `openshelld` serves on behalf of the shared
+/// supervisor for one sandbox generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SharedControlEndpoint {
+    /// Per-sandbox Unix domain socket (Docker, Podman, libkrun).
+    Unix(PathBuf),
+    /// Host `AF_VSOCK` port restricted to connections from `guest_cid` (QEMU).
+    #[cfg(target_os = "linux")]
+    Vsock { guest_cid: u32, port: u32 },
+}
+
 /// One sandbox generation to place on the shared supervisor.
 pub struct SharedLaunch {
     pub sandbox_id: String,
@@ -85,18 +98,18 @@ pub trait SharedSupervisor: Send + Sync + fmt::Debug {
     /// for drivers that bind-mount it into the sandbox.
     fn prepare_socket_dir(&self, sandbox_id: &str) -> Result<PathBuf, SharedSupervisorError>;
 
-    /// Place `launch` on the shared supervisor and serve its runtime socket at
-    /// `socket_path`, atomically replacing any earlier generation of the same
+    /// Place `launch` on the shared supervisor and serve its runtime control
+    /// endpoint, atomically replacing any earlier generation of the same
     /// sandbox. Fails before the workload needs it, for example when the pool
     /// is full.
-    fn launch<'a>(
-        &'a self,
+    fn launch(
+        &self,
         launch: SharedLaunch,
-        socket_path: &'a Path,
-    ) -> SharedSupervisorFuture<'a, ()>;
+        endpoint: SharedControlEndpoint,
+    ) -> SharedSupervisorFuture<'_, ()>;
 
-    /// Stop supervising `sandbox_id` and stop serving its socket. The socket
-    /// directory stays so a stopped sandbox can start again.
+    /// Stop supervising `sandbox_id` and stop serving its control endpoint.
+    /// The socket directory stays so a stopped sandbox can start again.
     fn withdraw(&self, sandbox_id: &str);
 
     /// Withdraw a deleted sandbox and remove its socket directory if present.
@@ -118,6 +131,46 @@ pub fn validated_sandbox_path(
         )));
     }
     Ok(root.join(sandbox_id))
+}
+
+/// Per-user runtime state directory under `$XDG_RUNTIME_DIR/<name>`.
+///
+/// Falls back to a short UID-scoped temp path when `$XDG_RUNTIME_DIR` is unset,
+/// or when `max_bytes` is `Some(limit)` and the candidate exceeds `limit` (to
+/// keep nested Unix socket paths below the 108-byte `sun_path` limit).
+#[cfg(unix)]
+#[must_use]
+pub fn runtime_state_root(name: &str) -> PathBuf {
+    runtime_state_root_bounded(name, None)
+}
+
+/// Like [`runtime_state_root`], falling back to `/tmp/<name>-<uid>` when
+/// `$XDG_RUNTIME_DIR/<name>` would exceed `max_bytes`.
+#[cfg(unix)]
+#[must_use]
+pub fn runtime_state_root_bounded(name: &str, max_bytes: Option<usize>) -> PathBuf {
+    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
+        let candidate = PathBuf::from(dir).join(name);
+        if max_bytes.is_none_or(|limit| candidate.as_os_str().len() <= limit) {
+            return candidate;
+        }
+    }
+    let uid = nix::unistd::Uid::current().as_raw();
+    let fallback = std::env::temp_dir().join(format!("{name}-{uid}"));
+    if max_bytes.is_none_or(|limit| fallback.as_os_str().len() <= limit) {
+        return fallback;
+    }
+    PathBuf::from(format!("/tmp/{name}-{uid}"))
+}
+
+/// Create `path` (and missing parents) and explicitly enforce `mode`
+/// regardless of process umask.
+#[cfg(unix)]
+pub fn ensure_dir_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    std::fs::create_dir_all(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 /// Atomically write `contents` to `path` with mode `0600` using a unique

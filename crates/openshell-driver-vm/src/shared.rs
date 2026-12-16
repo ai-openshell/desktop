@@ -2,17 +2,16 @@
 
 use std::fs;
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use openshell_container_runtime::shared_supervisor::{
-    SharedLaunch, SharedSupervisor, SharedSupervisorError,
+    SharedControlEndpoint, SharedLaunch, SharedSupervisor, SharedSupervisorError,
 };
 use openshell_core::jwt::SupervisorAuthBundle;
 use openshell_core::proto::compute::v1::DriverSandbox;
 use openshell_core::sandbox_env::MainProcessConfig;
-use openshell_sandbox_backend::boundary_protocol::SandboxRuntimeDescriptor;
+use openshell_sandbox_backend::boundary_protocol::{SandboxRuntimeDescriptor, SandboxTransport};
 use tokio::process::Child;
 use tonic::Status;
 use tracing::warn;
@@ -93,14 +92,33 @@ pub fn status_from_shared_error(error: SharedSupervisorError) -> Status {
     }
 }
 
-/// Place a libkrun sandbox on the shared supervisor.
+fn control_endpoint(transport: &SandboxTransport) -> Result<SharedControlEndpoint, Status> {
+    match transport {
+        SandboxTransport::RuntimeInitiatedUnix { socket_path } => {
+            Ok(SharedControlEndpoint::Unix(socket_path.clone()))
+        }
+        #[cfg(target_os = "linux")]
+        SandboxTransport::RuntimeInitiatedVsock { guest_cid, port } => {
+            Ok(SharedControlEndpoint::Vsock {
+                guest_cid: *guest_cid,
+                port: *port,
+            })
+        }
+        _ => Err(Status::failed_precondition(
+            "VM sandbox transport is not supported by the shared supervisor",
+        )),
+    }
+}
+
+/// Place a VM sandbox (libkrun Unix socket or QEMU vsock) on the shared
+/// supervisor.
 pub async fn launch(
     shared: &Arc<dyn SharedSupervisor>,
     sandbox: &DriverSandbox,
     runtime_descriptor: SandboxRuntimeDescriptor,
     auth: SupervisorAuthBundle,
-    control_socket: &Path,
 ) -> Result<SandboxSupervision, Status> {
+    let endpoint = control_endpoint(&runtime_descriptor.transport)?;
     let main_process_spec = MainProcessConfig::encode_driver_spec(sandbox.spec.as_ref())
         .map_err(|error| Status::internal(format!("encode main process spec: {error}")))?;
     let container_image = sandbox
@@ -120,7 +138,7 @@ pub async fn launch(
                 workdir: Some("/sandbox".to_string()),
                 container_image,
             },
-            control_socket,
+            endpoint,
         )
         .await
         .map_err(status_from_shared_error)?;
@@ -128,4 +146,39 @@ pub async fn launch(
         supervisor: Arc::clone(shared),
         sandbox_id: sandbox.id.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn control_endpoint_maps_libkrun_unix_and_qemu_vsock() {
+        let unix = control_endpoint(&SandboxTransport::RuntimeInitiatedUnix {
+            socket_path: PathBuf::from("/tmp/os-test/sb/control.sock"),
+        })
+        .expect("libkrun runtime-initiated unix transport is supported");
+        assert_eq!(
+            unix,
+            SharedControlEndpoint::Unix(PathBuf::from("/tmp/os-test/sb/control.sock"))
+        );
+
+        #[cfg(target_os = "linux")]
+        {
+            let vsock = control_endpoint(&SandboxTransport::RuntimeInitiatedVsock {
+                guest_cid: 4,
+                port: 5504,
+            })
+            .expect("QEMU runtime-initiated vsock transport is supported on Linux");
+            assert_eq!(
+                vsock,
+                SharedControlEndpoint::Vsock {
+                    guest_cid: 4,
+                    port: 5504,
+                }
+            );
+        }
+    }
 }

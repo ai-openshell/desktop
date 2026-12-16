@@ -53,9 +53,10 @@ openshell-supervisor-process = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
+libc = { version = "0.2", optional = true }
 openshell-supervisor-control = { workspace = true, optional = true }
-rustix = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
+socket2 = { version = "0.6", optional = true }
 
 [features]
 default = [
@@ -79,9 +80,10 @@ supervisor = [
     "dep:openshell-supervisor-process",
     "dep:serde_json",
     "dep:tracing-subscriber",
+    "dep:libc",
     "dep:openshell-supervisor-control",
-    "dep:rustix",
     "dep:serde",
+    "dep:socket2",
 ]
 telemetry = [
     "openshell-core/telemetry",

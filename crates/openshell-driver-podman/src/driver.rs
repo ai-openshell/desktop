@@ -899,6 +899,24 @@ impl PodmanComputeDriver {
         Ok(identities)
     }
 
+    fn is_shared_control_mount(
+        &self,
+        labels: &HashMap<String, String>,
+        mount: &serde_json::Value,
+    ) -> bool {
+        let Some(shared) = self.config.shared_supervisor.as_deref() else {
+            return false;
+        };
+        mount["Destination"].as_str() == Some(crate::isolation::CONTROL_ROOT)
+            && mount["RW"].as_bool() == Some(false)
+            && labels
+                .get(LABEL_SANDBOX_ID)
+                .and_then(|id| shared.socket_dir(id).ok())
+                .is_some_and(|dir| {
+                    mount["Source"].as_str() == Some(dir.display().to_string().as_str())
+                })
+    }
+
     /// Create a sandbox container.
     async fn admit_container_resources(&self, id: &str) -> Result<(), ComputeDriverError> {
         if self.config.allow_driver_config && !self.config.resource_admission.enabled {
@@ -1004,22 +1022,7 @@ impl PodmanComputeDriver {
                             .map(String::as_str)
                             == mount["Source"].as_str() => {}
                 // The driver-owned socket directory of the shared supervisor.
-                Some("bind")
-                    if mount["Destination"].as_str() == Some(crate::isolation::CONTROL_ROOT)
-                        && mount["RW"].as_bool() == Some(false)
-                        && self
-                            .config
-                            .shared_supervisor
-                            .as_deref()
-                            .is_some_and(|shared| {
-                                labels
-                                    .get(LABEL_SANDBOX_ID)
-                                    .and_then(|id| shared.socket_dir(id).ok())
-                                    .is_some_and(|dir| {
-                                        mount["Source"].as_str()
-                                            == Some(dir.display().to_string().as_str())
-                                    })
-                            }) => {}
+                Some("bind") if self.is_shared_control_mount(labels, mount) => {}
                 _ => self
                     .config
                     .resource_admission

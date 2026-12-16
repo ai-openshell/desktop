@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use openshell_container_runtime::shared_supervisor::{
-    SharedLaunch, SharedSupervisor, SharedSupervisorError,
+    SharedControlEndpoint, SharedLaunch, SharedSupervisor, SharedSupervisorError, ensure_dir_mode,
 };
 use openshell_core::proto::compute::v1::DriverSandbox;
 use tonic::Status;
@@ -58,14 +58,14 @@ pub async fn launch(
     let relative = Path::new(BOUNDARY_SOCKET_MOUNT_PATH)
         .strip_prefix(BOUNDARY_CONTROL_MOUNT_PATH)
         .map_err(|_| Status::internal("Docker control socket is outside its mount"))?;
-    let socket_path = shared
+    let socket_dir = shared
         .prepare_socket_dir(&sandbox.id)
-        .map_err(status_from_shared_error)?
-        .join(relative);
-    if let Some(parent) = socket_path.parent() {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::create_dir_all(parent)
-            .and_then(|()| std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o711)))
+        .map_err(status_from_shared_error)?;
+    let socket_path = socket_dir.join(relative);
+    if let Some(parent) = socket_path.parent()
+        && parent != socket_dir
+    {
+        ensure_dir_mode(parent, 0o711)
             .map_err(|error| Status::internal(format!("prepare shared socket dir: {error}")))?;
     }
 
@@ -80,7 +80,7 @@ pub async fn launch(
                 workdir: Some(workspace_root.trim().to_string()),
                 container_image: sandbox_image(sandbox).unwrap_or_default(),
             },
-            &socket_path,
+            SharedControlEndpoint::Unix(socket_path),
         )
         .await
         .map_err(status_from_shared_error)?;

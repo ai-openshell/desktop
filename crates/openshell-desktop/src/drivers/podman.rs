@@ -127,14 +127,13 @@ impl ComputeDriverFactory for PodmanFactory {
         .await?;
         let use_in_process = shared.is_some();
         let driver = self.build_driver(&context, config, shared).await?;
-        if use_in_process {
-            Ok(crate::drivers::in_process(
-                std::sync::Arc::new(ComputeDriverService::new(driver)),
-                false,
-            ))
-        } else {
-            Ok((serve_grpc(driver), None))
-        }
+        Ok(crate::drivers::finish_driver_instance(
+            driver,
+            use_in_process,
+            false,
+            ComputeDriverService::new,
+            serve_grpc,
+        ))
     }
 }
 

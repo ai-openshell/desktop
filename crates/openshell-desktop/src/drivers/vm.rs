@@ -139,14 +139,13 @@ impl ComputeDriverFactory for VmFactory {
         .await?;
         let use_in_process = shared.is_some();
         let driver = self.build_driver(&context, settings, shared).await?;
-        if use_in_process {
-            Ok(crate::drivers::in_process(
-                std::sync::Arc::new(driver),
-                false,
-            ))
-        } else {
-            Ok((serve_grpc(driver), None))
-        }
+        Ok(crate::drivers::finish_driver_instance(
+            driver,
+            use_in_process,
+            false,
+            std::convert::identity,
+            serve_grpc,
+        ))
     }
 }
 

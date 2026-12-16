@@ -9,12 +9,11 @@
 //! leaking storage concerns into the cross-driver [`SharedSupervisor`] trait.
 
 use std::fmt;
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use openshell_container_runtime::shared_supervisor::{
-    SharedLaunch, SharedSupervisor, SharedSupervisorError, validated_sandbox_path,
-    write_private_file_atomic,
+    SharedControlEndpoint, SharedLaunch, SharedSupervisor, SharedSupervisorError, ensure_dir_mode,
+    runtime_state_root, validated_sandbox_path, write_private_file_atomic,
 };
 use openshell_core::ComputeDriverError;
 use openshell_core::jwt::{SandboxLaunchAuthentication, SupervisorAuthBundle};
@@ -25,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::driver::PodmanComputeDriver;
 use crate::isolation::RestartMetadata;
 
+const STATE_DIR_NAME: &str = "openshell-podman-shared";
 const LAUNCH_FILE: &str = "launch.json";
 /// The runtime dials this socket below the bind-mounted control directory.
 pub const SOCKET_NAME: &str = "control.sock";
@@ -60,29 +60,15 @@ pub fn driver_error(error: SharedSupervisorError) -> ComputeDriverError {
     }
 }
 
-fn state_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {
-        return PathBuf::from(dir).join("openshell-podman-shared");
-    }
-    std::env::temp_dir().join(format!(
-        "openshell-podman-shared-{}",
-        rustix::process::getuid().as_raw()
-    ))
-}
-
-fn ensure_private_dir(path: &Path) -> Result<(), ComputeDriverError> {
-    std::fs::create_dir_all(path)
-        .and_then(|()| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)))
-        .map_err(|error| {
-            ComputeDriverError::Message(format!("prepare {}: {error}", path.display()))
-        })
-}
-
 fn launch_record_path(sandbox_id: &str) -> Result<PathBuf, ComputeDriverError> {
-    let root = state_root();
-    ensure_private_dir(&root)?;
+    let root = runtime_state_root(STATE_DIR_NAME);
+    ensure_dir_mode(&root, 0o700).map_err(|error| {
+        ComputeDriverError::Message(format!("prepare {}: {error}", root.display()))
+    })?;
     let dir = validated_sandbox_path(&root, sandbox_id).map_err(driver_error)?;
-    ensure_private_dir(&dir)?;
+    ensure_dir_mode(&dir, 0o700).map_err(|error| {
+        ComputeDriverError::Message(format!("prepare {}: {error}", dir.display()))
+    })?;
     Ok(dir.join(LAUNCH_FILE))
 }
 
@@ -100,7 +86,7 @@ impl StoredLaunch {
 
     /// The record of the sandbox's current generation.
     pub(crate) fn load(sandbox_id: &str) -> Result<Self, ComputeDriverError> {
-        let root = state_root();
+        let root = runtime_state_root(STATE_DIR_NAME);
         let path = validated_sandbox_path(&root, sandbox_id)
             .map_err(driver_error)?
             .join(LAUNCH_FILE);
@@ -117,7 +103,7 @@ impl StoredLaunch {
 
     /// Remove any stored launch record for a deleted or aborted sandbox.
     pub(crate) fn forget(sandbox_id: &str) {
-        if let Ok(dir) = validated_sandbox_path(&state_root(), sandbox_id) {
+        if let Ok(dir) = validated_sandbox_path(&runtime_state_root(STATE_DIR_NAME), sandbox_id) {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
@@ -143,7 +129,7 @@ impl StoredLaunch {
                     workdir: Some(self.workdir),
                     container_image: self.container_image,
                 },
-                &socket_path,
+                SharedControlEndpoint::Unix(socket_path),
             )
             .await
             .map_err(driver_error)

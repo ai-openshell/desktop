@@ -78,8 +78,7 @@ pub fn shared_supervisor_eligible(
 /// Returns `Ok(None)` to keep a dedicated supervisor per sandbox when gateway
 /// TLS is disabled (the supervisor token travels only over TLS), when the
 /// driver configures features not yet supported by shared mode (upstream proxy,
-/// additional CA bundles, provider SPIFFE sockets, or supervisor OTLP export),
-/// or on non-Linux builds.
+/// provider SPIFFE sockets, or supervisor OTLP export), or on non-Linux builds.
 #[cfg(all(target_os = "linux", feature = "supervisor"))]
 pub async fn start_shared_supervisor(
     context: &ComputeDriverBuildContext<'_>,
@@ -88,11 +87,21 @@ pub async fn start_shared_supervisor(
 ) -> Result<Option<Arc<dyn SharedSupervisor>>> {
     if !context.gateway_tls_enabled()
         || requires_dedicated_supervisor
-        || context.network_trust_bundle().is_some()
         || context.otlp_config().is_some()
     {
         return Ok(None);
     }
+    let additional_ca_bundle = context
+        .network_trust_bundle()
+        .map(|bundle| {
+            std::fs::read_to_string(bundle.artifact_path()).map_err(|error| {
+                Error::execution(format!(
+                    "read additional CA bundle {}: {error}",
+                    bundle.artifact_path().display()
+                ))
+            })
+        })
+        .transpose()?;
     let address = context.gateway_bind_address();
     let host = if address.ip().is_unspecified() {
         "127.0.0.1".to_string()
@@ -106,6 +115,7 @@ pub async fn start_shared_supervisor(
         crate::shared_supervisor::SharedSupervisorStartConfig {
             gateway_endpoint: format!("https://{host}:{}", address.port()),
             tls_ca: context.guest_tls_ca().map(std::path::Path::to_path_buf),
+            additional_ca_bundle,
             log_level: context.gateway_log_level().to_string(),
             ipv6_egress,
         },
@@ -123,25 +133,33 @@ pub async fn start_shared_supervisor(
     Ok(None)
 }
 
-/// Register `driver` in the gateway process, which the pinned gateway
-/// requires before it shares its supervisor coordinator with a driver.
-pub fn in_process<D>(
-    driver: Arc<D>,
+/// Expose a built driver either directly in-process (required when sharing the
+/// gateway's supervisor coordinator) or over an in-process gRPC channel.
+pub fn finish_driver_instance<D, S, F>(
+    driver: D,
+    use_in_process: bool,
     supports_configuration_updates: bool,
+    into_service: impl FnOnce(D) -> S,
+    serve_grpc: F,
 ) -> (
     ComputeDriverInstance,
     Option<SharedComputeDriverConfigurationUpdates>,
 )
 where
-    D: openshell_core::compute::ComputeDriver<WatchSandboxesStream = DriverWatchStream>
+    S: openshell_core::compute::ComputeDriver<WatchSandboxesStream = DriverWatchStream>
         + Send
         + Sync
         + 'static,
+    F: FnOnce(D) -> ComputeDriverInstance,
 {
+    if !use_in_process {
+        return (serve_grpc(driver), None);
+    }
+    let service = Arc::new(into_service(driver));
     let updates: Option<SharedComputeDriverConfigurationUpdates> = supports_configuration_updates
         .then(|| {
-            let coerced: SharedComputeDriverConfigurationUpdates = driver.clone();
+            let coerced: SharedComputeDriverConfigurationUpdates = service.clone();
             coerced
         });
-    (ComputeDriverInstance::InProcess(driver), updates)
+    (ComputeDriverInstance::InProcess(service), updates)
 }

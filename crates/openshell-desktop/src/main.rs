@@ -23,7 +23,7 @@ fn main() -> Result<()> {
 
     #[cfg(all(target_os = "linux", feature = "supervisor"))]
     if std::env::var_os(openshell_desktop::shared_supervisor::CHILD_ENV).is_some() {
-        return openshell_desktop::supervisor::run_shared_from_stdin();
+        return openshell_desktop::shared_supervisor::run_shared_from_stdin();
     }
 
     #[cfg(feature = "supervisor")]

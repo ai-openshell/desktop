@@ -121,14 +121,13 @@ impl ComputeDriverFactory for DockerFactory {
         .await?;
         let use_in_process = shared.is_some();
         let driver = self.build_driver(&context, config, shared).await?;
-        if use_in_process {
-            Ok(crate::drivers::in_process(
-                std::sync::Arc::new(driver),
-                true,
-            ))
-        } else {
-            Ok((serve_grpc(driver), None))
-        }
+        Ok(crate::drivers::finish_driver_instance(
+            driver,
+            use_in_process,
+            true,
+            std::convert::identity,
+            serve_grpc,
+        ))
     }
 }
 
