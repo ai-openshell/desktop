@@ -56,6 +56,13 @@ fn check_availability(
     if let Err(reason) = validate_kernel_path(kernel_path) {
         return DriverDetection::Unavailable(reason);
     }
+    check_sandbox_runtime(sandbox_runtime_path)
+}
+
+/// The sandbox binary and host checks that follow the kernel check. The kernel
+/// format check depends on the host architecture, so tests exercise this part
+/// without a kernel.
+fn check_sandbox_runtime(sandbox_runtime_path: Option<&std::path::Path>) -> DriverDetection {
     if let Err(reason) = validate_sandbox_runtime_path(sandbox_runtime_path) {
         return DriverDetection::Unavailable(reason);
     }
@@ -292,13 +299,10 @@ mod tests {
     #[test]
     fn the_driver_is_unavailable_when_the_sandbox_binary_is_unusable() {
         let dir = tempfile::tempdir().unwrap();
-        let kernel = dir.path().join("bzImage");
-        std::fs::write(&kernel, b"kernel").unwrap();
         let script = dir.path().join("openshell-sandbox");
         std::fs::write(&script, b"#!/bin/sh\n").unwrap();
 
-        let DriverDetection::Unavailable(reason) = check_availability(Some(&kernel), Some(&script))
-        else {
+        let DriverDetection::Unavailable(reason) = check_sandbox_runtime(Some(&script)) else {
             panic!("a non-ELF sandbox binary must make the driver unavailable");
         };
         assert!(reason.contains("sandbox_runtime_path"), "{reason}");
