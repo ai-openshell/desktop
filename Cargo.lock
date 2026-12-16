@@ -2413,9 +2413,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.12.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -3690,6 +3690,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ml-dsa"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38e28827319205698f363692c269e81a627ed8a4817b0e2e94e26a062c39614f"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "pkcs8 0.11.0",
+ "shake",
+ "signature 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "ml-kem"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3702,6 +3718,7 @@ dependencies = [
  "rand_core 0.10.1",
  "sha3",
  "shake",
+ "zeroize",
 ]
 
 [[package]]
@@ -3713,6 +3730,7 @@ dependencies = [
  "ctutils",
  "hybrid-array",
  "num-traits",
+ "zeroize",
 ]
 
 [[package]]
@@ -4025,7 +4043,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "openshell-binary-identity"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "libc",
  "openshell-crypto",
@@ -4035,7 +4053,7 @@ dependencies = [
 [[package]]
 name = "openshell-bootstrap"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "bytes",
  "miette",
@@ -4063,7 +4081,7 @@ dependencies = [
 [[package]]
 name = "openshell-core"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4109,7 +4127,7 @@ dependencies = [
 [[package]]
 name = "openshell-credential-issuer"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -4141,7 +4159,7 @@ dependencies = [
 [[package]]
 name = "openshell-crypto"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "aws-lc-rs",
  "jsonwebtoken",
@@ -4206,7 +4224,7 @@ dependencies = [
 [[package]]
 name = "openshell-driver-db-credstore"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4264,7 +4282,7 @@ dependencies = [
 [[package]]
 name = "openshell-driver-kubernetes-secrets"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "clap",
  "futures",
@@ -4285,7 +4303,7 @@ dependencies = [
 [[package]]
 name = "openshell-driver-launch"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "http",
  "prost",
@@ -4346,7 +4364,7 @@ dependencies = [
 [[package]]
 name = "openshell-driver-sdk"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "http",
  "libc",
@@ -4365,7 +4383,7 @@ dependencies = [
 [[package]]
 name = "openshell-driver-vault"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "clap",
  "futures",
@@ -4441,7 +4459,7 @@ dependencies = [
 [[package]]
 name = "openshell-extension-core"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "h2",
  "hyper",
@@ -4456,7 +4474,7 @@ dependencies = [
 [[package]]
 name = "openshell-gateway-interceptors"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "json-patch 1.4.0",
  "metrics",
@@ -4476,7 +4494,7 @@ dependencies = [
 [[package]]
 name = "openshell-isolation-interface"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "openshell-core",
  "serde",
@@ -4488,7 +4506,7 @@ dependencies = [
 [[package]]
 name = "openshell-ocsf"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "jiff 1.0.3",
  "serde",
@@ -4502,7 +4520,7 @@ dependencies = [
 [[package]]
 name = "openshell-otel"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4536,7 +4554,7 @@ dependencies = [
 [[package]]
 name = "openshell-otel-test-support"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "bytes",
  "http",
@@ -4562,7 +4580,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "hickory-proto",
  "miette",
@@ -4577,7 +4595,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy-runtime-interface"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "glob",
  "globset",
@@ -4596,7 +4614,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy-schema"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "miette",
  "noyalib",
@@ -4609,7 +4627,7 @@ dependencies = [
 [[package]]
 name = "openshell-prover"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "glob",
  "include_dir",
@@ -4624,7 +4642,7 @@ dependencies = [
 [[package]]
 name = "openshell-providers"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "glob",
  "noyalib",
@@ -4640,7 +4658,7 @@ dependencies = [
 [[package]]
 name = "openshell-sandbox-backend"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4672,7 +4690,7 @@ dependencies = [
 [[package]]
 name = "openshell-server"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4765,7 +4783,7 @@ dependencies = [
 [[package]]
 name = "openshell-spiffe"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -4776,7 +4794,7 @@ dependencies = [
 [[package]]
 name = "openshell-spire"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "async-trait",
  "http",
@@ -4798,7 +4816,7 @@ dependencies = [
 [[package]]
 name = "openshell-supervisor"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "async-trait",
  "axum",
@@ -4853,7 +4871,7 @@ dependencies = [
 [[package]]
 name = "openshell-supervisor-control"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "openshell-core",
  "openshell-otel",
@@ -4871,7 +4889,7 @@ dependencies = [
 [[package]]
 name = "openshell-supervisor-middleware"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "futures",
  "miette",
@@ -4889,7 +4907,7 @@ dependencies = [
 [[package]]
 name = "openshell-supervisor-middleware-builtins"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "async-trait",
  "miette",
@@ -4906,7 +4924,7 @@ dependencies = [
 [[package]]
 name = "openshell-supervisor-network"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "apollo-parser",
  "async-trait",
@@ -4967,7 +4985,7 @@ dependencies = [
 [[package]]
 name = "openshell-supervisor-process"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4997,7 +5015,7 @@ dependencies = [
 [[package]]
 name = "openshell-vfio"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=da1427c2033f089bcbd47ffb801fd671cd458bfa#da1427c2033f089bcbd47ffb801fd671cd458bfa"
+source = "git+https://github.com/ai-openshell/openshell?rev=a1efbb3839b857683b4602704b532e02757537a5#a1efbb3839b857683b4602704b532e02757537a5"
 dependencies = [
  "serde",
  "serde_json",
@@ -6212,9 +6230,9 @@ dependencies = [
 
 [[package]]
 name = "russh"
-version = "0.65.4"
+version = "0.66.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "569d8c45e20c123af2fc5ecb4803fde0a98572449ba4c24ed97741d7b02fedf7"
+checksum = "daed56b842057c1756c96e7149c7bdf2088aea1a6455ea08b68d4e4a4a24be37"
 dependencies = [
  "aes",
  "aws-lc-rs",
@@ -6282,9 +6300,9 @@ dependencies = [
 
 [[package]]
 name = "russh-cryptovec"
-version = "0.62.0"
+version = "0.66.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3aec6cb630dbe85d72ffd7bcd95f07e1bd69f9f270ee8adfa1afe443a6331438"
+checksum = "2268368917138c15d6f4105abe15662d9cf4faf02cafa72c0690ddea7e9f0351"
 dependencies = [
  "log",
  "nix 0.31.4",
@@ -6294,14 +6312,14 @@ dependencies = [
 
 [[package]]
 name = "russh-util"
-version = "0.52.0"
+version = "0.66.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "668424a5dde0bcb45b55ba7de8476b93831b4aa2fa6947e145f3b053e22c60b6"
+checksum = "39f57502a1b07a682f5591d8b3d89cccbd88c7d0984cc777d5f12295cad55603"
 dependencies = [
- "chrono",
  "tokio",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "web-time",
 ]
 
 [[package]]
@@ -6951,6 +6969,9 @@ name = "sponge-cursor"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "sqlx"
@@ -7127,9 +7148,9 @@ dependencies = [
 
 [[package]]
 name = "ssh-cipher"
-version = "0.3.0"
+version = "0.4.0-rc.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d801accda99469cde6d73da741422610fdf6508a72d9a69d1b55cb241c720597"
+checksum = "10ea83b52338eaa0a55ee94b6bbb09d37c578f2d81879b4e9a80f759e11d415e"
 dependencies = [
  "aead",
  "aes",
@@ -7145,9 +7166,9 @@ dependencies = [
 
 [[package]]
 name = "ssh-encoding"
-version = "0.3.0"
+version = "0.4.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b54d0ed0498daf3f78d82e00e28c8eec9d75a067c4cfbcc7a0f7d0f4077749e"
+checksum = "eba1ca56f98e11d505435cff13941addebb68aa2a324e74cb17101897bc4db6e"
 dependencies = [
  "base64ct",
  "bytes",
@@ -7160,9 +7181,9 @@ dependencies = [
 
 [[package]]
 name = "ssh-key"
-version = "0.7.0-rc.12"
+version = "0.7.0-rc.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0701b552e6bd8f13a6e07bde25307c32d7daad80a79b65832d110c0416e7b638"
+checksum = "2ab2552014ed24ac5428e40ff546eb8eab78bd5107899295de1811fde40823da"
 dependencies = [
  "argon2",
  "bcrypt-pbkdf",
@@ -7170,6 +7191,7 @@ dependencies = [
  "ed25519-dalek",
  "hex",
  "hmac 0.13.0",
+ "ml-dsa",
  "p256",
  "p384",
  "p521",
@@ -7351,7 +7373,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
