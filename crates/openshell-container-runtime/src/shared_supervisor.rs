@@ -216,11 +216,9 @@ pub fn validate_owned_dir(path: &Path) -> std::io::Result<()> {
 ///
 /// Prefers a trusted per-user parent (`$XDG_RUNTIME_DIR`, or
 /// `$XDG_STATE_HOME` / `$HOME/.local/state` when `max_bytes` is `None`) before
-/// falling back to a shared temp directory.
-///
-/// When falling back to a shared temp parent, foreign-owned entries or
-/// symlinks at the predictable UID-scoped path are rejected without modifying
-/// them and an atomically created private directory is used instead.
+/// falling back to the deterministic UID-scoped temp directory. Rejects
+/// foreign-owned entries or symlinks without modifying them so retained
+/// mounts and launch records never split across unstable fallback paths.
 #[cfg(unix)]
 pub fn prepare_runtime_state_root(
     name: &str,
@@ -293,72 +291,8 @@ fn prepare_runtime_state_root_with(
     };
 
     let predictable = base.join(&predictable_name);
-    if ensure_dir_mode_for_uid(&predictable, mode, expected_uid).is_ok() {
-        return Ok(predictable);
-    }
-
-    create_private_temp_dir(base, name, expected_uid, mode, max_bytes)
-}
-
-#[cfg(unix)]
-fn create_private_temp_dir(
-    base: &Path,
-    name: &str,
-    expected_uid: u32,
-    mode: u32,
-    max_bytes: Option<usize>,
-) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::DirBuilderExt as _;
-
-    for _ in 0..16 {
-        let suffix = random_u32();
-        let candidate = base.join(format!("{name}-{expected_uid}-{suffix:08x}"));
-        if let Some(limit) = max_bytes
-            && candidate.as_os_str().len() > limit
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "private fallback state root {} exceeds {limit}-byte limit",
-                    candidate.display()
-                ),
-            ));
-        }
-        match std::fs::DirBuilder::new().mode(mode).create(&candidate) {
-            Ok(()) => {
-                let dir = validate_owned_dir_for_uid(&candidate, expected_uid)?;
-                fchmod_dir(&dir, mode)?;
-                return Ok(candidate);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        format!(
-            "could not allocate a private state root under {}",
-            base.display()
-        ),
-    ))
-}
-
-#[cfg(unix)]
-fn random_u32() -> u32 {
-    use std::hash::{BuildHasher as _, Hasher as _};
-    use std::io::Read as _;
-
-    let mut bytes = [0_u8; 4];
-    if let Ok(mut urandom) = std::fs::File::open("/dev/urandom")
-        && urandom.read_exact(&mut bytes).is_ok()
-    {
-        return u32::from_ne_bytes(bytes);
-    }
-    let hasher = std::collections::hash_map::RandomState::new().build_hasher();
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        hasher.finish() as u32
-    }
+    ensure_dir_mode_for_uid(&predictable, mode, expected_uid)?;
+    Ok(predictable)
 }
 
 #[cfg(unix)]
@@ -607,7 +541,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn prepare_runtime_state_root_allocates_private_fallback_when_predictable_path_is_squatted() {
+    fn prepare_runtime_state_root_rejects_squatted_predictable_path_without_modifying_target() {
         use std::os::unix::fs::{PermissionsExt as _, symlink};
 
         let base =
@@ -622,13 +556,8 @@ mod tests {
         let squatted = base.join(format!("os-s-{uid}"));
         symlink(&target, &squatted).unwrap();
 
-        let prepared =
-            prepare_runtime_state_root_with("os-s", 0o711, None, None, None, &base, uid).unwrap();
-        assert_ne!(prepared, squatted);
-        assert!(prepared.starts_with(&base));
-        assert_eq!(
-            std::fs::metadata(&prepared).unwrap().permissions().mode() & 0o777,
-            0o711
+        assert!(
+            prepare_runtime_state_root_with("os-s", 0o711, None, None, None, &base, uid).is_err()
         );
         assert_eq!(
             std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,

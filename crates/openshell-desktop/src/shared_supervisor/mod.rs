@@ -20,6 +20,7 @@ mod proxy;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -73,6 +74,7 @@ pub struct DesktopSharedSupervisor {
     runtime_address: watch::Receiver<Option<SocketAddr>>,
     child_control: watch::Receiver<Option<Arc<ChildControl>>>,
     socket_root: PathBuf,
+    token_file: PathBuf,
     additional_ca_bundle: Option<String>,
     instances: Mutex<HashMap<String, Instance>>,
     stop: watch::Sender<bool>,
@@ -89,6 +91,7 @@ impl std::fmt::Debug for DesktopSharedSupervisor {
 impl Drop for DesktopSharedSupervisor {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
+        let _ = std::fs::remove_file(&self.token_file);
         let instances = std::mem::take(
             &mut *self
                 .instances
@@ -108,6 +111,8 @@ impl DesktopSharedSupervisor {
         supervision: SharedSupervision,
         config: SharedSupervisorStartConfig,
     ) -> Result<Self> {
+        static TOKEN_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+
         let root = prepare_runtime_state_root(
             SHARED_SUPERVISOR_STATE_DIR_NAME,
             0o711,
@@ -128,7 +133,8 @@ impl DesktopSharedSupervisor {
                 .map_err(|error| Error::execution(format!("prepare {}: {error}", dir.display())))?;
         }
 
-        let token_file = private.join("supervisor-token");
+        let seq = TOKEN_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let token_file = private.join(format!("supervisor-token-{}-{seq}", std::process::id()));
         let exe = std::env::current_exe()
             .map_err(|error| Error::execution(format!("resolve openshelld path: {error}")))?;
         let (stop, stopped) = watch::channel(false);
@@ -161,7 +167,11 @@ impl DesktopSharedSupervisor {
         {
             warn!(%error, "could not write initial shared supervisor token");
         }
-        tokio::spawn(write_tokens(credentials, token_file, stopped.clone()));
+        tokio::spawn(write_tokens(
+            credentials,
+            token_file.clone(),
+            stopped.clone(),
+        ));
 
         let initial = spec.spawn_and_wait_ready().await?;
         let runtime_address = initial.runtime_address;
@@ -179,6 +189,7 @@ impl DesktopSharedSupervisor {
             runtime_address: addr_rx,
             child_control: control_rx,
             socket_root,
+            token_file,
             additional_ca_bundle: config.additional_ca_bundle,
             instances: Mutex::new(HashMap::new()),
             stop,
@@ -318,12 +329,17 @@ impl SharedSupervisor for DesktopSharedSupervisor {
                 return Ok(true);
             };
             // Keep the control endpoint open while the shared supervisor stops
-            // the workload and receives any guest flush acknowledgment.
-            self.supervision.withdraw(&instance.route);
+            // the workload and receives any guest flush acknowledgment. Queue
+            // the removal waiter before withdrawing so the child observes the
+            // hosted route before reconciliation removes it.
             let control = self.child_control.borrow().clone();
-            let confirmed = match control {
-                Some(control) => control.wait_removed(instance.route, grace).await,
-                None => false,
+            let waiter = control
+                .as_ref()
+                .and_then(|control| control.begin_wait_removed(instance.route.clone()));
+            self.supervision.withdraw(&instance.route);
+            let confirmed = match (control, waiter) {
+                (Some(control), Some((id, rx))) => control.finish_wait_removed(id, rx, grace).await,
+                _ => false,
             };
             instance.proxy.stop();
             info!(

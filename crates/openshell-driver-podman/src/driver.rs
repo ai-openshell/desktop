@@ -1638,14 +1638,23 @@ impl PodmanComputeDriver {
                     }
                     // Supervisor-only trust reconciliation reuses the stopped
                     // workload container together with its volumes, secrets,
-                    // and workspace data. Only the supervisor is replaced.
-                    let workload_id = if let Some(existing) = existing_workload_container_id {
-                        existing.to_string()
-                    } else {
-                        let id = self.client.create_typed_container(&specs.workload).await?;
-                        created_workload = Some(id.clone());
-                        id
-                    };
+                    // and workspace data. Only the supervisor is replaced,
+                    // preserving whichever control transport the retained
+                    // workload was originally created with.
+                    let (workload_id, use_shared) =
+                        if let Some(existing) = existing_workload_container_id {
+                            let inspect = self.client.inspect_container(existing).await?;
+                            let transport =
+                                self.control_transport_for_container(&sandbox.id, &inspect)?;
+                            (
+                                existing.to_string(),
+                                transport == PodmanControlTransport::SharedBind,
+                            )
+                        } else {
+                            let id = self.client.create_typed_container(&specs.workload).await?;
+                            created_workload = Some(id.clone());
+                            (id, self.config.shared_supervisor.is_some())
+                        };
                     self.client.verify_isolation_fence(&workload_id).await?;
                     self.admit_container_resources(&workload_id).await?;
                     let child_env = podman_child_environment(sandbox, &resolved_image.environment);
@@ -1684,9 +1693,7 @@ impl PodmanComputeDriver {
                             archives.channel,
                         )
                         .await?;
-                    if self.config.shared_supervisor.is_none()
-                        && let Some(control) = archives.control
-                    {
+                    if !use_shared && let Some(control) = archives.control {
                         self.client
                             .copy_to_container(
                                 &workload_id,
@@ -1700,7 +1707,7 @@ impl PodmanComputeDriver {
                             .copy_to_container(&workload_id, "/sandbox", archives.workspace)
                             .await?;
                     }
-                    if let Some(shared) = self.config.shared_supervisor.as_deref() {
+                    if use_shared && let Some(shared) = self.config.shared_supervisor.as_deref() {
                         let state_root = self.shared_state_root()?;
                         let launch = crate::shared::StoredLaunch {
                             restart: archives.restart_metadata,

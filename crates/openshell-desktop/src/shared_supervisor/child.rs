@@ -80,8 +80,9 @@ pub struct ChildControl {
 }
 
 impl ChildControl {
-    /// Wait up to `grace` for the child to confirm orderly removal of `route`.
-    pub async fn wait_removed(&self, route: String, grace: Duration) -> bool {
+    /// Queue a removal waiter on the child before withdrawing the route so the
+    /// child observes the hosted route before reconciliation removes it.
+    pub fn begin_wait_removed(&self, route: String) -> Option<(u64, oneshot::Receiver<bool>)> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending
@@ -97,8 +98,19 @@ impl ChildControl {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&id);
-            return false;
+            return None;
         }
+        Some((id, rx))
+    }
+
+    /// Wait up to `grace` for a queued removal waiter to confirm orderly
+    /// teardown of its route.
+    pub async fn finish_wait_removed(
+        &self,
+        id: u64,
+        rx: oneshot::Receiver<bool>,
+        grace: Duration,
+    ) -> bool {
         if let Ok(Ok(confirmed)) = tokio::time::timeout(grace, rx).await {
             confirmed
         } else {
@@ -458,9 +470,10 @@ async fn wait_for_route_removed(
     route: &str,
 ) -> bool {
     let mut changes = host.changes();
+    let mut observed = false;
     loop {
         match host.status(route) {
-            None => return true,
+            None => return observed,
             Some(status) if status.phase.is_terminal() => {
                 return matches!(status.phase, SandboxInstancePhaseReport::Exited { .. });
             }
@@ -474,14 +487,54 @@ async fn wait_for_route_removed(
                             SandboxInstancePhaseReport::Exited { .. }
                         )
                     }
-                    None => true,
+                    None => observed,
                 };
             }
             Some(_) => {
+                observed = true;
                 if changes.changed().await.is_err() {
                     return false;
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn wait_for_route_removed_does_not_confirm_unobserved_route() {
+        openshell_crypto::tls::ensure_default_provider();
+        let dir = tempfile::tempdir().unwrap();
+        let limits = openshell_supervisor_control::PoolLimits::new(
+            4,
+            openshell_supervisor_control::DEFAULT_MAX_MEMBERS_PER_GATEWAY,
+        )
+        .unwrap();
+        let host = openshell_supervisor::shared_host::SharedHost::start(
+            openshell_supervisor::shared_host::SharedHostConfig {
+                gateway_endpoint: "https://127.0.0.1:1".to_string(),
+                instance_root: dir.path().to_path_buf(),
+                runtime_listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+                removal_grace: Duration::from_secs(1),
+                attach_request_timeout: Duration::from_secs(5),
+                pool: openshell_supervisor::shared_host::PoolIdentity {
+                    member_id: "test-replacement".to_string(),
+                    runtime_address: SocketAddr::from(([127, 0, 0, 1], 1)),
+                },
+                limits,
+                policy_dns_ipv6_egress: openshell_core::PolicyDnsIpv6Egress::default(),
+                nat64_prefixes: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        assert!(
+            !wait_for_route_removed(&host, "rt-0123456789abcdef0123456789abcdef").await,
+            "a replacement child that never hosted the route must not confirm teardown"
+        );
+        host.shut_down().await;
     }
 }

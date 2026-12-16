@@ -110,6 +110,17 @@ pub async fn start_shared_supervisor(
     } else {
         address.ip().to_string()
     };
+    if let Err(error) = openshell_container_runtime::shared_supervisor::prepare_runtime_state_root(
+        openshell_container_runtime::shared_supervisor::SHARED_SUPERVISOR_STATE_DIR_NAME,
+        0o711,
+        Some(openshell_container_runtime::shared_supervisor::MAX_SHARED_SOCKET_ROOT_BYTES),
+    ) {
+        tracing::warn!(
+            %error,
+            "Shared supervisor state root is unavailable; falling back to dedicated supervisors"
+        );
+        return Ok(None);
+    }
     let supervisor = crate::shared_supervisor::DesktopSharedSupervisor::start(
         context.shared_supervision(),
         crate::shared_supervisor::SharedSupervisorStartConfig {
