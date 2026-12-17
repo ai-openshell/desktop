@@ -7,10 +7,6 @@ name: Build Linux Binaries
 on:
   workflow_call:
     inputs:
-      cargo-version:
-        required: false
-        type: string
-        default: "0.0.0"
       checkout-ref:
         required: false
         type: string
@@ -25,18 +21,14 @@ permissions:
 jobs:
   # openshelld: the gateway with the Docker and Podman drivers linked in, for the guest (gnu).
   openshelld:
-    name: ${{ matrix.binary }} (${{ matrix.triple }})
+    name: openshelld (${{ matrix.triple }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - package: openshell-desktop
-            binary: openshelld
-            triple: x86_64-unknown-linux-gnu
+          - triple: x86_64-unknown-linux-gnu
             runner: ubuntu-24.04
-          - package: openshell-desktop
-            binary: openshelld
-            triple: aarch64-unknown-linux-gnu
+          - triple: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -47,17 +39,7 @@ jobs:
           ref: ${{ inputs.checkout-ref || github.sha }}
       - uses: ./.github/actions/setup-nix
         with:
-          prepare-shell: "true"
-          shell-installable: .#guest
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
       - uses: ./.github/actions/build-rust-binary
         with:
-          dev-shell: guest
-          package: ${{ matrix.package }}
-          binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
-          # The guest suites need only the container drivers, not the VM driver's libkrun.
-          extra-cargo-flags: --no-default-features --features driver-docker,driver-podman
-          # openshelld's version output is the gateway's, not "openshelld <version>".
-          run-check: "false"
-          cargo-version: ${{ inputs.cargo-version }}

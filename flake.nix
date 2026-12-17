@@ -6,6 +6,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     openshell.url = "github:ai-openshell/openshell/v0.1.14-pre.2";
+    crane.url = "github:ipetkov/crane";
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
@@ -37,6 +38,7 @@
         ./nix/devshell.nix
         ./nix/formatter.nix
         ./nix/guest.nix
+        ./nix/openshelld.nix
         ./nix/bump
       ];
     };

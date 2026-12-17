@@ -1,96 +1,33 @@
 # SPDX-License-Identifier: Apache-2.0
 
-name: Build Rust Binary
-description: Build, verify, package, and upload an auditable Rust binary
+name: Build openshelld
+description: Build, verify, and upload the openshelld Nix package
 
 inputs:
-  dev-shell:
-    description: Nix development shell for the build
-    default: default
-  package:
-    description: Cargo package that owns the binary
-    required: true
-  binary:
-    description: Cargo binary name
-    required: true
   triple:
-    description: Rust target triple
+    description: Rust target triple for the artifact name
     required: true
-  cargo-version:
-    description: Cargo package version embedded in the binary
-    required: true
-  run-check:
-    description: Run the binary to check its name; false for a binary cross-built for another architecture
-    required: false
-    default: "true"
-  artifact-name:
-    description: GitHub artifact name
-    required: false
-    default: ""
-  extra-cargo-flags:
-    description: Additional flags passed to cargo build
-    required: false
-    default: ""
-  entitlements-file:
-    description: Path to an entitlements plist for macOS ad-hoc codesigning (skipped when empty or not on macOS)
-    required: false
-    default: ""
+
 runs:
   using: composite
   steps:
-    # Per-binary caches are large and other branches can restore main's, so
-    # saving them elsewhere mostly evicts main's from the shared quota.
-    - uses: ./.github/actions/setup-rust
-      with:
-        dev-shell: ${{ inputs.dev-shell }}
-        cache-key: binaries-v2-${{ inputs.binary }}-${{ inputs.triple }}
-        save-cache: ${{ github.ref == 'refs/heads/main' }}
+    - name: Build openshelld
+      shell: bash
+      run: nix build --no-update-lock-file .#openshelld
 
-    - name: Set version
-      shell: nix develop .#${{ inputs.dev-shell }} -c bash -euo pipefail {0}
-      env:
-        INPUTS_CARGO_VERSION: ${{ inputs.cargo-version }}
-      run: sed -i "s/^version = \"0\\.0\\.0\"$/version = \"${INPUTS_CARGO_VERSION}\"/" Cargo.toml
-
-    - name: Build ${{ inputs.binary }}
-      shell: nix develop .#${{ inputs.dev-shell }} -c bash -euo pipefail {0}
-      env:
-        GIT_DIR: /nonexistent
-        INPUTS_PACKAGE: ${{ inputs.package }}
-        INPUTS_BINARY: ${{ inputs.binary }}
-        INPUTS_TRIPLE: ${{ inputs.triple }}
-        INPUTS_EXTRA_CARGO_FLAGS: ${{ inputs.extra-cargo-flags }}
-      run: cargo auditable build --release --target "${INPUTS_TRIPLE}" --package "${INPUTS_PACKAGE}" --bin "${INPUTS_BINARY}" ${INPUTS_EXTRA_CARGO_FLAGS}
-
-    - name: Verify ${{ inputs.binary }}
-      shell: nix develop .#${{ inputs.dev-shell }} -c bash -euo pipefail {0}
-      env:
-        INPUTS_BINARY: ${{ inputs.binary }}
-        INPUTS_TRIPLE: ${{ inputs.triple }}
-        INPUTS_RUN_CHECK: ${{ inputs.run-check }}
-      run: |
-        binary="target/${INPUTS_TRIPLE}/release/${INPUTS_BINARY}"
-        # Confirm the binary runs and reports the expected name.
-        if [ "${INPUTS_RUN_CHECK}" = "true" ]; then
-          "$binary" --version | grep -q "^${INPUTS_BINARY} "
-        fi
-        # Confirm Syft can decode the embedded cargo-auditable metadata.
-        SYFT_CHECK_FOR_APP_UPDATE=false syft "file:${binary}" -o cyclonedx-json | grep 'pkg:cargo/' > /dev/null
-
-    - name: Codesign with entitlements
-      if: inputs.entitlements-file != '' && runner.os == 'macOS'
+    - name: Verify cargo-auditable metadata
       shell: bash
       env:
-        INPUTS_ENTITLEMENTS: ${{ inputs.entitlements-file }}
-        INPUTS_TRIPLE: ${{ inputs.triple }}
-        INPUTS_BINARY: ${{ inputs.binary }}
-      run: /usr/bin/codesign --entitlements "${INPUTS_ENTITLEMENTS}" --force -s - "target/${INPUTS_TRIPLE}/release/${INPUTS_BINARY}"
+        SYFT_CHECK_FOR_APP_UPDATE: "false"
+      run: |
+        nix shell --inputs-from . nixpkgs#syft -c syft file:result/bin/openshelld -o cyclonedx-json \
+          | grep 'pkg:cargo/' > /dev/null
 
-    - name: Upload ${{ inputs.binary }}
+    - name: Upload openshelld
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
       with:
-        name: ${{ inputs.artifact-name || format('{0}-{1}', inputs.binary, inputs.triple) }}
-        path: target/${{ inputs.triple }}/release/${{ inputs.binary }}
+        name: openshelld-${{ inputs.triple }}
+        path: result/bin/openshelld
         compression-level: 0
         retention-days: 5
         if-no-files-found: error
