@@ -32,7 +32,9 @@ async fn run_with_unreachable_podman_socket() -> (String, i32, Duration, PathBuf
     std::fs::write(&binary, b"\x7fELFtest").unwrap();
     let start = Instant::now();
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_openshell-driver-podman"));
-    cmd.arg("--podman-socket")
+    cmd.arg("--bind-socket")
+        .arg(tmpdir.path().join("compute-driver.sock"))
+        .arg("--podman-socket")
         .arg(&missing_socket)
         .arg("--sandbox-runtime-path")
         .arg(binary)
