@@ -58,7 +58,6 @@ rustix = { workspace = true, features = ["fs"] }
 libkrun = { version = "=1.19.6", default-features = false, features = ["blk"], optional = true }
 tar = { version = "0.4", optional = true }
 flate2 = { version = "1", optional = true }
-sha2 = { version = "0.10", optional = true }
 toml = { workspace = true, optional = true }
 zstd = { version = "0.14", optional = true }
 
@@ -90,7 +89,6 @@ compute-driver = [
     "dep:prost",
     "dep:prost-types",
     "dep:openshell-crypto",
-    "dep:sha2",
     "dep:tar",
     "dep:tokio-stream",
     "dep:tonic",
@@ -116,6 +114,7 @@ telemetry = ["openshell-core/telemetry"]
 defaults-without-telemetry = ["compute-driver"]
 
 [dev-dependencies]
+sha2 = "0.10"
 hyper-util = { workspace = true }
 tower = { workspace = true }
 openshell-otel-test-support = { workspace = true }
