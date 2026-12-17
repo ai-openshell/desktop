@@ -20,6 +20,10 @@ rows:
   - { suite: conformance,           environment: ubuntu-docker-rootful,                 installer: binaries }
   - { suite: conformance,           environment: fedora-podman-rootful,                 installer: binaries }
   - { suite: conformance,           environment: fedora-podman-rootless,                installer: binaries }
+  - { suite: conformance,           environment: ubuntu-podman-rootful,                 installer: binaries }
+  - { suite: conformance,           environment: ubuntu-podman-rootless,                installer: binaries }
+  - { suite: conformance,           environment: ubuntu-podman-rootful-runc,            installer: binaries }
+  - { suite: conformance,           environment: ubuntu-podman-rootless-runc,           installer: binaries }
   - { suite: drivers/docker,        environment: ubuntu-docker-rootful-additional-ca,   installer: binaries }
   - { suite: drivers/podman,        environment: fedora-podman-rootful-userns-default,  installer: binaries }
   - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-auto,     installer: binaries }
