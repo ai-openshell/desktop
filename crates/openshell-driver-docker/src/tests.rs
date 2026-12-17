@@ -3239,15 +3239,51 @@ fn docker_supervisor_healthcheck_probes_fast_only_during_startup() {
 }
 
 #[test]
-fn docker_supervisor_defaults_to_the_primary_loopback_endpoint() {
+fn docker_supervisor_defaults_to_loopback_except_on_docker_desktop() {
     assert_eq!(
-        default_docker_supervisor_grpc_endpoint(17_670, false),
+        default_docker_supervisor_grpc_endpoint(17_670, false, false),
         "http://127.0.0.1:17670"
     );
     assert_eq!(
-        default_docker_supervisor_grpc_endpoint(17_670, true),
+        default_docker_supervisor_grpc_endpoint(17_670, true, false),
         "https://127.0.0.1:17670"
     );
+    assert_eq!(
+        default_docker_supervisor_grpc_endpoint(17_670, false, true),
+        "http://host.docker.internal:17670"
+    );
+    assert_eq!(
+        default_docker_supervisor_grpc_endpoint(17_670, true, true),
+        "https://host.docker.internal:17670"
+    );
+}
+
+#[test]
+fn docker_supervisor_keeps_host_mode_on_docker_desktop() {
+    let mut config = DockerDriverRuntimeConfig {
+        supervisor_network_mode: DockerComputeConfig::default().supervisor_network_mode,
+        supervisor_endpoint_explicit: false,
+        supervisor_grpc_endpoint: default_docker_supervisor_grpc_endpoint(8443, true, true),
+        host_gateway_ip: Some("192.168.65.254".parse().unwrap()),
+        ..runtime_config()
+    };
+    let (mode, endpoint) = docker_supervisor_networking(&config).unwrap();
+    assert_eq!(mode, DockerSupervisorNetworkMode::Host);
+    assert_eq!(endpoint, "https://host.docker.internal:8443");
+    let host = docker_supervisor_host_config(Vec::new(), &endpoint, mode, config.host_gateway_ip);
+    assert_eq!(host.network_mode.as_deref(), Some("host"));
+    assert_eq!(
+        host.extra_hosts.unwrap(),
+        [
+            "host.openshell.internal:192.168.65.254",
+            "host.docker.internal:192.168.65.254",
+        ]
+    );
+
+    config.supervisor_endpoint_explicit = true;
+    config.supervisor_grpc_endpoint = "https://127.0.0.1:8443".into();
+    let (_, endpoint) = docker_supervisor_networking(&config).unwrap();
+    assert_eq!(endpoint, "https://127.0.0.1:8443");
 }
 
 #[test]
