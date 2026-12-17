@@ -10,7 +10,6 @@ individually zstd-compressed executables before running Cargo.
 
 | File | Target |
 |---|---|
-| `openshell-supervisor.zst` | Native host |
 | `umoci.zst` | Linux guest |
 
 Without this directory, a clean build uses empty resources for development

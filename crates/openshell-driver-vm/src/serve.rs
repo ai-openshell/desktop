@@ -94,6 +94,10 @@ async fn run(
     tracing: openshell_otel::DeferredDriverTracing,
 ) -> Result<(), StartResult> {
     let settings = read_settings()?;
+    // This process has no supervisor of its own, so refuse to start rather than
+    // fail the first sandbox launch.
+    let host_supervisor = openshell_driver_vm::driver::require_host_supervisor_from_env()
+        .map_err(StartResult::invalid_config)?;
     // The VM driver has no backend to reach before construction, which
     // `Configure` triggers: libkrun and image preparation are used per sandbox.
 
@@ -121,7 +125,11 @@ async fn run(
             let log_level = log_level.clone();
             let tracing = tracing.clone();
             let gpu = (args.gpu, args.gpu_mem_mib, args.gpu_vcpus);
-            async move { apply_configure(settings, &log_level, gpu, &tracing, request).await }
+            let host_supervisor = host_supervisor.clone();
+            async move {
+                let driver = apply_configure(settings, &log_level, gpu, &tracing, request).await?;
+                Ok(driver.with_host_supervisor_command(host_supervisor, Vec::new()))
+            }
         },
     );
     let shutdown = launch.shutdown();

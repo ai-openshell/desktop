@@ -23,11 +23,10 @@ use crate::lifecycle::{
 };
 use crate::rootfs::{
     clone_or_copy_sparse_file, create_ext4_image_from_dir_with_size, create_rootfs_image_from_dir,
-    ext4_image_has_directory, extract_host_supervisor, extract_rootfs_archive_to,
-    prepare_sandbox_rootfs_from_image_root, recover_rootfs_image, remove_rootfs_image_file,
-    sandbox_guest_init_arg, sandbox_guest_init_path, sandbox_guest_runtime_identity,
-    sandbox_guest_user_ids_from_image, sandbox_guest_user_ids_from_overlay_image,
-    set_rootfs_image_file_mode, validate_host_supervisor, write_rootfs_image_file,
+    ext4_image_has_directory, extract_rootfs_archive_to, prepare_sandbox_rootfs_from_image_root,
+    recover_rootfs_image, remove_rootfs_image_file, sandbox_guest_init_arg,
+    sandbox_guest_init_path, sandbox_guest_runtime_identity, sandbox_guest_user_ids_from_image,
+    sandbox_guest_user_ids_from_overlay_image, set_rootfs_image_file_mode, write_rootfs_image_file,
 };
 use crate::runtime::VmBackend;
 use crate::sandbox_binary::{load_sandbox_binary, validate_sandbox_runtime_path};
@@ -230,7 +229,8 @@ const HOST_ADDITIONAL_CA_TEMP_SUFFIX: &str = ".tmp";
 /// The backend this driver admits. VM-specific placement remains inside the
 /// opaque runtime descriptor.
 const DRIVER_ADMITTED_BACKEND: &str = openshell_sandbox_backend::BACKEND_NAME;
-const HOST_SUPERVISOR_BINARY: &str = "host-runtime/openshell-supervisor";
+/// Environment variable naming the host supervisor executable.
+const HOST_SUPERVISOR_ENV: &str = "OPENSHELL_VM_SUPERVISOR_BIN";
 const VM_CONTROL_SOCKET: &str = "control.sock";
 const VM_CONTROL_PORT: u32 = 5500;
 /// Overlay-disk path (outside `/upper`) of the driver-authored manifest
@@ -1214,10 +1214,9 @@ impl VmDriver {
         Self::new_with_extensions(config, LifecycleExtensionRegistry::new()).await
     }
 
-    /// Override the host supervisor command used when `OPENSHELL_VM_SUPERVISOR_BIN`
-    /// is unset, allowing composite binaries such as `openshelld` to re-exec
-    /// themselves with a supervisor subcommand instead of extracting an embedded
-    /// supervisor executable.
+    /// Set the host supervisor command, allowing composite binaries such as
+    /// `openshelld` to re-exec themselves with a supervisor subcommand. A driver
+    /// with no command cannot launch sandboxes.
     #[must_use]
     pub fn with_host_supervisor_command(
         mut self,
@@ -1396,59 +1395,12 @@ impl VmDriver {
         Ok(canonical)
     }
 
-    async fn host_supervisor_command(&self) -> Result<(PathBuf, Vec<String>), Status> {
-        if let Some(configured) = std::env::var_os("OPENSHELL_VM_SUPERVISOR_BIN") {
-            let configured = PathBuf::from(configured);
-            if configured.is_file() {
-                return Ok((configured, Vec::new()));
-            }
-            return Err(Status::failed_precondition(format!(
-                "configured host supervisor does not exist: {}",
-                configured.display()
-            )));
-        }
-
-        if let Some((program, prefix_args)) = &self.host_supervisor_command {
-            return Ok((program.clone(), prefix_args.clone()));
-        }
-
-        let destination = self.host_supervisor_binary().await?;
-        Ok((destination, Vec::new()))
-    }
-
-    async fn host_supervisor_binary(&self) -> Result<PathBuf, Status> {
-        if let Some(configured) = std::env::var_os("OPENSHELL_VM_SUPERVISOR_BIN") {
-            let configured = PathBuf::from(configured);
-            if configured.is_file() {
-                return Ok(configured);
-            }
-            return Err(Status::failed_precondition(format!(
-                "configured host supervisor does not exist: {}",
-                configured.display()
-            )));
-        }
-
-        let destination = self.config.state_dir.join(HOST_SUPERVISOR_BINARY);
-        if validate_host_supervisor(&destination).is_ok() {
-            return Ok(destination);
-        }
-        let cache_guard = self.image_cache_lock.clone().lock_owned().await;
-        if validate_host_supervisor(&destination).is_ok() {
-            return Ok(destination);
-        }
-        let destination_for_extract = destination.clone();
-        tokio::task::spawn_blocking(move || {
-            // This atomic shared-cache write does not target sandbox state.
-            // Retain its lock until the write finishes even if provisioning is
-            // cancelled, so a later caller cannot start a competing extractor.
-            let _cache_guard = cache_guard;
-            extract_host_supervisor(&destination_for_extract)
-        })
-        .await
-        .map_err(|error| Status::internal(format!("host supervisor extraction panicked: {error}")))?
-        .map_err(Status::failed_precondition)?;
-        validate_host_supervisor(&destination).map_err(Status::failed_precondition)?;
-        Ok(destination)
+    fn host_supervisor_command(&self) -> Result<(PathBuf, Vec<String>), Status> {
+        let (program, prefix_args) = self
+            .host_supervisor_command
+            .as_ref()
+            .ok_or_else(|| Status::failed_precondition(missing_host_supervisor_message()))?;
+        Ok((program.clone(), prefix_args.clone()))
     }
 
     /// Stage the captured destination trust into this sandbox's host-only
@@ -1487,7 +1439,7 @@ impl VmDriver {
             staged_network_trust.as_deref(),
         )
         .map_err(Status::internal)?;
-        let (supervisor_binary, supervisor_prefix_args) = self.host_supervisor_command().await?;
+        let (supervisor_binary, supervisor_prefix_args) = self.host_supervisor_command()?;
         let (openshell_endpoint, gateway_tls_server_name) =
             host_control_openshell_endpoint(&self.config.grpc_endpoint)
                 .map_err(Status::failed_precondition)?;
@@ -8459,6 +8411,79 @@ fn pulling_layer_detail(metadata: &HashMap<String, String>) -> Option<String> {
         || format!("Layer {index}/{total}"),
         |size| format!("Layer {index}/{total} ({size})"),
     ))
+}
+
+/// The host supervisor named by `OPENSHELL_VM_SUPERVISOR_BIN`, if it is set.
+///
+/// A set value must name an existing file. Callers pass the result to
+/// [`VmDriver::with_host_supervisor_command`]; the driver itself never reads
+/// the environment.
+fn host_supervisor_from_env() -> Result<Option<PathBuf>, String> {
+    host_supervisor_from(std::env::var_os(HOST_SUPERVISOR_ENV))
+}
+
+/// Like [`host_supervisor_from_env`], but an unset variable is an error.
+///
+/// For a driver with no supervisor of its own: the standalone driver, and
+/// `openshelld` built without one. It refuses to start rather than failing the
+/// first sandbox launch.
+pub fn require_host_supervisor_from_env() -> Result<PathBuf, String> {
+    host_supervisor_from_env()?.ok_or_else(missing_host_supervisor_message)
+}
+
+fn host_supervisor_from(value: Option<std::ffi::OsString>) -> Result<Option<PathBuf>, String> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(value);
+    if path.is_file() {
+        return Ok(Some(path));
+    }
+    Err(format!(
+        "configured host supervisor does not exist: {}",
+        path.display()
+    ))
+}
+
+fn missing_host_supervisor_message() -> String {
+    format!(
+        "no host supervisor is configured; set {HOST_SUPERVISOR_ENV} to the openshell-supervisor executable"
+    )
+}
+
+#[cfg(test)]
+mod host_supervisor_env_tests {
+    use super::{HOST_SUPERVISOR_ENV, host_supervisor_from};
+    use std::ffi::OsString;
+
+    #[test]
+    fn unset_or_empty_means_no_supervisor() {
+        assert_eq!(host_supervisor_from(None), Ok(None));
+        assert_eq!(host_supervisor_from(Some(OsString::new())), Ok(None));
+    }
+
+    #[test]
+    fn an_existing_file_is_returned() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("openshell-supervisor");
+        std::fs::write(&path, b"").expect("write");
+        assert_eq!(
+            host_supervisor_from(Some(path.clone().into_os_string())),
+            Ok(Some(path))
+        );
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error() {
+        let error =
+            host_supervisor_from(Some("/nonexistent/openshell-supervisor".into())).unwrap_err();
+        assert!(error.contains("does not exist"), "{error}");
+    }
+
+    #[test]
+    fn the_message_names_the_variable() {
+        assert!(super::missing_host_supervisor_message().contains(HOST_SUPERVISOR_ENV));
+    }
 }
 
 #[cfg(test)]

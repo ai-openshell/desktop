@@ -12,10 +12,6 @@
 description = "Stage the legacy libkrun, libkrunfw and umoci bundle"
 run = "tasks/scripts/vm/vm-setup.sh"
 
-["vm:supervisor"]
-description = "Bundle the native host supervisor for openshell-driver-vm"
-run = "tasks/scripts/vm/build-supervisor-bundle.sh"
-
 ["vm:smoke:orphan-cleanup"]
 description = "Smoke test: start gateway+driver, create a sandbox, signal the gateway, assert no orphaned processes survive"
 run = "tasks/scripts/vm/smoke-orphan-cleanup.sh"

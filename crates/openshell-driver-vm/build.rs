@@ -3,14 +3,14 @@
 
 //! Build script for openshell-driver-vm.
 //!
-//! This crate embeds the host supervisor and umoci it needs to assemble and
-//! boot guest root filesystems. The sandbox binary is not embedded; the driver
-//! reads it from `sandbox_runtime_path`.
+//! This crate embeds the umoci it needs to assemble guest root filesystems.
+//! The sandbox binary is read from `sandbox_runtime_path`, and the host
+//! supervisor is not embedded.
 
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
-const ARTIFACTS: [&str; 2] = ["openshell-supervisor.zst", "umoci.zst"];
+const ARTIFACTS: [&str; 1] = ["umoci.zst"];
 
 fn main() {
     if env::var_os("CARGO_FEATURE_COMPUTE_DRIVER").is_none() {

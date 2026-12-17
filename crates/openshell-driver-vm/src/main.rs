@@ -347,6 +347,11 @@ async fn main() -> Result<()> {
         );
     }
 
+    // The standalone driver has no supervisor of its own, so refuse to start
+    // rather than fail the first sandbox launch.
+    let host_supervisor = openshell_driver_vm::driver::require_host_supervisor_from_env()
+        .map_err(|err| miette::miette!("{err}"))?;
+
     let supervisor_otlp = args.otlp.supervisor_otlp();
     let driver = VmDriver::new(VmDriverConfig {
         shared_supervisor: None,
@@ -405,7 +410,8 @@ async fn main() -> Result<()> {
         enable_bind_mounts: args.enable_bind_mounts,
     })
     .await
-    .map_err(|err| miette::miette!("{err}"))?;
+    .map_err(|err| miette::miette!("{err}"))?
+    .with_host_supervisor_command(host_supervisor, Vec::new());
 
     let socket_cleanup = driver.clone();
     let result = match listen_mode {

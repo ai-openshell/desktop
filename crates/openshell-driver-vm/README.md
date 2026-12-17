@@ -13,12 +13,13 @@ Libkrun forwards that guest connection to the supervisor's protected Unix
 socket; QEMU uses a host vsock listener on a per-guest port and checks the guest
 CID before TLS authentication. Existing protocol roles and authorization stay
 unchanged. Running legacy generations retain their original descriptors;
-newly booted generations require matching embedded runtime and supervisor
+newly booted generations require matching runtime and supervisor
 binaries.
 
 The driver links libkrun statically and boots a separate Linux kernel through
-`krun_set_kernel`. It embeds the host supervisor and umoci when built with the
-[runtime artifacts](runtime/README.md). It does not embed the guest sandbox:
+`krun_set_kernel`. It embeds umoci when built with the
+[runtime artifacts](runtime/README.md). It embeds neither the host supervisor nor
+the guest sandbox:
 `sandbox_runtime_path` names the static Linux `openshell-sandbox` binary on the
 host, and the driver installs that file in every bootstrap root disk.
 
@@ -65,7 +66,7 @@ VM-specific RFC 0012 code under `src/isolation/` only chooses the vsock transpor
 
 ## Building and starting the VM driver
 
-From the repository root, stage the two [runtime artifacts](runtime/README.md)
+From the repository root, stage the [runtime artifact](runtime/README.md)
 in `target/vm-runtime-compressed/`. The guest sandbox is supplied separately:
 set `sandbox_runtime_path` in the gateway configuration to the static Linux
 `openshell-sandbox` binary before starting the VM driver.
@@ -222,12 +223,11 @@ process exits, before it reports completion and while it retains the boundary
 for exec and forwarding. Driver startup reports that sandbox as terminal
 instead of relaunching the VM, even when the process exited successfully.
 
-The driver embeds a platform-native host supervisor and extracts it into
-`<state-dir>/host-runtime`. It accepts a cached binary only when its SHA-256
-content matches the embedded supervisor and it remains an executable regular
-file. Replacement is written and synced under a temporary name, then atomically
-renamed into place. `OPENSHELL_VM_SUPERVISOR_BIN` remains an explicit
-development override.
+The driver does not embed a host supervisor. The standalone `openshell-driver-vm`
+binary, in direct and `serve` mode, requires `OPENSHELL_VM_SUPERVISOR_BIN` to
+name an existing file and refuses to start without it. `openshelld` runs its
+own supervisor command and ignores the variable, unless it is built without
+one, in which case it requires the variable like the standalone driver.
 
 ## Logs and debugging
 
