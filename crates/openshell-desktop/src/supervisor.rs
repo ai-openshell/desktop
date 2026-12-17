@@ -803,9 +803,12 @@ fn supervisor_resource_attributes(
 }
 
 fn supervisor_exit(result: Result<i32>) -> Result<i32> {
+    use openshell_core::backend_startup::SUPERVISOR_EXIT_LAUNCH_UNCONFIRMED;
     use openshell_core::driver_utils::SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED;
     match result {
-        Ok(SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED) => Ok(1),
+        Ok(SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED | SUPERVISOR_EXIT_LAUNCH_UNCONFIRMED) => {
+            Ok(1)
+        }
         Err(error)
             if error
                 .downcast_ref::<openshell_supervisor::WorkspaceValidationFailed>()
@@ -813,6 +816,15 @@ fn supervisor_exit(result: Result<i32>) -> Result<i32> {
         {
             error!(error = ?error, "Image workspace validation failed");
             Ok(SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED)
+        }
+        Err(error)
+            if error.code().is_some_and(|code| {
+                code.to_string()
+                    .starts_with("openshell.backend.start-agent.")
+            }) =>
+        {
+            error!(error = ?error, "Workload launch did not complete");
+            Ok(SUPERVISOR_EXIT_LAUNCH_UNCONFIRMED)
         }
         other => other,
     }
