@@ -8,7 +8,6 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::Arc;
 
-use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use tonic::Status;
 
@@ -93,15 +92,20 @@ impl PinnedKernel {
 }
 
 fn hash_kernel(file: &File, mut output: impl Write) -> io::Result<[u8; 32]> {
-    let mut digest = Sha256::new();
+    let mut digest = openshell_crypto::sha256_digest()
+        .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
     let mut offset = 0;
     let mut buffer = [0; 8192];
     loop {
         let n = file.read_at(&mut buffer, offset)?;
         if n == 0 {
-            return Ok(digest.finalize().into());
+            return digest
+                .finish()
+                .map_err(|err| io::Error::new(io::ErrorKind::Other, err));
         }
-        digest.update(&buffer[..n]);
+        digest
+            .update(&buffer[..n])
+            .map_err(|err| io::Error::new(io::ErrorKind::Other, err))?;
         output.write_all(&buffer[..n])?;
         offset += n as u64;
     }

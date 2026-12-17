@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use flate2::read::MultiGzDecoder;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::fs::File;
 #[cfg(test)]
@@ -45,10 +44,12 @@ pub const fn sandbox_guest_init_arg() -> &'static str {
 /// local, uncommitted guest-helper changes invalidate the cache even when the
 /// `OpenShell` version is unchanged.
 pub fn sandbox_guest_runtime_identity(sandbox_binary: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(sandbox_binary);
-    hasher.update(UMOCI);
-    format!("{:x}", hasher.finalize())
+    let mut input = Vec::with_capacity(sandbox_binary.len() + UMOCI.len());
+    input.extend_from_slice(sandbox_binary);
+    input.extend_from_slice(UMOCI);
+    let digest = openshell_crypto::sha256(&input)
+        .expect("sha256 is infallible with a correctly installed backend");
+    hex_encode(&digest)
 }
 
 /// Materialize the supervisor embedded in the VM driver for host-side use.
@@ -114,20 +115,26 @@ fn embedded_host_supervisor_digest() -> Result<[u8; 32], String> {
 }
 
 fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
+    openshell_crypto::sha256(bytes)
+        .expect("sha256 is infallible with a correctly installed backend")
 }
 
 fn sha256_reader(mut reader: impl Read) -> std::io::Result<[u8; 32]> {
-    let mut hasher = Sha256::new();
+    let mut hasher = openshell_crypto::sha256_digest()
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
     let mut buffer = [0_u8; 16 * 1024];
     loop {
         let read = reader.read(&mut buffer)?;
         if read == 0 {
             break;
         }
-        hasher.update(&buffer[..read]);
+        hasher
+            .update(&buffer[..read])
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))?;
     }
-    Ok(hasher.finalize().into())
+    hasher
+        .finish()
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::Other, err))
 }
 
 fn install_host_supervisor_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -1705,4 +1712,13 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
