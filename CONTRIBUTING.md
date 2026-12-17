@@ -42,9 +42,9 @@ To move the pin, choose a tag with a published test-inputs bundle and update `op
 `flake.nix`. Run `nix run .#bump-openshell` and then `nix flake check`. Include `flake.nix`,
 `flake.lock` and the updated Cargo lockfiles in the same pull request.
 
-A manual run of Driver Build and Test can override the commit (`openshell-rev`) and the bundle
-(`openshell-test-inputs`) to try another gateway, tmachine and test runner without moving the pin.
-The driver suites still build against the pinned testkit.
+Driver Build and Test has no override: to try another OpenShell revision, open a pull request that
+moves the pin, so the gateway, tmachine, the test runner and the test inputs always come from the
+same commit.
 
 ## History
 
