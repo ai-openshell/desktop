@@ -2323,7 +2323,12 @@ impl DockerComputeDriver {
             self.docker
                 .remove_container(
                     &target,
-                    Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+                    Some(
+                        RemoveContainerOptionsBuilder::default()
+                            .force(true)
+                            .v(true)
+                            .build(),
+                    ),
                 )
                 .await
                 .or_else(|error| {
@@ -2391,7 +2396,12 @@ impl DockerComputeDriver {
             self.docker
                 .remove_container(
                     &target,
-                    Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+                    Some(
+                        RemoveContainerOptionsBuilder::default()
+                            .force(true)
+                            .v(true)
+                            .build(),
+                    ),
                 )
                 .await
                 .or_else(|error| {
@@ -5409,11 +5419,19 @@ fn docker_supervisor_healthcheck() -> HealthConfig {
 }
 
 fn docker_supervisor_host_config(
-    mounts: Vec<Mount>,
+    mut mounts: Vec<Mount>,
     grpc_endpoint: &str,
     network_mode: DockerSupervisorNetworkMode,
     host_gateway_ip: Option<IpAddr>,
 ) -> HostConfig {
+    // Anonymous disk storage survives restart of this container. Removing the
+    // container with volumes=true removes the history as well.
+    mounts.push(Mount {
+        target: Some("/var/log/openshell-history".into()),
+        typ: Some(MountTypeEnum::VOLUME),
+        read_only: Some(false),
+        ..Default::default()
+    });
     HostConfig {
         // The supervisor is trusted infrastructure and originates every
         // approved upstream connection. Host networking lets it reach the
@@ -5595,7 +5613,12 @@ async fn spawn_docker_control_process(
     let _ = docker
         .remove_container(
             &supervisor_name,
-            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+            Some(
+                RemoveContainerOptionsBuilder::default()
+                    .force(true)
+                    .v(true)
+                    .build(),
+            ),
         )
         .await;
     let runtime_descriptor_path = format!("{SUPERVISOR_STATE_MOUNT_PATH}/runtime-descriptor.json");
@@ -5777,7 +5800,12 @@ async fn spawn_docker_control_process(
         let _ = docker
             .remove_container(
                 &created.id,
-                Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+                Some(
+                    RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .v(true)
+                        .build(),
+                ),
             )
             .await;
         return Err(Status::internal(format!(
@@ -5798,7 +5826,12 @@ async fn spawn_docker_control_process(
         let remove_supervisor = || {
             monitored_docker.remove_container(
                 &monitored_supervisor_id,
-                Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+                Some(
+                    RemoveContainerOptionsBuilder::default()
+                        .force(true)
+                        .v(true)
+                        .build(),
+                ),
             )
         };
         let wait = async {

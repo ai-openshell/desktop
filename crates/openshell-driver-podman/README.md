@@ -14,6 +14,13 @@ records the direction, with missing metadata retaining the legacy runtime
 listener. Deploy matching supervisor and sandbox runtime binaries for new
 containers.
 
+The supervisor mounts a private anonymous volume at
+`/var/log/openshell-history`. Podman initializes its ownership for the selected
+non-root supervisor identity; this does not change ownership of workload
+mounts. With a supervisor build that supports structured history, the volume
+retains files across an in-place container restart and is removed on sandbox
+deletion. Container replacement and durable log shipping are separate concerns.
+
 The driver provisions placement, identity, credentials, transport, and lifecycle.
 The shared isolation interface supplies exec, attach, signal, terminate, binary
 identity, DNS, TCP, and loopback-forwarding semantics.
