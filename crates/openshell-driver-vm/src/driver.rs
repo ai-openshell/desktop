@@ -428,6 +428,10 @@ pub struct VmDriverConfig {
 
     #[serde(default)]
     pub enable_bind_mounts: bool,
+    /// Dedicated supervisor program and prefix arguments. Startup recovery
+    /// clones the driver before the constructor returns.
+    #[serde(skip)]
+    pub host_supervisor_command: Option<(PathBuf, Vec<String>)>,
     /// Shared supervisor that replaces the per-sandbox host supervisor for
     /// VM sandboxes (libkrun and QEMU). Set by the hosting process, never by
     /// configuration.
@@ -558,6 +562,7 @@ impl Default for VmDriverConfig {
             rootfs_tar_staging_dir: None,
             rootfs_tar_max_bytes: None,
             enable_bind_mounts: false,
+            host_supervisor_command: None,
             shared_supervisor: None,
         }
     }
@@ -1200,7 +1205,6 @@ pub struct VmDriver {
     socket_root: PathBuf,
     socket_root_fd: Arc<SocketRootFd>,
     launcher_bin: PathBuf,
-    host_supervisor_command: Option<(PathBuf, Vec<String>)>,
     registry: Arc<Mutex<HashMap<String, SandboxRecord>>>,
     image_cache_lock: Arc<Mutex<()>>,
     preparation_root: Option<PathBuf>,
@@ -1212,19 +1216,6 @@ pub struct VmDriver {
 impl VmDriver {
     pub async fn new(config: VmDriverConfig) -> Result<Self, String> {
         Self::new_with_extensions(config, LifecycleExtensionRegistry::new()).await
-    }
-
-    /// Set the host supervisor command, allowing composite binaries such as
-    /// `openshelld` to re-exec themselves with a supervisor subcommand. A driver
-    /// with no command cannot launch sandboxes.
-    #[must_use]
-    pub fn with_host_supervisor_command(
-        mut self,
-        program: PathBuf,
-        prefix_args: Vec<String>,
-    ) -> Self {
-        self.host_supervisor_command = Some((program, prefix_args));
-        self
     }
 
     pub async fn new_with_extensions(
@@ -1319,7 +1310,6 @@ impl VmDriver {
                 cleanup_path: Some(socket_root_cleanup),
             }),
             launcher_bin,
-            host_supervisor_command: None,
             registry: Arc::new(Mutex::new(HashMap::new())),
             image_cache_lock: Arc::new(Mutex::new(())),
             preparation_root: None,
@@ -1397,6 +1387,7 @@ impl VmDriver {
 
     fn host_supervisor_command(&self) -> Result<(PathBuf, Vec<String>), Status> {
         let (program, prefix_args) = self
+            .config
             .host_supervisor_command
             .as_ref()
             .ok_or_else(|| Status::failed_precondition(missing_host_supervisor_message()))?;
@@ -5338,7 +5329,6 @@ pub async fn run_image_preparation_worker(request_path: &Path) -> Result<(), Str
             cleanup_path: None,
         }),
         launcher_bin,
-        host_supervisor_command: None,
         registry: Arc::new(Mutex::new(HashMap::new())),
         image_cache_lock: Arc::new(Mutex::new(())),
         preparation_root: Some(directory),
@@ -8416,7 +8406,7 @@ fn pulling_layer_detail(metadata: &HashMap<String, String>) -> Option<String> {
 /// The host supervisor named by `OPENSHELL_VM_SUPERVISOR_BIN`, if it is set.
 ///
 /// A set value must name an existing file. Callers pass the result to
-/// [`VmDriver::with_host_supervisor_command`]; the driver itself never reads
+/// [`VmDriverConfig::host_supervisor_command`]; the driver itself never reads
 /// the environment.
 fn host_supervisor_from_env() -> Result<Option<PathBuf>, String> {
     host_supervisor_from(std::env::var_os(HOST_SUPERVISOR_ENV))
@@ -11583,7 +11573,6 @@ mod tests {
             events: broadcast::channel(WATCH_BUFFER).0,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
 
         assert_eq!(driver.capabilities().default_image, "openshell/sandbox:dev");
@@ -11847,7 +11836,6 @@ mod tests {
             events: broadcast::channel(WATCH_BUFFER).0,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
         let sandbox = Sandbox {
             spec: Some(SandboxSpec {
@@ -11884,7 +11872,6 @@ mod tests {
             events: broadcast::channel(WATCH_BUFFER).0,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
         let sandbox = Sandbox {
             spec: Some(SandboxSpec {
@@ -11915,7 +11902,6 @@ mod tests {
             events: broadcast::channel(WATCH_BUFFER).0,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
         let sandbox = Sandbox {
             spec: Some(SandboxSpec {
@@ -11947,7 +11933,6 @@ mod tests {
             events: broadcast::channel(WATCH_BUFFER).0,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
 
         assert_eq!(
@@ -11974,7 +11959,6 @@ mod tests {
             events: broadcast::channel(WATCH_BUFFER).0,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
 
         assert_eq!(
@@ -11998,7 +11982,6 @@ mod tests {
             events: broadcast::channel(WATCH_BUFFER).0,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
 
         let error = driver
@@ -12014,6 +11997,31 @@ mod tests {
             panic!("driver startup must reject an empty bootstrap configuration");
         };
         assert!(error.contains("sandbox image cannot be used"));
+    }
+
+    #[tokio::test]
+    async fn startup_clones_inherit_the_supervisor_but_workers_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandbox = dir.path().join("openshell-sandbox");
+        fs::write(&sandbox, b"\x7fELFsandbox").unwrap();
+        let command = (
+            dir.path().join("openshelld"),
+            vec!["supervisor".to_string()],
+        );
+        let config = VmDriverConfig {
+            grpc_endpoint: "http://127.0.0.1:8080".to_string(),
+            bootstrap_image: "bootstrap:latest".to_string(),
+            state_dir: dir.path().join("state"),
+            sandbox_runtime_path: Some(sandbox),
+            host_supervisor_command: Some(command.clone()),
+            ..Default::default()
+        };
+
+        let driver = VmDriver::new(config).await.unwrap();
+        let recovery = driver.clone();
+        assert_eq!(recovery.host_supervisor_command().unwrap(), command);
+        let worker_config = serde_json::to_value(&driver.config).unwrap();
+        assert!(worker_config.get("host_supervisor_command").is_none());
     }
 
     #[tokio::test]
@@ -12891,7 +12899,6 @@ mod tests {
             events,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
 
         let state_file = sandbox_state_dir(&driver_state, "sandbox-123").unwrap();
@@ -12961,7 +12968,6 @@ mod tests {
             events,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
 
         let state_dir = sandbox_state_dir(&driver_state, "sandbox-123").unwrap();
@@ -13019,7 +13025,6 @@ mod tests {
             events,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         };
 
         let state_dir = sandbox_state_dir(&driver_state, "sandbox-123").unwrap();
@@ -13852,7 +13857,6 @@ while :; do sleep 0.05; done"#,
             events,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(LifecycleExtensionRegistry::new()),
-            host_supervisor_command: None,
         }
     }
 
@@ -14202,7 +14206,6 @@ while :; do sleep 0.05; done"#,
             events,
             gpu_inventory: None,
             lifecycle_extensions: Arc::new(extensions),
-            host_supervisor_command: None,
         }
     }
 
