@@ -343,7 +343,7 @@ async fn accepts_sha512_pin(bootstrap: bool) {
             "failed to download config"
         };
         assert!(error.message().contains(expected), "{error}");
-        assert!(error.message().contains("404 Not Found"), "{error}");
+        assert!(error.message().contains("fixture has no blob"), "{error}");
         let requests = registry.requests();
         assert!(requests.contains(&format!("GET /v2/test/image/manifests/{digest}")));
         assert!(!requests.iter().any(|request| request.starts_with("HEAD ")));

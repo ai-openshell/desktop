@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Builds the drivers as OpenShell builds its release binaries and runs OpenShell's conformance
-# suite and this repository's driver suites (tests/suites/drivers) against them on its tmachine:
-# the Docker and Podman drivers built here replace the ones in OpenShell's packaged gateway.
+# Builds openshelld, the gateway with the Docker, Podman and VM drivers linked in, as OpenShell
+# builds its release binaries, and runs OpenShell's conformance suite and this repository's driver
+# suites (tests/suites/drivers) against it on its tmachine, and the conformance suite against the
+# VM driver on the runner.
 # Format, lint, tests and the license headers are in ci.yml.
 
 name: Driver Build and Test
@@ -12,15 +13,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      openshell-rev:
-        description: ai-openshell/openshell commit that provides tmachine, the gateway, the conformance suite and the test runner (the driver suites still build against the pinned testkit)
-        required: false
-        type: string
-      openshell-test-inputs:
-        description: ai-openshell/openshell commit whose published test-inputs bundle (ghcr) to reuse
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -33,7 +25,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Manual runs can override the tmachine and test-inputs revisions independently.
+  # The OpenShell commit pinned in flake.lock. The gateway and supervisor (the openshell crates),
+  # tmachine, the conformance suite, the test runner and the published test-inputs bundle all come
+  # from this one commit, so a run never pairs one OpenShell component with another's.
   pin:
     name: OpenShell pin
     runs-on: ubuntu-24.04
@@ -42,7 +36,6 @@ jobs:
       contents: read
     outputs:
       rev: ${{ steps.pin.outputs.rev }}
-      test-inputs: ${{ steps.pin.outputs.test-inputs }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,9 +43,6 @@ jobs:
 
       - name: Read the pinned OpenShell commit
         id: pin
-        env:
-          REV_OVERRIDE: ${{ inputs.openshell-rev }}
-          TEST_INPUTS_OVERRIDE: ${{ inputs.openshell-test-inputs }}
         run: |
           set -euo pipefail
           pinned=$(jq -er '.nodes[.nodes[.root].inputs.openshell].locked.rev' flake.lock)
@@ -60,11 +50,13 @@ jobs:
             echo "Invalid OpenShell revision in flake.lock" >&2
             exit 1
           fi
-          echo "rev=${REV_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
-          echo "test-inputs=${TEST_INPUTS_OVERRIDE:-$pinned}" >> "$GITHUB_OUTPUT"
+          echo "rev=${pinned}" >> "$GITHUB_OUTPUT"
 
-  # The binaries of this repository, built as OpenShell builds its release binaries
-  # (build-binaries-linux.yml): openshelld for the guest.
+  # openshelld, built as OpenShell builds its release binaries (build-binaries-linux.yml): one
+  # binary with the Docker, Podman and VM drivers linked in, for the guest. The guest suites and
+  # the VM conformance job use this same binary. It embeds umoci from the flake's hash-pinned
+  # vm-runtime release; openshell-sandbox is not embedded, the lanes supply it as
+  # sandbox_runtime_path.
   build-binaries-linux:
     name: Build Linux binaries
     permissions:
@@ -73,7 +65,8 @@ jobs:
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-  # openshelld for a macOS host.
+  # openshelld for a macOS host, with the Docker and Podman drivers: the VM driver is not built
+  # for macOS in CI.
   build-binaries-macos:
     name: Build macOS binaries
     permissions:
@@ -104,7 +97,7 @@ jobs:
       - name: Download OpenShell's test inputs
         uses: ./.github/actions/pull-test-inputs
         with:
-          test-inputs: ${{ needs.pin.outputs.test-inputs }}
+          test-inputs: ${{ needs.pin.outputs.rev }}
           token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
           directory: ${{ runner.temp }}/openshell-test-inputs
 
@@ -121,7 +114,7 @@ jobs:
 
       # The suites run on tmachine's `binaries` installer, which installs the gateway from
       # artifacts/binaries/<target>/openshell-gateway and the sandbox binary staged above.
-      # openshelld takes the gateway's place: it is the gateway with the Docker and Podman
+      # openshelld takes the gateway's place: it is the gateway with the Docker, Podman and VM
       # drivers built in, so the installer stages no driver.
       - name: Download openshelld
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -165,10 +158,6 @@ jobs:
         with:
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
-      - uses: ./.github/actions/lock-openshell
-        with:
-          rev: ${{ needs.pin.outputs.rev }}
-
       - name: Build the bundles
         env:
           # Every row downloads its bundle. Line tables keep backtraces readable at a third of
@@ -205,7 +194,6 @@ jobs:
     uses: ./.github/workflows/e2e-suites.yml
     with:
       family: conformance
-      openshell-rev: ${{ needs.pin.outputs.rev }}
 
   # This repository's driver suites (tests/suites/drivers), from the bundles built above.
   driver-specific-integration:
@@ -216,12 +204,20 @@ jobs:
     uses: ./.github/workflows/e2e-suites.yml
     with:
       family: drivers
-      openshell-rev: ${{ needs.pin.outputs.rev }}
+
+  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
+  # runs the openshelld built above, with the CLI and the conformance program from the integration inputs.
+  conformance-vm:
+    name: VM conformance
+    needs: [prepare-inputs]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/conformance-vm.yml
 
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, driver-specific-integration]
+    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded

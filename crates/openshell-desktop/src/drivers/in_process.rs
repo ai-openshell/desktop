@@ -440,8 +440,8 @@ mod tests {
                 .expect("CreateSandbox RPC succeeds");
 
             let unrelated = tracing::info_span!(
-                target: "openshell_driver_kubernetes::compute",
-                "kubernetes.operation"
+                target: "openshell_driver_other::compute",
+                "other.operation"
             );
             drop(unrelated.enter());
             drop(unrelated);
@@ -524,13 +524,13 @@ mod tests {
         assert!(
             gateway_spans
                 .iter()
-                .any(|span| span.name == "kubernetes.operation"),
+                .any(|span| span.name == "other.operation"),
             "unrelated driver targets must remain gateway spans"
         );
         assert!(
             driver_spans
                 .iter()
-                .all(|span| span.name != "kubernetes.operation"),
+                .all(|span| span.name != "other.operation"),
             "the selected driver provider must not claim unrelated driver spans"
         );
         assert!(

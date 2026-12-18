@@ -15,7 +15,7 @@ use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_driver_podman::config::settings_from_table;
 use openshell_driver_podman::driver::check_backend;
-use openshell_driver_podman::{ComputeDriverService, PodmanComputeConfig, PodmanComputeDriver};
+use openshell_driver_podman::{PodmanComputeConfig, PodmanComputeDriver};
 use openshell_driver_sdk::launch::{ConfigureRequest, Deferred, Launch, LaunchInfo};
 use openshell_driver_sdk::{GatewayContext, StartResult};
 use tonic::Status;
@@ -111,8 +111,8 @@ async fn run(
     let shutdown = launch.shutdown();
     #[cfg(unix)]
     openshell_driver_sdk::watch_parent(args.expected_peer_pid, shutdown.clone());
-    let deferred = Deferred::new(launch.configured(), |service: &ComputeDriverService| {
-        ComputeDriverServer::new(service.clone())
+    let deferred = Deferred::new(launch.configured(), |driver: &PodmanComputeDriver| {
+        ComputeDriverServer::new(driver.clone())
     });
 
     info!(socket = %args.bind_socket.display(), "Starting Podman compute driver");
@@ -138,7 +138,7 @@ async fn apply_configure(
     settings: PodmanComputeConfig,
     tracing: &openshell_otel::DeferredDriverTracing,
     request: ConfigureRequest,
-) -> Result<ComputeDriverService, Status> {
+) -> Result<PodmanComputeDriver, Status> {
     let gateway = GatewayContext::try_from(&request.gateway.clone().unwrap_or_default())?;
     if let Some(export) = openshell_driver_sdk::deferred_export_config(
         request.telemetry.as_ref(),
@@ -160,10 +160,9 @@ async fn apply_configure(
     )?;
     config.allow_driver_config = admission.allow_driver_config;
     config.resource_admission = admission.resource_admission;
-    let driver = PodmanComputeDriver::new(config, network_trust)
+    PodmanComputeDriver::new(config, network_trust)
         .await
-        .map_err(|error| Status::internal(error.to_string()))?;
-    Ok(ComputeDriverService::new(driver))
+        .map_err(|error| Status::internal(error.to_string()))
 }
 
 /// The driver configuration for `settings` and the gateway's metadata. The

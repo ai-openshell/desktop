@@ -10,12 +10,10 @@ use std::io::BufWriter;
 use std::io::{BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::driver::{DEFAULT_SANDBOX_UID, PREPARED_IMAGE_ROOTFS_DIR};
 
-const SUPERVISOR: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/openshell-supervisor.zst"));
 const UMOCI: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/umoci.zst"));
 const ROOTFS_VARIANT_MARKER: &str = ".openshell-rootfs-variant";
 /// Leading bytes of a gzip stream, used to recognize `.tar.gz`/`.tgz` input
@@ -49,128 +47,6 @@ pub fn sandbox_guest_runtime_identity(sandbox_binary: &[u8]) -> String {
     hasher.update(sandbox_binary);
     hasher.update(UMOCI);
     format!("{:x}", hasher.finalize())
-}
-
-/// Materialize the supervisor embedded in the VM driver for host-side use.
-pub fn extract_host_supervisor(path: &Path) -> Result<(), String> {
-    if SUPERVISOR.is_empty() {
-        return Err(
-            "host supervisor is not embedded. Rebuild with OPENSHELL_VM_RUNTIME_COMPRESSED_DIR pointing to the directory containing openshell-supervisor.zst"
-                .to_string(),
-        );
-    }
-    let supervisor = embedded_host_supervisor()?;
-    install_host_supervisor_atomically(path, &supervisor)?;
-    validate_host_supervisor(path)
-}
-
-pub fn validate_host_supervisor(path: &Path) -> Result<(), String> {
-    validate_host_supervisor_digest(path, embedded_host_supervisor_digest()?)
-}
-
-fn validate_host_supervisor_digest(path: &Path, expected: [u8; 32]) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| format!("inspect cached host supervisor {}: {error}", path.display()))?;
-    if !metadata.file_type().is_file() {
-        return Err(format!(
-            "cached host supervisor is not a regular file: {}",
-            path.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return Err(format!(
-                "cached host supervisor is not executable: {}",
-                path.display()
-            ));
-        }
-    }
-    let actual = sha256_reader(
-        File::open(path)
-            .map_err(|error| format!("open cached host supervisor {}: {error}", path.display()))?,
-    )
-    .map_err(|error| format!("hash cached host supervisor {}: {error}", path.display()))?;
-    if actual != expected {
-        return Err(format!(
-            "cached host supervisor content does not match embedded runtime: {}",
-            path.display()
-        ));
-    }
-    Ok(())
-}
-
-fn embedded_host_supervisor() -> Result<Vec<u8>, String> {
-    zstd::decode_all(Cursor::new(SUPERVISOR))
-        .map_err(|error| format!("decompress host supervisor: {error}"))
-}
-
-fn embedded_host_supervisor_digest() -> Result<[u8; 32], String> {
-    static DIGEST: OnceLock<Result<[u8; 32], String>> = OnceLock::new();
-    DIGEST
-        .get_or_init(|| embedded_host_supervisor().map(|bytes| sha256_bytes(&bytes)))
-        .clone()
-}
-
-fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
-}
-
-fn sha256_reader(mut reader: impl Read) -> std::io::Result<[u8; 32]> {
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 16 * 1024];
-    loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hasher.finalize().into())
-}
-
-fn install_host_supervisor_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| format!("host supervisor path has no parent: {}", path.display()))?;
-    fs::create_dir_all(parent).map_err(|error| format!("create {}: {error}", parent.display()))?;
-    let temporary = parent.join(format!(
-        ".openshell-sandbox.tmp-{}-{}",
-        std::process::id(),
-        INJECTION_COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut options = fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o755);
-        }
-        let mut file = options
-            .open(&temporary)
-            .map_err(|error| format!("create {}: {error}", temporary.display()))?;
-        file.write_all(bytes)
-            .map_err(|error| format!("write {}: {error}", temporary.display()))?;
-        file.sync_all()
-            .map_err(|error| format!("sync {}: {error}", temporary.display()))?;
-        fs::rename(&temporary, path).map_err(|error| {
-            format!(
-                "commit cached host supervisor {} to {}: {error}",
-                temporary.display(),
-                path.display()
-            )
-        })?;
-        File::open(parent)
-            .and_then(|directory| directory.sync_all())
-            .map_err(|error| format!("sync host supervisor cache {}: {error}", parent.display()))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    result
 }
 
 #[allow(clippy::similar_names)]
@@ -1161,35 +1037,9 @@ fn remove_rootfs_path(rootfs: &Path, relative: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "linux")]
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn host_supervisor_cache_rejects_wrong_content_and_installs_atomically() {
-        let directory = tempfile::tempdir().expect("cache directory");
-        let destination = directory.path().join("openshell-sandbox");
-        fs::write(&destination, b"stale executable").expect("write stale cache");
-        fs::set_permissions(&destination, fs::Permissions::from_mode(0o755))
-            .expect("make stale cache executable");
-        let expected = sha256_bytes(b"trusted supervisor");
-
-        assert!(validate_host_supervisor_digest(&destination, expected).is_err());
-        install_host_supervisor_atomically(&destination, b"trusted supervisor")
-            .expect("atomically replace cache");
-        validate_host_supervisor_digest(&destination, expected).expect("validate installed cache");
-        assert_eq!(fs::read(&destination).unwrap(), b"trusted supervisor");
-        assert!(fs::read_dir(directory.path()).unwrap().all(|entry| {
-            !entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .contains(".tmp-")
-        }));
-    }
 
     #[test]
     fn prepare_sandbox_rootfs_rewrites_guest_layout() {

@@ -52,7 +52,7 @@ openshell-crypto = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-oci-client = { version = "0.16", optional = true }
+oci-client = { version = "0.19", optional = true }
 libc = "0.2"
 rustix = { workspace = true, features = ["fs"] }
 libkrun = { version = "=1.19.6", default-features = false, features = ["blk"], optional = true }

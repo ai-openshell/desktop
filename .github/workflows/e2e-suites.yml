@@ -21,11 +21,6 @@ on:
         required: false
         type: string
         default: ""
-      openshell-rev:
-        description: ai-openshell/openshell commit to lock the flake's openshell input (tmachine) to for this run; empty keeps flake.lock's
-        required: false
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -49,10 +44,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-nix
-
-      - uses: ./.github/actions/lock-openshell
-        with:
-          rev: ${{ inputs.openshell-rev }}
 
       - name: Select the rows to run
         id: rows
@@ -108,10 +99,6 @@ jobs:
       # Read-only: the environments' layers come from OpenShell's Cachix, and their disks are
       # assembled here in seconds.
       - uses: ./.github/actions/setup-nix
-
-      - uses: ./.github/actions/lock-openshell
-        with:
-          rev: ${{ inputs.openshell-rev }}
 
       - name: Download integration inputs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1

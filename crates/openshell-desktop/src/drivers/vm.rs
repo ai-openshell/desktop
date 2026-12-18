@@ -6,6 +6,8 @@
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
+#[cfg(not(feature = "supervisor"))]
+use openshell_driver_vm::driver::require_host_supervisor_from_env;
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
 use openshell_driver_vm::{
     VmDriver, VmDriverConfig, validate_kernel_path, validate_sandbox_runtime_path,
@@ -166,7 +168,6 @@ impl ComputeDriverFactory for VmFactory {
             driver,
             use_in_process,
             false,
-            std::convert::identity,
             serve_grpc,
         ))
     }
@@ -256,10 +257,19 @@ impl VmFactory {
         };
 
         let driver = VmDriver::new(config).await.map_err(Error::execution)?;
+        // A build with the supervisor runs it and ignores OPENSHELL_VM_SUPERVISOR_BIN,
+        // which belongs to the standalone driver.
         #[cfg(feature = "supervisor")]
         let driver = driver.with_host_supervisor_command(
             current_exe,
             vec![crate::SUPERVISOR_SUBCOMMAND.to_string()],
+        );
+        // A build without it has no supervisor of its own, so like the standalone
+        // driver it requires one from the environment.
+        #[cfg(not(feature = "supervisor"))]
+        let driver = driver.with_host_supervisor_command(
+            require_host_supervisor_from_env().map_err(Error::config)?,
+            Vec::new(),
         );
         Ok(driver)
     }

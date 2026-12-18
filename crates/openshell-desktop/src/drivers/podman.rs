@@ -8,7 +8,7 @@ use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_podman::config::settings_from_table;
 use openshell_driver_podman::driver::detect_socket;
-use openshell_driver_podman::{ComputeDriverService, PodmanComputeConfig, PodmanComputeDriver};
+use openshell_driver_podman::{PodmanComputeConfig, PodmanComputeDriver};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
@@ -137,14 +137,13 @@ impl ComputeDriverFactory for PodmanFactory {
             driver,
             use_in_process,
             false,
-            ComputeDriverService::new,
             serve_grpc,
         ))
     }
 }
 
 fn serve_grpc(driver: PodmanComputeDriver) -> ComputeDriverInstance {
-    let routes = Routes::new(ComputeDriverServer::new(ComputeDriverService::new(driver)));
+    let routes = Routes::new(ComputeDriverServer::new(driver));
     super::in_process::serve_in_process_grpc("podman", routes, || {})
 }
 

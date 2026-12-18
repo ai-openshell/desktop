@@ -28,7 +28,9 @@ fn driver(args: &[&str], table: &str) -> Command {
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // Any existing file satisfies the startup check; nothing here launches it.
+        .env("OPENSHELL_VM_SUPERVISOR_BIN", BIN);
     let _ = table;
     command
 }
@@ -204,6 +206,57 @@ async fn configure_fails_without_a_sandbox_binary() {
             .message()
             .contains("sandbox_runtime_path is required"),
         "{status}"
+    );
+}
+
+#[test]
+fn serve_refuses_to_start_without_a_host_supervisor() {
+    let mut command = driver(
+        &[
+            "serve",
+            "--bind-socket",
+            "/nonexistent/driver.sock",
+            "--expected-peer-pid",
+            "1",
+        ],
+        "",
+    );
+    command.env_remove("OPENSHELL_VM_SUPERVISOR_BIN");
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(78));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("OPENSHELL_VM_SUPERVISOR_BIN"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn serve_refuses_to_start_with_a_missing_host_supervisor() {
+    let mut command = driver(
+        &[
+            "serve",
+            "--bind-socket",
+            "/nonexistent/driver.sock",
+            "--expected-peer-pid",
+            "1",
+        ],
+        "",
+    );
+    command.env(
+        "OPENSHELL_VM_SUPERVISOR_BIN",
+        "/nonexistent/openshell-supervisor",
+    );
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(78));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("does not exist"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
     );
 }
 

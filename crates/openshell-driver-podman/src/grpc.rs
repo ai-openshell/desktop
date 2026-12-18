@@ -21,23 +21,11 @@ use crate::PodmanComputeDriver;
 type ComputeDriverWatchStream =
     Pin<Box<dyn Stream<Item = Result<WatchSandboxesEvent, Status>> + Send + 'static>>;
 
-#[derive(Debug, Clone)]
-pub struct ComputeDriverService {
-    driver: PodmanComputeDriver,
-}
-
-impl ComputeDriverService {
-    #[must_use]
-    pub fn new(driver: PodmanComputeDriver) -> Self {
-        Self { driver }
-    }
-}
+#[tonic::async_trait]
+impl openshell_core::compute::ComputeDriver for PodmanComputeDriver {}
 
 #[tonic::async_trait]
-impl openshell_core::compute::ComputeDriver for ComputeDriverService {}
-
-#[tonic::async_trait]
-impl ComputeDriver for ComputeDriverService {
+impl ComputeDriver for PodmanComputeDriver {
     async fn authenticate_sandbox(
         &self,
         _request: Request<openshell_core::proto::compute::v1::AuthenticateSandboxRequest>,
@@ -52,7 +40,7 @@ impl ComputeDriver for ComputeDriverService {
         &self,
         request: Request<GetCapabilitiesRequest>,
     ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        let capabilities = self.driver.capabilities().map_err(Status::from)?;
+        let capabilities = self.capabilities().map_err(Status::from)?;
         openshell_core::extension_protocol::validate_gateway_metadata(
             openshell_core::extension_protocol::ExtensionFamily::Compute,
             "podman",
@@ -71,8 +59,7 @@ impl ComputeDriver for ComputeDriverService {
             .into_inner()
             .sandbox
             .ok_or_else(|| Status::invalid_argument("sandbox is required"))?;
-        self.driver
-            .validate_sandbox_create(&sandbox)
+        self.validate_sandbox_create(&sandbox)
             .await
             .map_err(Status::from)?;
         Ok(Response::new(ValidateSandboxCreateResponse {}))
@@ -87,7 +74,6 @@ impl ComputeDriver for ComputeDriverService {
             return Err(Status::invalid_argument("sandbox_id is required"));
         }
         let sandbox = self
-            .driver
             .get_sandbox(&request.sandbox_id)
             .await
             .map_err(Status::from)?
@@ -101,7 +87,7 @@ impl ComputeDriver for ComputeDriverService {
         &self,
         _request: Request<ListSandboxesRequest>,
     ) -> Result<Response<ListSandboxesResponse>, Status> {
-        let sandboxes = self.driver.list_sandboxes().await.map_err(Status::from)?;
+        let sandboxes = self.list_sandboxes().await.map_err(Status::from)?;
         Ok(Response::new(ListSandboxesResponse { sandboxes }))
     }
 
@@ -113,7 +99,7 @@ impl ComputeDriver for ComputeDriverService {
             .into_inner()
             .sandbox
             .ok_or_else(|| Status::invalid_argument("sandbox is required"))?;
-        Box::pin(self.driver.create_sandbox(&sandbox))
+        Box::pin(self.create_sandbox(&sandbox))
             .await
             .map_err(Status::from)?;
         Ok(Response::new(CreateSandboxResponse::default()))
@@ -136,8 +122,7 @@ impl ComputeDriver for ComputeDriverService {
         if request.sandbox_id.is_empty() {
             return Err(Status::invalid_argument("sandbox_id is required"));
         }
-        self.driver
-            .stop_sandbox(&request.sandbox_id)
+        self.stop_sandbox(&request.sandbox_id)
             .await
             .map_err(Status::from)?;
         Ok(Response::new(StopSandboxResponse {}))
@@ -151,7 +136,7 @@ impl ComputeDriver for ComputeDriverService {
         if request.sandbox_id.is_empty() {
             return Err(Status::invalid_argument("sandbox_id is required"));
         }
-        Box::pin(self.driver.start_sandbox(
+        Box::pin(self.start_sandbox(
             &request.sandbox_id,
             &request.generation_id,
             &request.launch_authentication,
@@ -171,7 +156,6 @@ impl ComputeDriver for ComputeDriverService {
             return Err(Status::invalid_argument("sandbox_id is required"));
         }
         let deleted = self
-            .driver
             .delete_sandbox(&request.sandbox_id)
             .await
             .map_err(Status::from)?;
@@ -184,7 +168,7 @@ impl ComputeDriver for ComputeDriverService {
         &self,
         _request: Request<WatchSandboxesRequest>,
     ) -> Result<Response<Self::WatchSandboxesStream>, Status> {
-        let stream = self.driver.watch_sandboxes().await.map_err(Status::from)?;
+        let stream = self.watch_sandboxes().await.map_err(Status::from)?;
         let stream = stream.map(|item| item.map_err(|err| Status::internal(err.to_string())));
         Ok(Response::new(Box::pin(stream)))
     }
@@ -240,13 +224,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
-        let service = ComputeDriverService::new(PodmanComputeDriver::for_tests(
-            PodmanComputeConfig::default(),
-        ));
+        let driver = PodmanComputeDriver::for_tests(PodmanComputeConfig::default());
         let server = tokio::spawn(async move {
             tonic::transport::Server::builder()
                 .layer(openshell_otel::compute_driver_rpc_layer())
-                .add_service(ComputeDriverServer::new(service))
+                .add_service(ComputeDriverServer::new(driver))
                 .serve_with_incoming_shutdown(
                     tokio_stream::wrappers::TcpListenerStream::new(listener),
                     async {
@@ -359,13 +341,13 @@ mod tests {
         provider.shutdown().unwrap();
     }
 
-    fn test_service(socket_path: PathBuf) -> ComputeDriverService {
+    fn test_driver(socket_path: PathBuf) -> PodmanComputeDriver {
         let config = PodmanComputeConfig {
             socket_path: Some(socket_path),
             stop_timeout_secs: 10,
             ..PodmanComputeConfig::default()
         };
-        ComputeDriverService::new(PodmanComputeDriver::for_tests(config))
+        PodmanComputeDriver::for_tests(config)
     }
 
     fn api_path(path: &str) -> String {
@@ -374,10 +356,10 @@ mod tests {
 
     #[tokio::test]
     async fn delete_sandbox_rejects_missing_sandbox_id() {
-        let service = test_service(unique_socket_path("missing-id"));
+        let driver = test_driver(unique_socket_path("missing-id"));
 
         let err = ComputeDriver::delete_sandbox(
-            &service,
+            &driver,
             Request::new(DeleteSandboxRequest {
                 sandbox_id: String::new(),
                 name: "demo".to_string(),
@@ -413,10 +395,10 @@ mod tests {
                 StubResponse::new(StatusCode::NO_CONTENT, ""),
             ],
         );
-        let service = test_service(socket_path.clone());
+        let driver = test_driver(socket_path.clone());
 
         let response = ComputeDriver::delete_sandbox(
-            &service,
+            &driver,
             Request::new(DeleteSandboxRequest {
                 sandbox_id: sandbox_id.to_string(),
                 name: "demo".to_string(),
