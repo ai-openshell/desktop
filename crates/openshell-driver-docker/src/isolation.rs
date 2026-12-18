@@ -118,6 +118,8 @@ impl DockerBoundarySpec {
                 workload_identity: self.workload_identity.clone(),
                 provisioning_evidence: provisioning_evidence.clone(),
                 child_env: self.child_env,
+                // Only a Kubernetes trusted sidecar reserves ports.
+                protected_ports: Vec::new(),
             },
             runtime_descriptor: SandboxRuntimeDescriptor {
                 boundary_id: self.boundary_id,

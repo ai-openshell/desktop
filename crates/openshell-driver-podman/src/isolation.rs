@@ -293,6 +293,8 @@ pub fn bootstrap_archives(
         workload_identity: identity.clone(),
         provisioning_evidence: provisioning_evidence.clone(),
         child_env: child_env.clone(),
+        // Only a Kubernetes trusted sidecar reserves ports.
+        protected_ports: Vec::new(),
     };
     let runtime_descriptor = SandboxRuntimeDescriptor {
         boundary_id: sandbox_id.into(),
