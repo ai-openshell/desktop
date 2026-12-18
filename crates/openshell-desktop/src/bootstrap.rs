@@ -327,22 +327,14 @@ fn extract_gateway_name(raw_args: &[String]) -> Option<&str> {
 mod tests {
     use super::*;
 
-    /// A bundle as an earlier openshelld generated it, before `OpenShell`'s default server names
-    /// covered the gateway alias: the server certificate names only those earlier defaults.
+    /// A bundle whose server certificate lacks the gateway alias, as one an earlier openshelld
+    /// wrote does. `generate_pki` always adds the alias now, so the server pair is replaced with a
+    /// self-signed one; lacking the alias is the only property these tests rely on.
     fn bundle_without_the_alias() -> PkiBundle {
         let mut bundle = generate_pki(&[]).unwrap();
-        let names = [
-            "openshell",
-            "localhost",
-            "host.docker.internal",
-            "host.containers.internal",
-        ];
-        let params = rcgen::CertificateParams::new(names.map(String::from).to_vec()).unwrap();
-        let key = openshell_crypto::pki::generate_keypair().unwrap();
-        bundle.server_cert_pem = openshell_crypto::pki::self_signed(params, &key)
-            .unwrap()
-            .pem();
-        bundle.server_key_pem = key.serialize_pem().unwrap();
+        let server = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        bundle.server_cert_pem = server.cert.pem();
+        bundle.server_key_pem = server.signing_key.serialize_pem();
         bundle
     }
 

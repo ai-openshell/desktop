@@ -100,10 +100,9 @@ defaults-without-telemetry = [
 ]
 
 [dev-dependencies]
-openshell-crypto = { workspace = true }
 openshell-otel-test-support = { workspace = true }
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
-rcgen = { workspace = true }
+rcgen = { workspace = true, features = ["aws_lc_rs"] }
 temp-env = "0.3"
 tempfile = "3"
 tracing-subscriber = { workspace = true }
