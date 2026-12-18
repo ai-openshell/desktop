@@ -2,10 +2,9 @@
 
 # Runs OpenShell's testkit suites in tmachine environments against the drivers built here, as
 # OpenShell's e2e-suites.yml does for its own. Each row in tests/suites/ci-matrix.yaml names
-# a suite, a tmachine environment and an installer. The environments and the tmachine and
-# openshell-test-runner wrappers come from this repository's flake (nix/tmachine.nix), built with
-# OpenShell's tmachine module at the commit its openshell input pins. The `family` input selects the rows
-# of one family, including the workspaces under it.
+# a suite, a tmachine environment and an installer, from this repository's flake (see "tmachine
+# environments" in CONTRIBUTING.md). The `family` input selects the rows of one family, including
+# the workspaces under it.
 # The caller prepares the inputs once (see prepare-inputs in driver-build-test.yml) and uploads
 # them as the tmachine-inputs artifact. Conformance rows run OpenShell's prebuilt
 # openshell-conformance; drivers/<driver> rows run this repository's suites from the

@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# The tmachine environments tests/suites/ci-matrix.yaml runs on, and the tmachine and
-# openshell-test-runner wrappers, from OpenShell's tmachine flake-parts module (see "Using tmachine
-# from another repository" in OpenShell's tests/tmachine/README.md). The environments use only
-# OpenShell's bases and features, so each is OpenShell's derivation and its pieces come from
-# OpenShell's Cachix. The module sets legacyPackages.tmachine-envs and packages.tmachine,
-# openshell-test-runner, openshell-test-runner-prebuilt and openshell-test-matrix.
+# The tmachine environments tests/suites/ci-matrix.yaml runs on, from OpenShell's tmachine module;
+# see "tmachine environments" in CONTRIBUTING.md.
 { inputs, lib, ... }:
 let
   inherit (inputs) openshell;
