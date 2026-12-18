@@ -38,6 +38,22 @@ run = [
   "cargo test --workspace",
 ]
 
+[tasks."openshell:rev"]
+description = "Print the OpenShell commit the drivers are pinned to, failing if the Cargo.toml and Cargo.lock pins disagree"
+run = "hack/openshell-rev.sh"
+
+[tasks."openshell:bump"]
+description = "Move the OpenShell pin: mise run openshell:bump -- <sha> (hack/openshell-bump.sh)"
+run = "hack/openshell-bump.sh"
+
+[tasks."hack:test"]
+description = "Offline tests of the OpenShell pin bump scripts"
+run = "hack/automation/openshell-bump-test.sh"
+
+[tasks."verify:library-crypto"]
+description = "Verify the drivers keep their AWS-LC crypto backend in every build mode"
+run = "bash tasks/scripts/verify-library-crypto.sh"
+
 [tasks."workflows:check"]
 description = "Lint the GitHub workflows (actionlint with shellcheck, zizmor) and the hack/ scripts (shellcheck)"
 run = [
