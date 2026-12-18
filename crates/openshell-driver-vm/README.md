@@ -127,6 +127,7 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 | `default_image` | OpenShell base image | Sandbox image used when a create request omits one. |
 | `bootstrap_image` | unset | VM runtime image used as the immutable bootstrap root disk. Falls back only to the operator-configured `default_image`; the driver refuses to start when both are empty. |
 | `kernel_path` | unset | Local Linux kernel file required for libkrun. Detection checks readability and format. Restart the gateway to use a [replacement kernel](runtime/README.md#guest-kernel). |
+| `kernel_image` | unset | OCI image holding the libkrun guest kernel, for example `quay.io/ai-openshell/sandbox-kernel@sha256:a82e2cdb6a3b3a2b75a4404a0020099405d989250456019bad494c7f619eeec8`. Used only when `kernel_path` is unset: the driver fetches the kernel when it starts and caches it by layer digest. Also `--kernel-image`. Pin it by digest. |
 | `sandbox_runtime_image` | unset | OCI image holding the static Linux `openshell-sandbox` binary. Used only when `sandbox_runtime_path` is unset. The standalone driver accepts `--sandbox-runtime-image`. See [Fetching the binary from an image](#fetching-the-binary-from-an-image). |
 | `sandbox_runtime_path` | unset | Required unless `sandbox_runtime_image` is set. Host path to the static Linux `openshell-sandbox` binary that runs as guest PID 1. The standalone driver accepts `--sandbox-runtime-path`. The driver refuses to start when neither is set, or when the path is unreadable or not a Linux ELF file, and gateway auto-detection then reports the driver as unavailable. The file is read each time a bootstrap root disk is prepared and its contents are part of the root disk cache key, so a replaced binary takes effect for the next sandbox. It is never looked up on `$PATH`. |
 | `vcpus` | `2` | vCPUs per sandbox. |
@@ -186,8 +187,14 @@ runtime. The key comes only from the driver table, the standalone
   registry's own origin, Docker Hub's `auth.docker.io`, or a configured trusted
   token origin. This driver sets no trusted origins, so a registry whose token
   service is on another origin fails with an untrusted token realm error. List
-  only registries you trust. This applies to the sandbox
-  binary fetch only.
+  only registries you trust. This applies to both OCI fetches: the sandbox
+  binary (`sandbox_runtime_image`) and the guest kernel (`kernel_image`).
+- The same fetch code serves both. The sandbox image must hold exactly one
+  file. The kernel image holds several, so the driver picks the member by name:
+  `bzImage` on x86_64 or `Image` on aarch64, never `vmlinux`. Each file is
+  checked (ELF magic, or the kernel header) before it is cached. A cached file
+  is reused only when it is a regular file within the size limit and matches the
+  SHA-256 recorded next to it; anything else is downloaded again.
 
 See `openshelld --help` for the gateway flags.
 
