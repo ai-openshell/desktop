@@ -36,6 +36,12 @@ runs:
         name: openshell
         authToken: ${{ inputs.cachix-auth-token }}
         skipPush: ${{ inputs.cachix-auth-token == '' }}
+        # The same filter as OpenShell's (`nix flake check` fails when they differ). tmachine
+        # environment disks are assembled locally from cached layers in seconds; a package-manager
+        # layer's builder disk and staging layer are intermediates; inputs disks and container
+        # images are pinned by digest or hash and fetched from their registries. Storing any of
+        # them would fill the shared Cachix plan.
+        pushFilter: "(-tmachine-env-|-tmachine-package-builder-|-tmachine-layer-package-builder-|-tmachine-inputs-|-docker-image-|-k3s-airgap-images-)"
 
     - name: Prepare Nix development shell
       if: inputs.prepare-shell == 'true'

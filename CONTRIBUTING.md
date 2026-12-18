@@ -19,7 +19,7 @@ Use Nix with flakes enabled for the OpenShell pin and Nix formatting checks.
 | `mise run ci` | Check Rust formatting, run Clippy and test the workspace |
 | `mise run fmt` | Format the code |
 | `mise run workflows:check` | Lint the GitHub workflows and the `hack/` scripts |
-| `nix flake check` | Check Nix formatting and the OpenShell pins |
+| `nix flake check` | Check Nix formatting, the OpenShell pins and that the Cachix push filter matches OpenShell's |
 | `nix run .#bump-openshell` | Sync the Cargo lockfiles with the OpenShell input |
 
 ## Commits and pull requests
@@ -45,6 +45,36 @@ To move the pin, choose a tag with a published test-inputs bundle and update `op
 Driver Build and Test has no override: to try another OpenShell revision, open a pull request that
 moves the pin, so the gateway, tmachine, the test runner and the test inputs always come from the
 same commit.
+
+## tmachine environments
+
+The suites run in tmachine VMs. `nix/tmachine.nix` uses OpenShell's tmachine flake-parts module
+(`inputs.openshell.flakeModules.tmachine`; see "Using tmachine from another repository" in
+OpenShell's `tests/tmachine/README.md`) to define every environment `tests/suites/ci-matrix.yaml`
+names, from OpenShell's bases and features by name. The installer (`binaries`, which installs
+openshelld as the gateway with the drivers built in) and the testsuites are OpenShell's too. The
+module exposes the environments as `legacyPackages.<system>.tmachine-envs` and the wrappers as
+`packages.<system>.tmachine`, `openshell-test-runner` (with the guest's Rust toolchain, for building
+the driver suites' bundles), `openshell-test-runner-prebuilt` and `openshell-test-matrix`.
+
+Each environment is OpenShell's derivation, so its layers come from OpenShell's Cachix; only the
+disk is assembled locally. Keep it that way: an environment of OpenShell's that also exists here
+must have the same derivation, which you can check with
+
+```shell
+nix eval --raw .#tmachine-envs.<environment>.drvPath
+nix eval --raw github:ai-openshell/openshell/<pinned commit>#tmachine-envs.<environment>.drvPath
+```
+
+To run a suite locally, stage the inputs under `artifacts/` (or point `TMACHINE_ARTIFACTS` at them)
+as `prepare-inputs` in `driver-build-test.yml` does, then, for example:
+
+```shell
+nix run .#tmachine -- test ubuntu-docker-rootful-additional-ca none boot
+nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
+  --suite drivers/docker --environment ubuntu-docker-rootful-additional-ca \
+  --installer binaries
+```
 
 ## History
 

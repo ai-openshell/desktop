@@ -34,6 +34,6 @@ sandbox-kernels input.
 
 Nothing from OpenShell is built here. Its CLI, the runtime images and
 `openshell-conformance` come from OpenShell's published test-inputs bundle
-(`ghcr.io/ai-openshell/openshell/test-inputs:<sha>`, which does not expire), and tmachine is checked
-out at the same commit. Driver Build and Test reads that commit from `flake.lock`.
-See [OpenShell versions](CONTRIBUTING.md#openshell-versions).
+(`ghcr.io/ai-openshell/openshell/test-inputs:<sha>`, which does not expire), for the commit
+`flake.lock` pins. See [tmachine environments](CONTRIBUTING.md#tmachine-environments) and
+[OpenShell versions](CONTRIBUTING.md#openshell-versions).

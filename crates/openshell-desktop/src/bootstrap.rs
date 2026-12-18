@@ -19,10 +19,8 @@ use x509_parser::extensions::GeneralName;
 /// The name the drivers give a sandbox for the machine the gateway runs on. The Docker and VM
 /// drivers connect back to the gateway through it, and the supervisor verifies the server
 /// certificate against it, so the certificate has to cover it. `OpenShell`'s default server names
-/// (`openshell_bootstrap::pki::DEFAULT_SERVER_SANS`) cover `host.docker.internal` and
-/// `host.containers.internal` but not this one. Adding it there is proposed in
-/// ai-openshell/openshell#6715; once the pinned `OpenShell` has it, this name no longer needs to be
-/// passed to `generate_pki`.
+/// (`openshell_bootstrap::pki::DEFAULT_SERVER_SANS`) cover it since ai-openshell/openshell#6715,
+/// so `generate_pki` adds it to every new bundle; bundles an earlier openshelld wrote may lack it.
 const HOST_GATEWAY_ALIAS: &str = "host.openshell.internal";
 
 struct LocalPkiPaths {
@@ -112,7 +110,7 @@ fn ensure_local_pki_in(dir: &Path, gateway_name: &str, store_cli_bundle: bool) -
         return Ok(());
     }
 
-    let bundle = generate_pki(&[HOST_GATEWAY_ALIAS.to_string()])?;
+    let bundle = generate_pki(&[])?;
     write_local_pki(&paths, &bundle)?;
 
     if store_cli_bundle {
@@ -329,6 +327,17 @@ fn extract_gateway_name(raw_args: &[String]) -> Option<&str> {
 mod tests {
     use super::*;
 
+    /// A bundle whose server certificate lacks the gateway alias, as one an earlier openshelld
+    /// wrote does. `generate_pki` always adds the alias now, so the server pair is replaced with a
+    /// self-signed one; lacking the alias is the only property these tests rely on.
+    fn bundle_without_the_alias() -> PkiBundle {
+        let mut bundle = generate_pki(&[]).unwrap();
+        let server = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        bundle.server_cert_pem = server.cert.pem();
+        bundle.server_key_pem = server.signing_key.serialize_pem();
+        bundle
+    }
+
     #[test]
     fn skip_bootstrap_for_subcommands_and_explicit_tls_flags() {
         assert!(should_skip_bootstrap(&[
@@ -410,8 +419,7 @@ mod tests {
         let tls_dir = dir.path().join("tls");
         let paths = LocalPkiPaths::resolve(&tls_dir);
 
-        // A bundle as an earlier openshelld generated it: no extra server names.
-        write_local_pki(&paths, &generate_pki(&[]).unwrap()).unwrap();
+        write_local_pki(&paths, &bundle_without_the_alias()).unwrap();
         assert!(server_certificate_lacks(
             &paths.server_cert,
             HOST_GATEWAY_ALIAS
