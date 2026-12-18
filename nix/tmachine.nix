@@ -13,61 +13,40 @@ let
   # <podman base>-userns-<mode> sets the Podman gateway's user-namespace mode for the Podman
   # driver suite, and the additional destination CA whose delivery it checks in each mode.
   podmanUsernsEnvironments = lib.listToAttrs (
-    lib.concatMap
+    lib.mapCartesianProduct
       (
-        base:
-        map
-          (
-            mode:
-            lib.nameValuePair "${base}-userns-${mode}" {
-              inherit base;
-              features = [
-                "podman-userns.${mode}"
-                "additional-ca"
-              ];
-            }
-          )
-          [
-            "default"
-            "auto"
-            "keep-id"
-            "private"
-          ]
+        { base, mode }:
+        lib.nameValuePair "${base}-userns-${mode}" {
+          inherit base;
+          features = [
+            "podman-userns.${mode}"
+            "additional-ca"
+          ];
+        }
       )
-      [
-        "fedora-podman-rootful"
-        "fedora-podman-rootless"
-      ]
+      {
+        base = [
+          "fedora-podman-rootful"
+          "fedora-podman-rootless"
+        ];
+        mode = [
+          "default"
+          "auto"
+          "keep-id"
+          "private"
+        ];
+      }
   );
 in
 {
   imports = [ openshell.flakeModules.tmachine ];
 
   perSystem =
-    {
-      pkgs,
-      system,
-      rustToolchain,
-      ...
-    }:
+    { rustToolchain, mkGuestToolchain, ... }:
     let
-      inherit (openshell.inputs.nixpkgs.legacyPackages.${system}) pkgsCross;
-      inherit (import "${openshell}/nix/toolchain") mkToolchain;
-
       # The guest's musl toolchain, for the runner's `build`, which cross-builds the driver suites'
       # test bundles for the guest (the host's architecture).
-      guestMusl = mkToolchain {
-        pkgs =
-          if pkgs.stdenv.hostPlatform.isx86_64 then
-            pkgsCross.musl64
-          else
-            pkgsCross.aarch64-multiplatform-musl;
-        buildInputs = { pkgs, stdenv }: [
-          (pkgs.callPackage "${openshell}/nix/pkgs/z3.nix" { inherit stdenv; })
-          (pkgs.callPackage "${openshell}/nix/pkgs/aws-lc.nix" { inherit stdenv; })
-        ];
-      };
-
+      guestMusl = mkGuestToolchain "musl";
     in
     {
       tmachine = {
