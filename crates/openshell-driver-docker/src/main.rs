@@ -34,6 +34,11 @@ struct Args {
     #[arg(long)]
     sandbox_runtime_path: Option<PathBuf>,
 
+    /// OCI image holding the static `openshell-sandbox` binary, fetched when
+    /// no `--sandbox-runtime-path` is given.
+    #[arg(long)]
+    sandbox_runtime_image: Option<String>,
+
     /// OCI image containing the `openshell-supervisor` control binary.
     #[arg(long, env = openshell_core::config::SUPERVISOR_IMAGE_ENV)]
     supervisor_image: Option<String>,
@@ -88,6 +93,12 @@ async fn main() -> Result<()> {
         docker_config.resource_admission = policy.resource_admission;
     }
     docker_config.override_sandbox_runtime_path(args.sandbox_runtime_path);
+    if let Some(image) = args
+        .sandbox_runtime_image
+        .filter(|image| !image.trim().is_empty())
+    {
+        docker_config.sandbox_runtime_image = Some(image);
+    }
     if let Some(image) = args.supervisor_image {
         docker_config.supervisor_image = Some(image);
     }

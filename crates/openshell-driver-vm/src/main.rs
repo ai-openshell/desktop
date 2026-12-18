@@ -120,6 +120,11 @@ struct Args {
     #[arg(long)]
     sandbox_runtime_path: Option<PathBuf>,
 
+    /// OCI image holding the static `openshell-sandbox` binary, fetched when
+    /// no `--sandbox-runtime-path` is given.
+    #[arg(long)]
+    sandbox_runtime_image: Option<String>,
+
     #[arg(long, env = "OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES")]
     bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
 
@@ -371,6 +376,10 @@ async fn main() -> Result<()> {
             .sandbox_runtime_path
             .clone()
             .filter(|path| !path.as_os_str().is_empty()),
+        sandbox_runtime_image: args
+            .sandbox_runtime_image
+            .clone()
+            .filter(|image| !image.trim().is_empty()),
         bootstrap_extraction_max_bytes: args.bootstrap_extraction_max_bytes,
         log_level: args.log_level.clone(),
         krun_log_level: args.krun_log_level,

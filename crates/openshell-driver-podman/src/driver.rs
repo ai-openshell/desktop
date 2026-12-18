@@ -576,10 +576,20 @@ impl PodmanComputeDriver {
         const PING_RETRY_DELAY: Duration = Duration::from_secs(2);
 
         config.validate_configuration()?;
-        let path = config
-            .required_sandbox_runtime_path()
-            .map_err(PodmanApiError::InvalidInput)?;
-        let sandbox_bin = stage_configured_sandbox_bin(path)?;
+        // The data dir is looked up only when the image is fetched, so an
+        // explicit path works in a service without HOME or XDG_DATA_HOME.
+        let source = openshell_container_runtime::oci_binary::resolve_sandbox_bin(
+            config.sandbox_runtime_path.as_deref(),
+            config.sandbox_runtime_image.as_deref(),
+            || {
+                openshell_core::paths::xdg_data_dir()
+                    .map_err(|error| format!("failed to resolve XDG data dir: {error}"))
+            },
+            "podman-sandbox-image",
+        )
+        .await
+        .map_err(PodmanApiError::InvalidInput)?;
+        let sandbox_bin = stage_configured_sandbox_bin(&source)?;
 
         let socket_path = resolve_socket_path(config.socket_path.clone(), detect_socket)?;
         config.socket_path = Some(socket_path.clone());
@@ -4004,6 +4014,30 @@ mod tests {
         assert_eq!(
             supervisor_image_pull_policy("quay.io/ai-openshell/supervisor@sha256:abc123"),
             "missing"
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_fails_when_the_sandbox_runtime_image_cannot_be_fetched() {
+        // A loopback port nothing listens on; the fetch runs before any Podman I/O.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let config = PodmanComputeConfig {
+            sandbox_runtime_path: None,
+            sandbox_runtime_image: Some(format!("127.0.0.1:{port}/sandbox:test")),
+            ..PodmanComputeConfig::default()
+        };
+
+        let Err(error) = PodmanComputeDriver::new(config, None).await else {
+            panic!("startup must not succeed without the sandbox binary");
+        };
+
+        assert!(
+            error.to_string().contains("failed to fetch manifest"),
+            "{error}"
         );
     }
 

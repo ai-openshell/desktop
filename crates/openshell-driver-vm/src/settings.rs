@@ -47,6 +47,9 @@ pub struct VmSettings {
     /// every guest. The driver needs it to start, but the table parses
     /// without it so the gateway can report the driver as unavailable.
     pub sandbox_runtime_path: Option<PathBuf>,
+    /// OCI image whose single layer holds the static `openshell-sandbox`
+    /// binary, fetched at startup when `sandbox_runtime_path` is unset.
+    pub sandbox_runtime_image: Option<String>,
     /// Per-image byte limit for host extraction of registry bootstrap layers.
     pub bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
     /// libkrun log level used by the VM driver helper.
@@ -179,8 +182,9 @@ impl Default for VmSettings {
             default_image: openshell_core::image::default_sandbox_image(),
             grpc_endpoint: String::new(),
             bootstrap_image: String::new(),
-            kernel_path: None,
             sandbox_runtime_path: None,
+            kernel_path: None,
+            sandbox_runtime_image: None,
             bootstrap_extraction_max_bytes: None,
             krun_log_level: 1,
             vcpus: 2,
