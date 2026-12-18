@@ -134,7 +134,6 @@ impl ComputeDriverFactory for DockerFactory {
             driver,
             use_in_process,
             true,
-            std::convert::identity,
             serve_grpc,
         ))
     }

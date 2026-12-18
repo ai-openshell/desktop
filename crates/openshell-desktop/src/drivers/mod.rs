@@ -150,18 +150,17 @@ pub async fn start_shared_supervisor(
 
 /// Expose a built driver either directly in-process (required when sharing the
 /// gateway's supervisor coordinator) or over an in-process gRPC channel.
-pub fn finish_driver_instance<D, S, F>(
+pub fn finish_driver_instance<D, F>(
     driver: D,
     use_in_process: bool,
     supports_configuration_updates: bool,
-    into_service: impl FnOnce(D) -> S,
     serve_grpc: F,
 ) -> (
     ComputeDriverInstance,
     Option<SharedComputeDriverConfigurationUpdates>,
 )
 where
-    S: openshell_core::compute::ComputeDriver<WatchSandboxesStream = DriverWatchStream>
+    D: openshell_core::compute::ComputeDriver<WatchSandboxesStream = DriverWatchStream>
         + Send
         + Sync
         + 'static,
@@ -170,11 +169,11 @@ where
     if !use_in_process {
         return (serve_grpc(driver), None);
     }
-    let service = Arc::new(into_service(driver));
+    let driver = Arc::new(driver);
     let updates: Option<SharedComputeDriverConfigurationUpdates> = supports_configuration_updates
         .then(|| {
-            let coerced: SharedComputeDriverConfigurationUpdates = service.clone();
+            let coerced: SharedComputeDriverConfigurationUpdates = driver.clone();
             coerced
         });
-    (ComputeDriverInstance::InProcess(service), updates)
+    (ComputeDriverInstance::InProcess(driver), updates)
 }

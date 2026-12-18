@@ -168,7 +168,6 @@ impl ComputeDriverFactory for VmFactory {
             driver,
             use_in_process,
             false,
-            std::convert::identity,
             serve_grpc,
         ))
     }
