@@ -6185,6 +6185,8 @@ fn registry_error_is_retryable(err: &OciDistributionError) -> bool {
         OciDistributionError::RequestError(err) => {
             err.is_connect()
                 || err.is_timeout()
+                || err.is_body()
+                || err.is_decode()
                 || err
                     .status()
                     .is_some_and(|status| registry_status_is_retryable(status.as_u16()))
