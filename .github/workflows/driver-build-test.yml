@@ -25,33 +25,6 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The OpenShell commit pinned in flake.lock. The gateway and supervisor (the openshell crates),
-  # tmachine, the conformance suite, the test runner and the published test-inputs bundle all come
-  # from this one commit, so a run never pairs one OpenShell component with another's.
-  pin:
-    name: OpenShell pin
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      rev: ${{ steps.pin.outputs.rev }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Read the pinned OpenShell commit
-        id: pin
-        run: |
-          set -euo pipefail
-          pinned=$(jq -er '.nodes[.nodes[.root].inputs.openshell].locked.rev' flake.lock)
-          if [[ ! $pinned =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Invalid OpenShell revision in flake.lock" >&2
-            exit 1
-          fi
-          echo "rev=${pinned}" >> "$GITHUB_OUTPUT"
-
   # openshelld, built as OpenShell builds its release binaries (build-binaries-linux.yml): one
   # binary with the Docker, Podman and VM drivers linked in, for the guest. The guest suites and
   # the VM conformance job use this same binary. It embeds umoci from the flake's hash-pinned
@@ -81,7 +54,7 @@ jobs:
   # built here; the inputs come from its published test-inputs bundle.
   prepare-inputs:
     name: Prepare integration inputs
-    needs: [pin, build-binaries-linux]
+    needs: [build-binaries-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -92,12 +65,25 @@ jobs:
         with:
           persist-credentials: false
 
+      # The test-inputs bundle published for the OpenShell commit flake.lock pins, the commit
+      # tmachine, the test runner and the openshell crates also come from.
+      - name: Read the pinned OpenShell commit
+        id: pin
+        run: |
+          set -euo pipefail
+          pinned=$(jq -er '.nodes[.nodes[.root].inputs.openshell].locked.rev' flake.lock)
+          if [[ ! $pinned =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid OpenShell revision in flake.lock" >&2
+            exit 1
+          fi
+          echo "rev=${pinned}" >> "$GITHUB_OUTPUT"
+
       # The bundle is a package of ai-openshell/openshell; a token that can read it is needed
       # (OPENSHELL_ARTIFACTS_TOKEN needs read:packages, or the package grants this repository access).
       - name: Download OpenShell's test inputs
         uses: ./.github/actions/pull-test-inputs
         with:
-          test-inputs: ${{ needs.pin.outputs.rev }}
+          test-inputs: ${{ steps.pin.outputs.rev }}
           token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
           directory: ${{ runner.temp }}/openshell-test-inputs
 
@@ -144,7 +130,6 @@ jobs:
   # OpenShell's build-e2e-bundles job builds its own. tests/testkit here gives it testkit-ready.
   build-suite-bundles:
     name: Driver suite bundles (x86_64-unknown-linux-musl)
-    needs: pin
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -188,7 +173,7 @@ jobs:
   # tests/suites/ci-matrix.yaml and a call here.
   conformance-integration:
     name: Conformance
-    needs: [pin, prepare-inputs]
+    needs: [prepare-inputs]
     permissions:
       contents: read
     uses: ./.github/workflows/e2e-suites.yml
@@ -198,7 +183,7 @@ jobs:
   # This repository's driver suites (tests/suites/drivers), from the bundles built above.
   driver-specific-integration:
     name: Driver suites
-    needs: [pin, prepare-inputs, build-suite-bundles]
+    needs: [prepare-inputs, build-suite-bundles]
     permissions:
       contents: read
     uses: ./.github/workflows/e2e-suites.yml
@@ -217,7 +202,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
+    needs: [build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
