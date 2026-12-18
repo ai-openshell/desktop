@@ -122,7 +122,12 @@ async fn ephemeral_sandbox_containers_are_removed_after_main_exits(
 async fn restart_after_main_process_exit_preserves_workspace(cx: &mut Context) -> testkit::Result {
     cx.expect_compute_driver("docker").await?;
     let engine = Engine::from_env()?;
-    for (suffix, code) in [("restart-ok", 0), ("restart-failed", 127)] {
+    // The gateway allows at most five characters after `test-<run-id>-`.
+    for (suffix, code, failed_start) in [
+        ("rok", 0, false),
+        ("rfail", 127, false),
+        ("rstop", 127, true),
+    ] {
         let script = format!(
             "if [ ! -e /sandbox/first-launch ]; then \
              touch /sandbox/first-launch; \
@@ -156,6 +161,15 @@ async fn restart_after_main_process_exit_preserves_workspace(cx: &mut Context) -
         );
         // The bug needs a retained running container, not a cold start.
         engine.wait_running(&workload, true, ERROR_TIMEOUT).await?;
+        if failed_start {
+            // A failed start leaves the retained workload stopped and the
+            // sandbox in Error; stop/start must recover it.
+            engine.output(["stop", &workload]).await?;
+            engine
+                .wait_running(&workload, false, Duration::from_mins(1))
+                .await?;
+            sandbox.stop().await?;
+        }
         sandbox.start().await?;
         testkit::ensure!(
             engine.container_for_role(sandbox.name(), "sandbox").await? == workload,

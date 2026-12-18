@@ -567,6 +567,12 @@ struct PendingSandboxRecord {
     task: Option<JoinHandle<()>>,
 }
 
+enum RetainedWorkload {
+    SameSession,
+    Missing,
+    Stopped { finished_at: Option<String> },
+}
+
 #[derive(Debug, Clone)]
 struct DockerProvisioningFailure {
     reason: &'static str,
@@ -2620,92 +2626,21 @@ impl DockerComputeDriver {
             .and_then(|labels| labels.get(LABEL_SANDBOX_ID))
             .map_or(sandbox_id, String::as_str);
         if state == ContainerSummaryStateEnum::RUNNING && !launch_authentication.is_empty() {
-            let authentication = decode_docker_launch_authentication(launch_authentication)?;
-            if authentication.supervisor.runtime_generation != *generation {
-                return Err(Status::invalid_argument(
-                    "Docker launch authentication does not match requested generation",
-                ));
-            }
-            let descriptor = read_docker_runtime_descriptor(resolved_sandbox_id, &self.config)
-                .await?
-                .ok_or_else(|| {
-                    Status::failed_precondition("Docker runtime descriptor is missing")
-                })?;
-            if descriptor.session_id != authentication.supervisor.session_id
-                || descriptor.generation != authentication.supervisor.runtime_generation.as_str()
+            match Box::pin(self.stop_retained_workload_for_new_session(
+                &container,
+                &target,
+                resolved_sandbox_id,
+                generation,
+                launch_authentication,
+            ))
+            .await?
             {
-                let bootstrap: BoundaryConfig = serde_json::from_slice(
-                    &tokio::fs::read(
-                        docker_boundary_state_dir_by_id(resolved_sandbox_id, &self.config)?
-                            .join(BOUNDARY_CONFIG_FILE),
-                    )
-                    .await
-                    .map_err(|error| {
-                        Status::failed_precondition(format!(
-                            "read Docker bootstrap for restart: {error}"
-                        ))
-                    })?,
-                )
-                .map_err(|error| {
-                    Status::failed_precondition(format!(
-                        "decode Docker bootstrap for restart: {error}"
-                    ))
-                })?;
-                if authentication.supervisor.auth_epoch <= bootstrap.auth_epoch {
-                    return Err(Status::failed_precondition(
-                        "new Docker runtime session requires a newer authentication epoch",
-                    ));
+                RetainedWorkload::SameSession => {}
+                RetainedWorkload::Missing => return Ok(false),
+                RetainedWorkload::Stopped { finished_at } => {
+                    previous_finished_at = finished_at;
+                    state = ContainerSummaryStateEnum::EXITED;
                 }
-                // A main-process exit can retain the running control plane. A new
-                // launch must rotate both peers, unlike a same-session reconnect.
-                self.stop_control_process(resolved_sandbox_id).await;
-                match self
-                    .docker
-                    .stop_container(
-                        &target,
-                        Some(
-                            StopContainerOptionsBuilder::default()
-                                .t(docker_stop_timeout_secs(self.config.stop_timeout_secs))
-                                .build(),
-                        ),
-                    )
-                    .await
-                {
-                    Ok(()) => {}
-                    Err(error) if is_not_modified_error(&error) => {}
-                    Err(error) if is_not_found_error(&error) => return Ok(false),
-                    Err(error) => {
-                        return Err(internal_status(
-                            "stop Docker sandbox for new runtime session",
-                            error,
-                        ));
-                    }
-                }
-                let stopped = self
-                    .docker
-                    .inspect_container(&target, None)
-                    .await
-                    .map_err(|error| internal_status("inspect stopped Docker sandbox", error))?;
-                let stopped_state = stopped
-                    .state
-                    .as_ref()
-                    .filter(|state| {
-                        state.status == Some(ContainerStateStatusEnum::EXITED)
-                            && state.running == Some(false)
-                    })
-                    .ok_or_else(|| {
-                        Status::failed_precondition(
-                            "Docker sandbox must be stopped before rotating runtime authentication",
-                        )
-                    })?;
-                previous_finished_at.clone_from(&stopped_state.finished_at);
-                image_update::validate_committed_resource(
-                    &self.config,
-                    resolved_sandbox_id,
-                    &stopped,
-                    image_update::LaunchValidation::BeforeStoppedRotation,
-                )?;
-                state = ContainerSummaryStateEnum::EXITED;
             }
         }
         // No destination-trust gating here: the trusted supervisor container
@@ -2831,6 +2766,117 @@ impl DockerComputeDriver {
         self.ensure_control_process_for_container(&container)
             .await?;
         Ok(true)
+    }
+
+    /// A main-process exit can retain the running workload container. A start
+    /// for a new runtime session stops it so the stopped-start path rotates
+    /// both protocol peers; a same-session reconnect leaves it running.
+    async fn stop_retained_workload_for_new_session(
+        &self,
+        container: &ContainerSummary,
+        target: &str,
+        sandbox_id: &str,
+        generation: &openshell_core::sandbox_generation::SandboxGenerationId,
+        launch_authentication: &[u8],
+    ) -> Result<RetainedWorkload, Status> {
+        let authentication = decode_docker_launch_authentication(launch_authentication)?;
+        if authentication.supervisor.runtime_generation != *generation {
+            return Err(Status::invalid_argument(
+                "Docker launch authentication does not match requested generation",
+            ));
+        }
+        let descriptor = read_docker_runtime_descriptor(sandbox_id, &self.config)
+            .await?
+            .ok_or_else(|| Status::failed_precondition("Docker runtime descriptor is missing"))?;
+        if descriptor.session_id == authentication.supervisor.session_id
+            && descriptor.generation == authentication.supervisor.runtime_generation.as_str()
+        {
+            return Ok(RetainedWorkload::SameSession);
+        }
+        let bootstrap: BoundaryConfig = serde_json::from_slice(
+            &tokio::fs::read(
+                docker_boundary_state_dir_by_id(sandbox_id, &self.config)?
+                    .join(BOUNDARY_CONFIG_FILE),
+            )
+            .await
+            .map_err(|error| {
+                Status::failed_precondition(format!("read Docker bootstrap for restart: {error}"))
+            })?,
+        )
+        .map_err(|error| {
+            Status::failed_precondition(format!("decode Docker bootstrap for restart: {error}"))
+        })?;
+        if authentication.supervisor.auth_epoch <= bootstrap.auth_epoch {
+            return Err(Status::failed_precondition(
+                "new Docker runtime session requires a newer authentication epoch",
+            ));
+        }
+
+        info!(%sandbox_id, "Stopping retained Docker workload for new runtime session");
+        self.stop_control_process(sandbox_id).await;
+        let stopped = match self.stop_workload_and_confirm(target).await {
+            Ok(Some(stopped)) => stopped,
+            Ok(None) => return Ok(RetainedWorkload::Missing),
+            Err(error) => {
+                // The workload may still be running; keep it reachable.
+                if let Err(restore) = self.ensure_control_process_for_container(container).await {
+                    warn!(%sandbox_id, error = %restore, "Failed to restore Docker supervisor after retained workload stop failed");
+                }
+                return Err(error);
+            }
+        };
+        image_update::validate_committed_resource(
+            &self.config,
+            sandbox_id,
+            &stopped,
+            image_update::LaunchValidation::BeforeStoppedRotation,
+        )?;
+        Ok(RetainedWorkload::Stopped {
+            finished_at: stopped.state.and_then(|state| state.finished_at),
+        })
+    }
+
+    /// Returns `None` when the container no longer exists.
+    async fn stop_workload_and_confirm(
+        &self,
+        target: &str,
+    ) -> Result<Option<bollard::models::ContainerInspectResponse>, Status> {
+        match self
+            .docker
+            .stop_container(
+                target,
+                Some(
+                    StopContainerOptionsBuilder::default()
+                        .t(docker_stop_timeout_secs(self.config.stop_timeout_secs))
+                        .build(),
+                ),
+            )
+            .await
+        {
+            Ok(()) => {}
+            Err(error) if is_not_modified_error(&error) => {}
+            Err(error) if is_not_found_error(&error) => return Ok(None),
+            Err(error) => {
+                return Err(internal_status(
+                    "stop Docker sandbox for new runtime session",
+                    error,
+                ));
+            }
+        }
+        let stopped = self
+            .docker
+            .inspect_container(target, None)
+            .await
+            .map_err(|error| internal_status("inspect stopped Docker sandbox", error))?;
+        let is_stopped = stopped.state.as_ref().is_some_and(|state| {
+            state.status == Some(ContainerStateStatusEnum::EXITED) && state.running == Some(false)
+        });
+        if !is_stopped {
+            return Err(Status::failed_precondition(
+                "Docker sandbox must be stopped before rotating runtime authentication",
+            ));
+        }
+        Ok(Some(stopped))
     }
 
     async fn reserve_pending_sandbox(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
