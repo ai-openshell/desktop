@@ -64,11 +64,20 @@ mod tests {
         let version = format!("openshelld {}\n", openshell_core::VERSION);
         assert_eq!(cmd.render_version(), version);
 
-        // `--version` adds the core commit that the workspace manifest pins.
-        let manifest: toml::Table = include_str!("../../../Cargo.toml").parse().unwrap();
-        let pin = manifest["workspace"]["dependencies"]["openshell-server"]["rev"]
+        // `--version` adds the core commit that the lockfile resolves.
+        let lockfile: toml::Table = include_str!("../../../Cargo.lock").parse().unwrap();
+        let source = lockfile["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|package| package["name"].as_str() == Some("openshell-server"))
+            .expect("openshell-server is in Cargo.lock")["source"]
             .as_str()
             .unwrap();
+        let pin = source
+            .rsplit_once('#')
+            .expect("a git source pins a commit")
+            .1;
         assert_eq!(cmd.render_long_version(), format!("{version}core: {pin}\n"));
     }
 
