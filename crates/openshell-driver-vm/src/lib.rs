@@ -14,10 +14,6 @@ compile_error!(
 #[cfg(feature = "compute-driver")]
 pub mod driver;
 #[cfg(feature = "compute-driver")]
-mod embedded_runtime;
-#[cfg(feature = "compute-driver")]
-mod ffi;
-#[cfg(feature = "compute-driver")]
 pub mod gpu;
 #[cfg(feature = "compute-driver")]
 pub mod internal_worker;
@@ -36,7 +32,11 @@ mod rootfs;
 #[cfg(feature = "compute-driver")]
 mod runtime;
 #[cfg(feature = "compute-driver")]
+mod sandbox_binary;
+#[cfg(feature = "compute-driver")]
 pub mod settings;
+#[cfg(feature = "compute-driver")]
+mod shared;
 
 #[cfg(feature = "compute-driver")]
 pub use driver::{VmDriver, VmDriverConfig};
@@ -48,6 +48,8 @@ pub use lifecycle::{
 };
 #[cfg(feature = "compute-driver")]
 pub use runtime::{
-    VM_RUNTIME_DIR_ENV, VmBackend, VmLaunchConfig, VmMount, VsockPortMap, configured_runtime_dir,
-    run_vm, validate_runtime_dir,
+    VM_RUNTIME_DIR_ENV, VmBackend, VmLaunchConfig, VmMount, VsockPortMap, run_vm,
+    validate_kernel_path,
 };
+#[cfg(feature = "compute-driver")]
+pub use sandbox_binary::validate_sandbox_runtime_path;

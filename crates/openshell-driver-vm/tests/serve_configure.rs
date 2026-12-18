@@ -28,7 +28,9 @@ fn driver(args: &[&str], table: &str) -> Command {
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // Any existing file satisfies the startup check; nothing here launches it.
+        .env("OPENSHELL_VM_SUPERVISOR_BIN", BIN);
     let _ = table;
     command
 }
@@ -74,7 +76,11 @@ async fn connect(path: &Path) -> Option<Channel> {
 async fn serve(table: &str) -> Serving {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("run").join("driver.sock");
-    let table = table.replace("@STATE@", &dir.path().join("state").display().to_string());
+    let sandbox = dir.path().join("openshell-sandbox");
+    std::fs::write(&sandbox, b"\x7fELFsandbox").unwrap();
+    let table = table
+        .replace("@STATE@", &dir.path().join("state").display().to_string())
+        .replace("@SANDBOX@", &sandbox.display().to_string());
     let pid = std::process::id().to_string();
     let mut child = driver(
         &[
@@ -114,7 +120,7 @@ async fn serve(table: &str) -> Serving {
     }
 }
 
-const TABLE: &str = "state_dir = \"@STATE@\"\ndefault_image = \"example.test/sandbox:1\"\n";
+const TABLE: &str = "state_dir = \"@STATE@\"\ndefault_image = \"example.test/sandbox:1\"\nsandbox_runtime_path = \"@SANDBOX@\"\n";
 
 fn configure(version: u32, port: u32) -> ConfigureRequest {
     ConfigureRequest {
@@ -183,6 +189,75 @@ async fn a_failed_configure_leaves_the_driver_running_for_a_retry() {
         .await
         .unwrap_err();
     assert_eq!(again.code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+async fn configure_fails_without_a_sandbox_binary() {
+    let serving =
+        serve("state_dir = \"@STATE@\"\ndefault_image = \"example.test/sandbox:1\"\n").await;
+
+    let status = DriverLaunchClient::new(serving.channel.clone())
+        .configure(configure(PROTOCOL_VERSION, 8080))
+        .await
+        .unwrap_err();
+
+    assert!(
+        status
+            .message()
+            .contains("sandbox_runtime_path is required"),
+        "{status}"
+    );
+}
+
+#[test]
+fn serve_refuses_to_start_without_a_host_supervisor() {
+    let mut command = driver(
+        &[
+            "serve",
+            "--bind-socket",
+            "/nonexistent/driver.sock",
+            "--expected-peer-pid",
+            "1",
+        ],
+        "",
+    );
+    command.env_remove("OPENSHELL_VM_SUPERVISOR_BIN");
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(78));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("OPENSHELL_VM_SUPERVISOR_BIN"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn serve_refuses_to_start_with_a_missing_host_supervisor() {
+    let mut command = driver(
+        &[
+            "serve",
+            "--bind-socket",
+            "/nonexistent/driver.sock",
+            "--expected-peer-pid",
+            "1",
+        ],
+        "",
+    );
+    command.env(
+        "OPENSHELL_VM_SUPERVISOR_BIN",
+        "/nonexistent/openshell-supervisor",
+    );
+    let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(78));
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("does not exist"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 #[test]

@@ -160,12 +160,16 @@ async fn a_failed_configure_leaves_the_driver_running_for_a_retry() {
         .unwrap_err();
     assert_eq!(unsupported.code(), Code::FailedPrecondition);
 
-    // The fake Podman cannot describe itself, so construction fails here.
     let failed = client
         .configure(configure(PROTOCOL_VERSION))
         .await
         .unwrap_err();
-    assert_ne!(failed.code(), Code::Ok);
+    assert!(
+        failed
+            .message()
+            .contains("sandbox_runtime_path is required"),
+        "{failed}"
+    );
     assert!(serving.child.try_wait().unwrap().is_none());
 
     let retried = client

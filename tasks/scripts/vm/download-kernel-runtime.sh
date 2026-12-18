@@ -2,19 +2,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Download pre-built VM kernel runtime artifacts from the capability-free
-# vm-runtime GitHub
-# Release and stage them for the openshell-driver-vm cargo build.
-#
-# This script is used by driver release CI and can also be used locally
-# to avoid building libkrun/libkrunfw from source.
+# Stage the legacy vm-runtime release. The direct kernel build uses only
+# umoci from this archive. See crates/openshell-driver-vm/runtime/README.md.
 #
 # Usage:
 #   ./download-kernel-runtime.sh [--platform PLATFORM]
 #
 # Environment:
 #   VM_RUNTIME_RELEASE_TAG  - GitHub Release tag (default: vm-runtime)
-#   GITHUB_REPOSITORY       - owner/repo (default: ai-openshell/openshell)
+#   VM_RUNTIME_REPOSITORY   - owner/repo that publishes the release (default: ai-openshell/openshell)
 #   OPENSHELL_VM_RUNTIME_COMPRESSED_DIR - Output directory (default: target/vm-runtime-compressed)
 #
 # Platforms: linux-aarch64, linux-x86_64, darwin-aarch64
@@ -27,7 +23,7 @@ ROOT="$(vm_lib_root)"
 source "${ROOT}/crates/openshell-driver-vm/runtime/pins.env"
 
 RELEASE_TAG="${VM_RUNTIME_RELEASE_TAG:-vm-runtime}"
-REPO="${GITHUB_REPOSITORY:-ai-openshell/openshell}"
+REPO="${VM_RUNTIME_REPOSITORY:-ai-openshell/openshell}"
 OUTPUT_DIR="${OPENSHELL_VM_RUNTIME_COMPRESSED_DIR:-${ROOT}/target/vm-runtime-compressed}"
 
 # ── Auto-detect platform (detect_platform from _lib.sh) ─────────────────
@@ -46,7 +42,7 @@ while [[ $# -gt 0 ]]; do
             echo ""
             echo "Environment:"
             echo "  VM_RUNTIME_RELEASE_TAG              Release tag (default: vm-runtime)"
-            echo "  GITHUB_REPOSITORY                   owner/repo (default: ai-openshell/openshell)"
+            echo "  VM_RUNTIME_REPOSITORY               owner/repo (default: ai-openshell/openshell)"
             echo "  OPENSHELL_VM_RUNTIME_COMPRESSED_DIR Output directory"
             exit 0
             ;;
@@ -116,10 +112,7 @@ ensure_umoci_for_platform "$EXTRACT_DIR" "$PLATFORM" "$UMOCI_VERSION"
 echo "    Extracted files:"
 ls -lah "$EXTRACT_DIR"
 
-# ── Compress individual files for embedding ─────────────────────────────
-# The cargo build expects individual .zst files (libkrun.so.zst, etc.)
-# in OPENSHELL_VM_RUNTIME_COMPRESSED_DIR. The downloaded tarball contains
-# the raw libraries, so we re-compress each one.
+# ── Compress individual files from the legacy archive ────────────────────
 
 echo ""
 compress_dir "$EXTRACT_DIR" "$OUTPUT_DIR"
@@ -128,7 +121,4 @@ echo ""
 echo "==> Staged artifacts in ${OUTPUT_DIR}:"
 ls -lah "$OUTPUT_DIR"
 
-echo ""
-echo "==> Done."
-echo ""
-echo "Next step: mise run vm:supervisor && cargo build -p openshell-driver-vm"
+echo "For the remaining VM build inputs, see crates/openshell-driver-vm/runtime/README.md."

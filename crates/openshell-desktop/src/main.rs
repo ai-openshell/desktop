@@ -21,6 +21,11 @@ use miette::{IntoDiagnostic, Result};
 fn main() -> Result<()> {
     let raw_args: Vec<String> = std::env::args().collect();
 
+    #[cfg(all(target_os = "linux", feature = "supervisor"))]
+    if std::env::var_os(openshell_desktop::shared_supervisor::CHILD_ENV).is_some() {
+        return openshell_desktop::shared_supervisor::run_shared_from_stdin();
+    }
+
     #[cfg(feature = "supervisor")]
     if is_supervisor_argv0(raw_args.first().map(String::as_str)) {
         let code = openshell_desktop::supervisor::run(&raw_args)?;

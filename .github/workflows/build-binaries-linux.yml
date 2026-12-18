@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Builds the Linux binaries of this repository the way OpenShell's build-binaries-linux.yml builds
-# its release binaries: release profile, cargo-auditable, in the flake's development shell with the
-# cross toolchains. openshelld is built natively for x86_64 and aarch64.
+# Build openshelld on each architecture with the guest toolchain so it runs outside the Nix store.
+# openshelld has the Docker, Podman and VM drivers linked in.
 
 name: Build Linux Binaries
 
@@ -25,7 +24,7 @@ permissions:
   contents: read
 
 jobs:
-  # openshelld: the gateway with the Docker and Podman drivers linked in, for the guest (gnu).
+  # openshelld: the gateway with the Docker, Podman and VM drivers linked in, for the guest (gnu).
   openshelld:
     name: ${{ matrix.binary }} (${{ matrix.triple }})
     strategy:
@@ -50,14 +49,27 @@ jobs:
       - uses: ./.github/actions/setup-nix
         with:
           prepare-shell: "true"
+          shell-installable: .#guest
           cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
+      # The VM driver's build embeds umoci from the hash-pinned vm-runtime release.
+      - name: Assemble the VM runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          # HTTP 416 is not retried by Nix; restart the build once on failure.
+          nix build .#vm-runtime || nix build .#vm-runtime
+          compressed_dir="${RUNNER_TEMP}/vm-runtime-compressed"
+          install -d "$compressed_dir"
+          cp result/compressed/*.zst "$compressed_dir/"
+
       - uses: ./.github/actions/build-rust-binary
+        env:
+          OPENSHELL_VM_RUNTIME_COMPRESSED_DIR: ${{ runner.temp }}/vm-runtime-compressed
         with:
+          dev-shell: guest
           package: ${{ matrix.package }}
           binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
-          # The guest suites need only the container drivers, not the VM driver's libkrun.
-          extra-cargo-flags: --no-default-features --features driver-docker,driver-podman
           # openshelld's version output is the gateway's, not "openshelld <version>".
           run-check: "false"
           cargo-version: ${{ inputs.cargo-version }}

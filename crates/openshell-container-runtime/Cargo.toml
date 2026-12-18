@@ -11,7 +11,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-openshell-core = { workspace = true, default-features = false }
+openshell-core = { workspace = true, default-features = false, features = ["jwt"] }
+openshell-sandbox-backend = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

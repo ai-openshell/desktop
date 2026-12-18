@@ -111,6 +111,48 @@ mod tests {
         assert!(settings_from_table("grpc_endpoint = \"ftp://gw:1\"").is_err());
     }
 
+    #[test]
+    fn sandbox_runtime_path_and_its_deprecated_alias_set_the_same_field() {
+        for key in ["sandbox_runtime_path", "supervisor_bin"] {
+            let config =
+                settings_from_table(&format!("{key} = \"/opt/openshell-sandbox\"")).unwrap();
+            assert_eq!(
+                config.sandbox_runtime_path,
+                Some("/opt/openshell-sandbox".into()),
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn sandbox_runtime_path_and_its_alias_together_are_rejected() {
+        let error = settings_from_table("sandbox_runtime_path = \"/a\"\nsupervisor_bin = \"/b\"")
+            .unwrap_err();
+        assert!(error.contains("sandbox_runtime_path"), "{error}");
+    }
+
+    #[test]
+    fn the_removed_sandbox_runtime_image_is_accepted_and_named_in_the_error() {
+        let config = settings_from_table("sandbox_runtime_image = \"quay.io/example/sandbox:1\"")
+            .expect("an existing table must still parse");
+        let error = config.required_sandbox_runtime_path().unwrap_err();
+        assert!(
+            error.contains("sandbox_runtime_path is required"),
+            "{error}"
+        );
+        assert!(error.contains("sandbox_runtime_image"), "{error}");
+
+        let with_path = settings_from_table(
+            "sandbox_runtime_image = \"quay.io/example/sandbox:1\"\n\
+             sandbox_runtime_path = \"/opt/openshell-sandbox\"",
+        )
+        .unwrap();
+        assert_eq!(
+            with_path.required_sandbox_runtime_path().unwrap(),
+            std::path::Path::new("/opt/openshell-sandbox")
+        );
+    }
+
     #[tokio::test]
     async fn an_unreachable_socket_is_reported_not_created() {
         let config = settings_from_table("socket_path = \"/nonexistent/docker.sock\"").unwrap();
