@@ -126,7 +126,7 @@ async fn restart_after_main_process_exit_preserves_workspace(cx: &mut Context) -
     for (suffix, code, failed_start) in [
         ("rok", 0, false),
         ("rfail", 127, false),
-        ("rstop", 127, true),
+        ("rbad", 127, true),
     ] {
         let script = format!(
             "if [ ! -e /sandbox/first-launch ]; then \
@@ -162,12 +162,14 @@ async fn restart_after_main_process_exit_preserves_workspace(cx: &mut Context) -
         // The bug needs a retained running container, not a cold start.
         engine.wait_running(&workload, true, ERROR_TIMEOUT).await?;
         if failed_start {
-            // A failed start leaves the retained workload stopped and the
-            // sandbox in Error; stop/start must recover it.
-            engine.output(["stop", &workload]).await?;
-            engine
-                .wait_running(&workload, false, Duration::from_mins(1))
-                .await?;
+            // A paused workload keeps its old session while the supervisor gets
+            // new credentials, so the supervisor fails and the driver stops
+            // the workload.
+            engine.output(["pause", &workload]).await?;
+            let failed = sandbox.start().await;
+            testkit::ensure!(failed.is_err(), "start succeeded with a paused workload");
+            engine.wait_running(&workload, false, ERROR_TIMEOUT).await?;
+            // The failed start must remain recoverable with stop/start.
             sandbox.stop().await?;
         }
         sandbox.start().await?;
