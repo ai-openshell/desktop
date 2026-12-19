@@ -115,3 +115,79 @@ async fn ephemeral_sandbox_containers_are_removed_after_main_exits(
     }
     Ok(())
 }
+
+/// Restart must rotate both protocol peers when only the main process exited
+/// and the workload container retained its authenticated control plane.
+#[testkit::test]
+async fn restart_after_main_process_exit_preserves_workspace(cx: &mut Context) -> testkit::Result {
+    cx.expect_compute_driver("docker").await?;
+    let engine = Engine::from_env()?;
+    // The gateway allows at most five characters after `test-<run-id>-`.
+    for (suffix, code, failed_start) in [
+        ("rok", 0, false),
+        ("rfail", 127, false),
+        ("rbad", 127, true),
+    ] {
+        let script = format!(
+            "if [ ! -e /sandbox/first-launch ]; then \
+             touch /sandbox/first-launch; \
+             while [ ! -e /sandbox/release ]; do sleep 0.1; done; \
+             exit {code}; fi; exec sleep infinity"
+        );
+        let sandbox = cx
+            .sandbox(suffix)
+            .command(["sh", "-c", &script])
+            .create_ready()
+            .await?;
+        let workload = engine.container_for_role(sandbox.name(), "sandbox").await?;
+        sandbox
+            .exec([
+                "sh",
+                "-c",
+                "echo kept > /sandbox/restart-data; touch /sandbox/release",
+            ])
+            .await?
+            .success()?;
+        let finished = sandbox.wait_finished().await?;
+        testkit::ensure!(
+            finished.phase
+                == if code == 0 {
+                    SandboxPhase::Completed
+                } else {
+                    SandboxPhase::Error
+                },
+            "main process exit {code} reached {:?}",
+            finished.phase
+        );
+        // The bug needs a retained running container, not a cold start.
+        engine.wait_running(&workload, true, ERROR_TIMEOUT).await?;
+        if failed_start {
+            // A paused workload keeps its old session while the supervisor gets
+            // new credentials, so the supervisor fails and the driver stops
+            // the workload.
+            engine.output(["pause", &workload]).await?;
+            let failed = sandbox.start().await;
+            testkit::ensure!(failed.is_err(), "start succeeded with a paused workload");
+            engine.wait_running(&workload, false, ERROR_TIMEOUT).await?;
+            // The failed start must remain recoverable with stop/start.
+            sandbox.stop().await?;
+        }
+        sandbox.start().await?;
+        testkit::ensure!(
+            engine.container_for_role(sandbox.name(), "sandbox").await? == workload,
+            "restart replaced the original workload container"
+        );
+        sandbox
+            .exec(["cat", "/sandbox/restart-data"])
+            .await?
+            .expect_stdout("kept\n")?;
+        // The recovered sandbox must also support the ordinary stop/start path.
+        sandbox.stop().await?;
+        sandbox.start().await?;
+        sandbox
+            .exec(["cat", "/sandbox/restart-data"])
+            .await?
+            .expect_stdout("kept\n")?;
+    }
+    Ok(())
+}
