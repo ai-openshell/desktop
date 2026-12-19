@@ -23,10 +23,26 @@ pub mod shared_supervisor;
 #[cfg(feature = "supervisor")]
 pub mod supervisor;
 
+use std::sync::LazyLock;
+
 use openshell_server::ComputeDriverRegistry;
 
 /// Subcommand name used when `openshelld` re-execs itself as a supervisor.
 pub const SUPERVISOR_SUBCOMMAND: &str = "supervisor";
+
+/// Build the gateway CLI with the `openshelld` name and the linked core revision in `--version`.
+#[must_use]
+pub fn command() -> clap::Command {
+    static LONG_VERSION: LazyLock<Option<String>> = LazyLock::new(|| {
+        option_env!("OPENSHELL_DESKTOP_CORE_REV")
+            .map(|rev| format!("{}\ncore: {rev}", openshell_core::VERSION))
+    });
+
+    openshell_server::cli::command()
+        .name("openshelld")
+        .bin_name("openshelld")
+        .long_version(LONG_VERSION.as_deref())
+}
 
 /// Install all compiled desktop compute drivers into a gateway registry.
 #[must_use]
@@ -39,6 +55,31 @@ pub fn install_desktop_compute_drivers() -> ComputeDriverRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_uses_openshelld_name_and_core_version() {
+        let cmd = command();
+        assert_eq!(cmd.get_name(), "openshelld");
+        assert_eq!(cmd.get_bin_name(), Some("openshelld"));
+        let version = format!("openshelld {}\n", openshell_core::VERSION);
+        assert_eq!(cmd.render_version(), version);
+
+        // `--version` adds the core commit that the lockfile resolves.
+        let lockfile: toml::Table = include_str!("../../../Cargo.lock").parse().unwrap();
+        let source = lockfile["package"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|package| package["name"].as_str() == Some("openshell-server"))
+            .expect("openshell-server is in Cargo.lock")["source"]
+            .as_str()
+            .unwrap();
+        let pin = source
+            .rsplit_once('#')
+            .expect("a git source pins a commit")
+            .1;
+        assert_eq!(cmd.render_long_version(), format!("{version}core: {pin}\n"));
+    }
 
     #[test]
     fn desktop_registry_contains_compiled_drivers() {
