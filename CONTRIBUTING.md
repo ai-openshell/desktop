@@ -19,7 +19,7 @@ Use Nix with flakes enabled for the OpenShell pin and Nix formatting checks.
 | `mise run ci` | Check Rust formatting, run Clippy and test the workspace |
 | `mise run fmt` | Format the code |
 | `mise run workflows:check` | Lint the GitHub workflows and the `hack/` scripts |
-| `nix flake check` | Check Nix formatting, the OpenShell pins and that the Cachix push filter matches OpenShell's |
+| `nix flake check` | Check Nix formatting and the OpenShell pins |
 | `nix run .#bump-openshell` | Sync the Cargo lockfiles with the OpenShell input |
 
 ## Commits and pull requests

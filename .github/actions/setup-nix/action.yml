@@ -31,17 +31,23 @@ runs:
         extra-conf: |
           http2 = false
 
+    # The pinned OpenShell's filter (nix/tmachine.nix): tmachine environment disks, builder
+    # intermediates, inputs disks and container images stay out of the shared Cachix plan.
+    - name: Read the Cachix push filter
+      if: inputs.cachix-auth-token != ''
+      id: cachix
+      shell: bash
+      working-directory: ${{ github.action_path }}/../../..
+      run: |
+        filter=$(nix eval --raw .#lib.cachixPushFilter)
+        echo "filter=$filter" >> "$GITHUB_OUTPUT"
+
     - uses: cachix/cachix-action@5f2d7c5294214f71b873db4b969586b980625e71 # v17
       with:
         name: openshell
         authToken: ${{ inputs.cachix-auth-token }}
         skipPush: ${{ inputs.cachix-auth-token == '' }}
-        # The same filter as OpenShell's (`nix flake check` fails when they differ). tmachine
-        # environment disks are assembled locally from cached layers in seconds; a package-manager
-        # layer's builder disk and staging layer are intermediates; inputs disks and container
-        # images are pinned by digest or hash and fetched from their registries. Storing any of
-        # them would fill the shared Cachix plan.
-        pushFilter: "(-tmachine-env-|-tmachine-package-builder-|-tmachine-layer-package-builder-|-tmachine-inputs-|-docker-image-|-k3s-airgap-images-)"
+        pushFilter: ${{ steps.cachix.outputs.filter }}
 
     - name: Prepare Nix development shell
       if: inputs.prepare-shell == 'true'
