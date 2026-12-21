@@ -11,6 +11,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "0d978a15de6495bfb2270df97999661ae087e8db" }
+openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "fecd9dae38eceff2412528848f345ebcdda8f608" }
 
 [workspace]

@@ -22,8 +22,8 @@ path = "tests/userns.rs"
 harness = false
 
 [dependencies]
-container-engine-support = { git = "https://github.com/ai-openshell/openshell", rev = "0d978a15de6495bfb2270df97999661ae087e8db" }
-openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "0d978a15de6495bfb2270df97999661ae087e8db" }
-podman-support = { git = "https://github.com/ai-openshell/openshell", rev = "0d978a15de6495bfb2270df97999661ae087e8db" }
+container-engine-support = { git = "https://github.com/ai-openshell/openshell", rev = "fecd9dae38eceff2412528848f345ebcdda8f608" }
+openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "fecd9dae38eceff2412528848f345ebcdda8f608" }
+podman-support = { git = "https://github.com/ai-openshell/openshell", rev = "fecd9dae38eceff2412528848f345ebcdda8f608" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

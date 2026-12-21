@@ -104,8 +104,7 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     check_kvm_access()?;
 
-    let guest_env = qemu_guest_env_vars(config);
-    write_guest_env_file(&config.overlay_disk, &guest_env)?;
+    write_guest_env_file(&config.overlay_disk, &config.env)?;
 
     let vmlinux = if let Some(kernel_image) = &config.kernel_image {
         kernel_image.clone()
@@ -220,10 +219,7 @@ fn qemu_disk_args(config: &VmLaunchConfig) -> Vec<String> {
     args
 }
 
-/// Write environment variables into the overlay disk so the guest init script
-/// can source them after the overlay root is mounted. QEMU does not provide a
-/// `krun_set_exec` equivalent, so the launcher injects this small per-sandbox
-/// file into the overlay upperdir before boot.
+/// QEMU passes boot metadata through the private configuration directory.
 fn write_guest_env_file(overlay_disk: &Path, env_vars: &[String]) -> Result<(), String> {
     let mut content = String::new();
     for var in env_vars {
@@ -233,15 +229,6 @@ fn write_guest_env_file(overlay_disk: &Path, env_vars: &[String]) -> Result<(), 
         }
     }
     rootfs::write_rootfs_image_file(overlay_disk, "/config/openshell-env.sh", content.as_bytes())
-}
-
-fn qemu_guest_env_vars(config: &VmLaunchConfig) -> Vec<String> {
-    let mut env_vars = config.env.clone();
-    if config.gpu_bdf.is_some() {
-        env_vars.push("GPU_ENABLED=true".to_string());
-    }
-
-    env_vars
 }
 
 /// Escape a string for use inside bash double quotes.
@@ -329,14 +316,7 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     check_kvm_access()?;
 
     let runtime_dir = configured_runtime_dir()?;
-    validate_runtime_dir(&runtime_dir)?;
-    if config
-        .env
-        .iter()
-        .any(|entry| entry == "OPENSHELL_VM_GUEST_RUNTIME=1")
-    {
-        validate_guest_runtime_dir(&runtime_dir)?;
-    }
+    validate_guest_runtime_dir(&runtime_dir)?;
     configure_runtime_loader_env(&runtime_dir)?;
     raise_nofile_limit();
 
@@ -420,8 +400,7 @@ fn libkrun_guest_env(config: &VmLaunchConfig) -> Vec<String> {
     };
 
     // libkrun normally keeps /init.krun as PID 1 and forks the configured
-    // executable. OpenShell's guest init is itself an init process and ends
-    // by exec'ing the supervisor, so ask libkrun to exec it directly. Keep
+    // executable. Ask libkrun to exec vm-init directly as PID 1. Keep
     // this driver-owned setting authoritative over sandbox image/user env.
     env.retain(|value| !value.starts_with("KRUN_INIT_PID1="));
     env.push(KRUN_INIT_PID1_ENV.to_string());
@@ -835,15 +814,6 @@ mod tests {
             vsock_port_map: None,
             mounts: Vec::new(),
         }
-    }
-
-    #[test]
-    fn qemu_guest_env_vars_omit_network_metadata() {
-        let env = qemu_guest_env_vars(&qemu_config());
-
-        assert!(env.contains(&"OPENSHELL_ENDPOINT=http://10.0.128.1:8080".to_string()));
-        assert!(!env.iter().any(|value| value.starts_with("VM_NET_")));
-        assert!(env.contains(&"GPU_ENABLED=true".to_string()));
     }
 
     #[test]

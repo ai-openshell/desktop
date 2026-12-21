@@ -2101,12 +2101,8 @@ impl VmDriver {
         // image-supplied manifest in the lowerdir can never drive guest mounts.
         if let Err(err) = inject_guest_init_dropins(&overlay_disk, &plan.guest_init_dropins)
             .and_then(|()| {
-                inject_guest_mount_manifest(
-                    &overlay_disk,
-                    &driver_config.mounts,
-                    plan.backend == VmBackend::Libkrun,
-                )
-                .map_err(|error| Status::internal(format!("inject VM mount manifest: {error}")))
+                inject_guest_mount_manifest(&overlay_disk, &driver_config.mounts)
+                    .map_err(|error| Status::internal(format!("inject VM mount manifest: {error}")))
             })
         {
             self.lifecycle_extensions
@@ -2162,12 +2158,7 @@ impl VmDriver {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let guest_runtime = plan.backend == VmBackend::Libkrun;
-        let sandbox_tls = if guest_runtime {
-            runtime_guest_boundary_tls_paths(&boundary_generation)
-        } else {
-            guest_boundary_tls_paths(&boundary_generation)
-        };
+        let sandbox_tls = runtime_guest_boundary_tls_paths(&boundary_generation);
         let provisioning = VmBoundarySpec {
             boundary_id: sandbox.id.clone(),
             generation: launch_authentication
@@ -2190,11 +2181,9 @@ impl VmDriver {
             gpu_requested: is_gpu,
             guest_profile: openshell_sandbox_backend::guest::GuestRuntimeProfile::for_launch(
                 &launch_authentication.supervisor,
-                guest_runtime,
                 sandbox_owner_state.uid,
                 sandbox_owner_state.gid,
-            )
-            .map_err(|e| Status::failed_precondition(e.to_string()))?,
+            ),
         }
         .provision()
         .map_err(|error| Status::failed_precondition(error.to_string()))?;
@@ -2259,9 +2248,6 @@ impl VmDriver {
             .arg("--vm-krun-log-level")
             .arg(self.config.krun_log_level.to_string());
 
-        if guest_runtime {
-            command.arg("--vm-env").arg("OPENSHELL_VM_GUEST_RUNTIME=1");
-        }
         for env in build_guest_environment(&sandbox, &self.config) {
             command.arg("--vm-env").arg(env);
         }
@@ -7489,10 +7475,10 @@ async fn remove_runtime_generation_material(state_dir: &Path) -> Result<(), Stri
                 tls.private_key_path,
             ] {
                 // Clean both layouts when upgrading an existing sandbox.
-                for guest_runtime in [false, true] {
+                for directory in ["upper", "config"] {
                     remove_rootfs_image_file(
                         &overlay,
-                        &boot_input_path(&guest_path.to_string_lossy(), guest_runtime),
+                        &format!("/{directory}{}", guest_path.display()),
                     )?;
                 }
             }
@@ -7699,11 +7685,7 @@ fn inject_guest_boundary_bundle(
     let encoded_config = config
         .encode()
         .map_err(|error| format!("encode VM boundary configuration: {error}"))?;
-    let guest_runtime = config
-        .guest_profile()
-        .map_err(|err| format!("invalid guest boundary config claim: {err}"))?
-        .is_some();
-    let config_path = boot_input_path(guest_path, guest_runtime);
+    let config_path = boot_input_path(guest_path);
     write_rootfs_image_file(overlay_disk, &config_path, &encoded_config)?;
     set_rootfs_image_file_mode(overlay_disk, &config_path, 0o600)?;
     for (guest_path, contents) in [
@@ -7716,14 +7698,11 @@ fn inject_guest_boundary_bundle(
         // The guest runtime stages TLS material from `GUEST_BOUNDARY_CONFIG_DIR`
         // into runtime-private `/run/openshell/bootstrap` before removing the
         // staging directory from the private configuration disk area.
-        let staged_guest_path = if guest_runtime
-            && let Some(file_name) = guest_path.file_name().and_then(|n| n.to_str())
-        {
-            format!("{GUEST_BOUNDARY_CONFIG_DIR}/{file_name}")
-        } else {
-            guest_path.to_string_lossy().into_owned()
-        };
-        let path = boot_input_path(&staged_guest_path, guest_runtime);
+        let name = guest_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("invalid guest TLS path {}", guest_path.display()))?;
+        let path = boot_input_path(&format!("{GUEST_BOUNDARY_CONFIG_DIR}/{name}"));
         write_rootfs_image_file(overlay_disk, &path, contents)?;
         set_rootfs_image_file_mode(overlay_disk, &path, 0o600)?;
     }
@@ -7733,10 +7712,9 @@ fn inject_guest_boundary_bundle(
 fn inject_guest_mount_manifest(
     overlay_disk: &Path,
     mounts: &[VmMountConfig],
-    guest_runtime: bool,
 ) -> Result<(), String> {
     let manifest = render_mount_manifest(mounts);
-    let guest_path = boot_input_path("/.openshell/mounts.manifest", guest_runtime);
+    let guest_path = boot_input_path("/.openshell/mounts.manifest");
     write_rootfs_image_file(overlay_disk, &guest_path, manifest.as_bytes())?;
     set_rootfs_image_file_mode(overlay_disk, &guest_path, 0o644)?;
     Ok(())
@@ -7922,9 +7900,8 @@ fn validate_guest_init_dropin_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn boot_input_path(guest_path: &str, guest_runtime: bool) -> String {
-    let directory = if guest_runtime { "config" } else { "upper" };
-    format!("/{directory}/{}", guest_path.trim_start_matches('/'))
+fn boot_input_path(guest_path: &str) -> String {
+    format!("/config/{}", guest_path.trim_start_matches('/'))
 }
 
 fn create_image_prep_disk(
@@ -11458,12 +11435,8 @@ mod tests {
     #[test]
     fn guest_runtime_stages_boot_inputs_outside_the_workload_overlay() {
         assert_eq!(
-            boot_input_path(&guest_boundary_config_path("generation-123"), true),
+            boot_input_path(&guest_boundary_config_path("generation-123")),
             "/config/.openshell/state/bootstrap-generation-123.json"
-        );
-        assert_eq!(
-            boot_input_path(&guest_boundary_config_path("generation-123"), false),
-            "/upper/.openshell/state/bootstrap-generation-123.json"
         );
     }
 

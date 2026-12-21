@@ -61,7 +61,7 @@ pub struct VmBoundarySpec {
     pub agent_gid: u32,
     pub child_env: HashMap<String, String>,
     pub gpu_requested: bool,
-    pub guest_profile: Option<GuestRuntimeProfile>,
+    pub guest_profile: GuestRuntimeProfile,
 }
 
 /// The protected guest config and matching host descriptor for one VM.
@@ -88,9 +88,7 @@ impl VmBoundarySpec {
         if self.gpu_requested {
             resource_claims.insert(GPU_RESOURCE_CLAIM.to_string(), "true".to_string());
         }
-        if let Some(profile) = self.guest_profile {
-            profile.insert_claim(&mut resource_claims)?;
-        }
+        self.guest_profile.insert_claim(&mut resource_claims)?;
         let provisioning_evidence = VmOuterFenceEvidence {
             generation: &self.generation,
             network_device_count: 0,
@@ -178,11 +176,12 @@ mod tests {
     #[test]
     fn provisioning_binds_identical_resource_claims() {
         for gpu_requested in [false, true] {
-            assert_provisioning_claims(gpu_requested);
+            assert_provisioning_claims(gpu_requested, GuestRuntimeProfile::standard(1000, 1000));
+            assert_provisioning_claims(gpu_requested, GuestRuntimeProfile::vm_bpf_lsm());
         }
     }
 
-    fn assert_provisioning_claims(gpu_requested: bool) {
+    fn assert_provisioning_claims(gpu_requested: bool, guest_profile: GuestRuntimeProfile) {
         let session_id = openshell_core::SandboxSessionId::new();
         let material = generate_sandbox_tls_material(session_id).unwrap();
         let provisioned = VmBoundarySpec {
@@ -206,22 +205,22 @@ mod tests {
                 trust_anchor_pem: material.trust_anchor_pem,
             },
             sandbox_tls: SandboxTlsServerConfig {
-                certificate_chain_path: "/.openshell/state/sandbox.crt".into(),
-                private_key_path: "/.openshell/state/sandbox.key".into(),
+                certificate_chain_path: "/run/openshell/bootstrap/sandbox.crt".into(),
+                private_key_path: "/run/openshell/bootstrap/sandbox.key".into(),
             },
             control_port: 5500,
             agent_uid: 1000,
             agent_gid: 1000,
             child_env: HashMap::new(),
             gpu_requested,
-            guest_profile: (!gpu_requested).then_some(GuestRuntimeProfile::standard(1000, 1000)),
+            guest_profile,
         }
         .provision()
         .unwrap();
 
         assert_eq!(
             provisioned.runtime_descriptor.guest_profile().unwrap(),
-            (!gpu_requested).then_some(GuestRuntimeProfile::standard(1000, 1000))
+            Some(guest_profile)
         );
         assert_eq!(
             provisioned.boundary_config.resource_claims,
