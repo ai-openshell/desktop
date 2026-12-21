@@ -16,9 +16,6 @@ on:
         required: false
         type: string
         default: ""
-    secrets:
-      CACHIX_AUTH_TOKEN:
-        required: false
 
 permissions:
   contents: read
@@ -50,7 +47,6 @@ jobs:
         with:
           prepare-shell: "true"
           shell-installable: .#guest
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
       # The VM driver's build embeds umoci from the hash-pinned vm-runtime release.
       - name: Assemble the VM runtime
         shell: bash

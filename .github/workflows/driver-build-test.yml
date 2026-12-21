@@ -62,8 +62,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/build-binaries-linux.yml
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   # openshelld for a macOS host, with the Docker and Podman drivers: the VM driver is not built
   # for macOS in CI.
@@ -72,8 +70,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/build-binaries-macos.yml
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   # Stages the inputs the way OpenShell's prepare-integration job does: its CLI,
   # runtime images and test workload image, its prebuilt openshell-conformance, with openshelld
@@ -170,8 +166,6 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-nix
-        with:
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
       - name: Build the bundles
         env:
