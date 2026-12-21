@@ -3,10 +3,13 @@
 
 set -euo pipefail
 
+pinned=$(nix eval --raw --no-update-lock-file .#openshellRev)
+echo "pinned=$pinned"
+
 gh api --paginate 'repos/ai-openshell/openshell/tags?per_page=100' |
-  jq -ers --arg tag "${1:-}" '
+  jq -ers --arg tag "${1:-latest}" '
     [.[][] |
-      select($tag == "" or .name == $tag) |
+      select($tag == "latest" or .name == $tag) |
       (.name | capture("^v(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)(?:-pre\\.(?<pre>[1-9][0-9]*))?$")) as $v |
       {
         tag: .name,

@@ -8,9 +8,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: OpenShell release or prerelease tag (leave empty for the latest)
+        description: OpenShell release or prerelease tag
         type: string
         required: false
+        default: latest
 
 permissions:
   contents: read
@@ -47,8 +48,6 @@ jobs:
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          pinned=$(jq -er '.nodes[.nodes[.root].inputs.openshell].locked.rev' flake.lock)
-          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
           hack/latest-openshell-tag.sh "$REQUESTED_TAG" | tee -a "$GITHUB_OUTPUT"
 
       - name: Skip revisions already proposed
