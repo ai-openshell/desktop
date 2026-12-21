@@ -5,41 +5,45 @@
 { inputs, lib, ... }:
 let
   inherit (inputs) openshell;
-
-  # <podman base>-userns-<mode> sets the Podman gateway's user-namespace mode for the Podman
-  # driver suite, and the additional destination CA whose delivery it checks in each mode.
-  podmanUsernsEnvironments = lib.listToAttrs (
-    lib.mapCartesianProduct
-      (
-        { base, mode }:
-        lib.nameValuePair "${base}-userns-${mode}" {
-          inherit base;
-          features = [
-            "podman-userns.${mode}"
-            "additional-ca"
-          ];
-        }
-      )
-      {
-        base = [
-          "fedora-podman-rootful"
-          "fedora-podman-rootless"
-        ];
-        mode = [
-          "default"
-          "auto"
-          "keep-id"
-          "private"
-        ];
-      }
-  );
 in
 {
   imports = [ openshell.flakeModules.tmachine ];
 
   perSystem =
-    { rustToolchain, mkGuestToolchain, ... }:
+    {
+      system,
+      rustToolchain,
+      mkGuestToolchain,
+      ...
+    }:
     let
+      podmanUserns = import ./features/podman-userns.nix {
+        inherit (openshell.lib.${system}.tmachine) tmachineLib;
+      };
+
+      # <podman base>-userns-<mode> sets the Podman gateway's user-namespace mode for the Podman
+      # driver suite, and the additional destination CA whose delivery it checks in each mode.
+      podmanUsernsEnvironments = lib.listToAttrs (
+        lib.mapCartesianProduct
+          (
+            { base, mode }:
+            lib.nameValuePair "${base}-userns-${mode}" {
+              inherit base;
+              features = [
+                podmanUserns.${mode}
+                "additional-ca"
+              ];
+            }
+          )
+          {
+            base = [
+              "fedora-podman-rootful"
+              "fedora-podman-rootless"
+            ];
+            mode = builtins.attrNames podmanUserns;
+          }
+      );
+
       # The guest's musl toolchain, for the runner's `build`, which cross-builds the driver suites'
       # test bundles for the guest (the host's architecture).
       guestMusl = mkGuestToolchain "musl";
