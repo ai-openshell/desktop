@@ -2,8 +2,8 @@
 
 # Builds openshelld, the gateway with the Docker, Podman and VM drivers linked in, as OpenShell
 # builds its release binaries, and runs OpenShell's conformance suite and this repository's driver
-# suites (tests/suites/drivers) against it on its tmachine, and the conformance suite against the
-# VM driver on the runner.
+# and feature suites (tests/suites/drivers, tests/suites/features) against it on its tmachine, and
+# the conformance suite against the VM driver on the runner.
 # Format, lint, tests and the license headers are in ci.yml.
 
 name: Driver Build and Test
@@ -146,12 +146,12 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
-  # The test bundles of the driver suites in tests/suites/drivers, built once per run for the
-  # guest (x86_64 musl) with OpenShell's openshell-test-runner, as OpenShell's build-e2e-bundles
+  # The test bundles of the driver and feature suites in tests/suites/drivers and
+  # tests/suites/features, built once per run for the guest (x86_64 musl) with OpenShell's openshell-test-runner, as OpenShell's build-e2e-bundles
   # job builds its own. The runner comes from OpenShell at the pinned commit and builds the suites of
   # the repository it runs in, this one; tests/testkit here gives it testkit-ready.
   build-suite-bundles:
-    name: Driver suite bundles (x86_64-unknown-linux-musl)
+    name: Suite bundles (x86_64-unknown-linux-musl)
     needs: pin
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -182,7 +182,7 @@ jobs:
           set -euo pipefail
           # Retry dependency preparation, then build once.
           nix build --no-link ./.openshell#openshell-test-runner || nix build --no-link ./.openshell#openshell-test-runner
-          for suite in tests/suites/drivers/*/; do
+          for suite in tests/suites/drivers/*/ tests/suites/features/; do
             family="${suite#tests/suites/}"
             family="${family%/}"
             nix run ./.openshell#openshell-test-runner -- build \
@@ -190,11 +190,11 @@ jobs:
           done
 
       # One artifact holds every suite's bundle, in a folder named after its family
-      # (drivers-docker, drivers-podman, ...), so a new suite needs no step here.
-      - name: Upload the driver suite bundles
+      # (drivers-docker, drivers-podman, features), so a new driver suite needs no step here.
+      - name: Upload the suite bundles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: driver-suite-bundles-x86_64-unknown-linux-musl
+          name: suite-bundles-x86_64-unknown-linux-musl
           path: artifacts/suite-bundles
           retention-days: 2
           if-no-files-found: error
@@ -222,6 +222,18 @@ jobs:
       family: drivers
       openshell-rev: ${{ needs.pin.outputs.rev }}
 
+  # The feature suites that need a Docker or Podman gateway (tests/suites/features), moved from
+  # OpenShell's tests/suites/features, from the bundles built above.
+  feature-integration:
+    name: Feature suites
+    needs: [pin, prepare-inputs, build-suite-bundles]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/e2e-suites.yml
+    with:
+      family: features
+      openshell-rev: ${{ needs.pin.outputs.rev }}
+
   # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
   # runs the openshelld built above, with the CLI and the conformance program from the integration inputs.
   conformance-vm:
@@ -234,7 +246,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
+    needs: [pin, build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration, feature-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded
