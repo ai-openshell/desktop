@@ -4045,11 +4045,24 @@ dependencies = [
 name = "openshell-container-runtime"
 version = "0.0.0"
 dependencies = [
+ "bytes",
+ "futures",
+ "http",
+ "http-body",
+ "http-body-util",
  "nix 0.29.0",
+ "oci-client",
  "openshell-core",
  "openshell-sandbox-backend",
+ "rcgen",
+ "reqwest 0.13.5",
  "rustix",
+ "rustls",
  "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-rustls",
+ "tower",
 ]
 
 [[package]]
