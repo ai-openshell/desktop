@@ -18,106 +18,89 @@ use crate::runtime::{VmBackend, VmLaunchConfig, VmMount, VsockPortMap, run_vm};
 /// launcher or image preparation worker.
 #[derive(Parser, Debug)]
 #[command(name = "openshell-vm-worker")]
-pub struct InternalWorkerArgs {
+struct InternalWorkerArgs {
     #[arg(long, default_value_t = false)]
-    pub internal_run_vm: bool,
+    #[arg(conflicts_with = "internal_prepare_image")]
+    internal_run_vm: bool,
 
     #[arg(long)]
-    pub internal_prepare_image: Option<PathBuf>,
+    internal_prepare_image: Option<PathBuf>,
 
     #[arg(long = "vm-root-disk", alias = "vm-rootfs")]
-    pub vm_root_disk: Option<PathBuf>,
+    vm_root_disk: Option<PathBuf>,
 
     #[arg(long = "vm-overlay-disk")]
-    pub vm_overlay_disk: Option<PathBuf>,
+    vm_overlay_disk: Option<PathBuf>,
 
     #[arg(long = "vm-image-disk")]
-    pub vm_image_disk: Option<PathBuf>,
+    vm_image_disk: Option<PathBuf>,
 
     #[arg(long = "vm-kernel-image")]
-    pub vm_kernel_image: Option<PathBuf>,
+    vm_kernel_image: Option<PathBuf>,
 
     #[arg(long)]
-    pub vm_exec: Option<String>,
-
-    #[arg(long = "vm-arg")]
-    pub vm_arg: Vec<String>,
-
-    #[arg(long, default_value = "/")]
-    pub vm_workdir: String,
+    vm_env: Vec<String>,
 
     #[arg(long)]
-    pub vm_env: Vec<String>,
-
-    #[arg(long)]
-    pub vm_console_output: Option<PathBuf>,
+    vm_console_output: Option<PathBuf>,
 
     #[arg(long, default_value_t = 2)]
-    pub vm_vcpus: u8,
+    vm_vcpus: u8,
 
     #[arg(long, default_value_t = 2048)]
-    pub vm_mem_mib: u32,
+    vm_mem_mib: u32,
 
     #[arg(long, default_value_t = 1)]
-    pub vm_krun_log_level: u32,
+    vm_krun_log_level: u32,
 
     #[arg(long)]
-    pub vm_backend: Option<String>,
+    vm_backend: Option<String>,
 
     #[arg(long)]
-    pub vm_gpu_bdf: Option<String>,
+    vm_gpu_bdf: Option<String>,
 
     #[arg(long)]
-    pub vm_vsock_cid: Option<u32>,
+    vm_vsock_cid: Option<u32>,
 
     #[arg(long)]
-    pub vm_vsock_control_port: Option<u32>,
+    vm_vsock_control_port: Option<u32>,
 
     #[arg(long)]
-    pub vm_vsock_control_socket: Option<PathBuf>,
+    vm_vsock_control_socket: Option<PathBuf>,
 
     #[arg(long)]
-    pub vm_vsock_runtime_initiated: bool,
+    vm_vsock_runtime_initiated: bool,
 
     #[arg(long)]
-    pub vm_mount: Vec<String>,
+    vm_mount: Vec<String>,
 }
 
-/// Whether `args` invokes the internal VM launcher worker.
-#[must_use]
-pub fn is_run_vm_invocation(args: &[String]) -> bool {
-    args.get(1).is_some_and(|arg| arg == "--internal-run-vm")
+/// Dispatch before starting Tokio so libkrun forks a single-threaded process.
+pub fn dispatch(args: &[String]) -> Option<Result<(), String>> {
+    let flag = args.get(1)?;
+    if flag != "--internal-run-vm"
+        && flag != "--internal-prepare-image"
+        && !flag.starts_with("--internal-prepare-image=")
+    {
+        return None;
+    }
+    Some(run_worker(args))
 }
 
-/// Whether `args` invokes the internal image preparation worker.
-#[must_use]
-pub fn is_prepare_image_invocation(args: &[String]) -> bool {
-    args.get(1).is_some_and(|arg| {
-        arg == "--internal-prepare-image" || arg.starts_with("--internal-prepare-image=")
-    })
-}
-
-/// Parse `args` and execute the internal VM launcher synchronously.
-///
-/// Running this before initializing a multi-threaded Tokio runtime keeps
-/// `libkrun`'s `fork(2)` strictly single-threaded.
-pub fn run_vm_from_args(args: &[String]) -> Result<(), String> {
+fn run_worker(args: &[String]) -> Result<(), String> {
     let parsed = InternalWorkerArgs::try_parse_from(args).map_err(|err| err.to_string())?;
+    if let Some(request) = parsed.internal_prepare_image {
+        return tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| error.to_string())?
+            .block_on(run_image_preparation_worker(&request));
+    }
     maybe_reexec_internal_vm_with_runtime_env()?;
-    let config = build_vm_launch_config(&parsed)?;
-    run_vm(&config)
+    run_vm(&build_vm_launch_config(&parsed)?)
 }
 
-/// Parse `args` and execute the internal image preparation worker.
-pub async fn run_prepare_image_from_args(args: &[String]) -> Result<(), String> {
-    let parsed = InternalWorkerArgs::try_parse_from(args).map_err(|err| err.to_string())?;
-    let request = parsed
-        .internal_prepare_image
-        .ok_or_else(|| "--internal-prepare-image path is required".to_string())?;
-    run_image_preparation_worker(&request).await
-}
-
-pub fn build_vm_launch_config(args: &InternalWorkerArgs) -> Result<VmLaunchConfig, String> {
+fn build_vm_launch_config(args: &InternalWorkerArgs) -> Result<VmLaunchConfig, String> {
     let root_disk = args
         .vm_root_disk
         .clone()
@@ -127,10 +110,6 @@ pub fn build_vm_launch_config(args: &InternalWorkerArgs) -> Result<VmLaunchConfi
         .clone()
         .ok_or_else(|| "--vm-overlay-disk is required in internal VM mode".to_string())?;
     let image_disk = args.vm_image_disk.clone();
-    let exec_path = args
-        .vm_exec
-        .clone()
-        .ok_or_else(|| "--vm-exec is required in internal VM mode".to_string())?;
     let console_output = args
         .vm_console_output
         .clone()
@@ -155,10 +134,7 @@ pub fn build_vm_launch_config(args: &InternalWorkerArgs) -> Result<VmLaunchConfi
         kernel_image: args.vm_kernel_image.clone(),
         vcpus: args.vm_vcpus,
         mem_mib: args.vm_mem_mib,
-        exec_path,
-        args: args.vm_arg.clone(),
         env: args.vm_env.clone(),
-        workdir: args.vm_workdir.clone(),
         log_level: args.vm_krun_log_level,
         console_output,
         backend,
@@ -215,7 +191,7 @@ pub fn parse_vm_mount_arg(arg: &str) -> Result<VmMount, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
+fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
     use std::os::unix::process::CommandExt as _;
 
     const REEXEC_ENV: &str = "__OPENSHELL_DRIVER_VM_REEXEC";
@@ -252,34 +228,6 @@ pub fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
 
 #[cfg(not(target_os = "macos"))]
 #[allow(clippy::unnecessary_wraps)]
-pub fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
+fn maybe_reexec_internal_vm_with_runtime_env() -> Result<(), String> {
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn build_vm_launch_config_forwards_guest_init_args() {
-        let parsed = InternalWorkerArgs::try_parse_from([
-            "openshelld",
-            "--internal-run-vm",
-            "--vm-root-disk",
-            "/tmp/root.ext4",
-            "--vm-overlay-disk",
-            "/tmp/overlay.ext4",
-            "--vm-exec",
-            "/opt/openshell/bin/openshell-sandbox",
-            "--vm-arg",
-            "vm-init",
-            "--vm-console-output",
-            "/tmp/console.log",
-        ])
-        .expect("bundled worker accepts --vm-arg");
-
-        let config = build_vm_launch_config(&parsed).expect("launch config");
-        assert_eq!(config.exec_path, "/opt/openshell/bin/openshell-sandbox");
-        assert_eq!(config.args, vec!["vm-init".to_string()]);
-    }
 }

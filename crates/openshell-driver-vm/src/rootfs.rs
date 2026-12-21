@@ -24,22 +24,14 @@ const ROOTFS_VARIANT_MARKER: &str = ".openshell-rootfs-variant";
 /// without trusting the file name.
 pub const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 const SANDBOX_SUPERVISOR_PATH: &str = openshell_core::driver_utils::SUPERVISOR_CONTAINER_BINARY;
-const SANDBOX_GUEST_INIT_PATH: &str = SANDBOX_SUPERVISOR_PATH;
-const SANDBOX_GUEST_INIT_ARG: &str = "vm-init";
+pub const SANDBOX_GUEST_INIT_PATH: &str = SANDBOX_SUPERVISOR_PATH;
+pub const SANDBOX_GUEST_INIT_ARG: &str = "vm-init";
 const SANDBOX_UMOCI_PATH: &str = openshell_core::container_paths::VM_UMOCI_PATH;
 const SANDBOX_VM_INIT_PATH: &str = "/opt/openshell/bin/openshell-vm-init";
 const ROOTFS_IMAGE_MIN_SIZE_BYTES: u64 = 512 * 1024 * 1024;
 const ROOTFS_IMAGE_MIN_HEADROOM_BYTES: u64 = 256 * 1024 * 1024;
 const EXT4_IMAGE_MIN_HEADROOM_BYTES: u64 = 16 * 1024 * 1024;
 static INJECTION_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-pub const fn sandbox_guest_init_path() -> &'static str {
-    SANDBOX_GUEST_INIT_PATH
-}
-
-pub const fn sandbox_guest_init_arg() -> &'static str {
-    SANDBOX_GUEST_INIT_ARG
-}
 
 /// Identity of every embedded artifact materialized into a bootstrap rootfs.
 ///

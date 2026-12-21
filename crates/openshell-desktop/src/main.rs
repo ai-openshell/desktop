@@ -34,25 +34,8 @@ fn main() -> Result<()> {
     }
 
     #[cfg(feature = "driver-vm")]
-    if openshell_driver_vm::internal_worker::is_run_vm_invocation(&raw_args) {
-        // Run before creating any Tokio threads so libkrun's `fork(2)` stays
-        // strictly single-threaded.
-        openshell_driver_vm::internal_worker::run_vm_from_args(&raw_args)
-            .map_err(|error| miette::miette!("{error}"))?;
-        return Ok(());
-    }
-
-    #[cfg(feature = "driver-vm")]
-    if openshell_driver_vm::internal_worker::is_prepare_image_invocation(&raw_args) {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .into_diagnostic()?;
-        return runtime.block_on(async move {
-            openshell_driver_vm::internal_worker::run_prepare_image_from_args(&raw_args)
-                .await
-                .map_err(|error| miette::miette!("{error}"))
-        });
+    if let Some(result) = openshell_driver_vm::internal_worker::dispatch(&raw_args) {
+        return result.map_err(|error| miette::miette!("{error}"));
     }
 
     openshell_desktop::bootstrap::ensure_local_pki_if_needed(&raw_args)?;

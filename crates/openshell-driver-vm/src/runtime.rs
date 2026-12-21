@@ -47,10 +47,7 @@ pub struct VmLaunchConfig {
     pub kernel_image: Option<PathBuf>,
     pub vcpus: u8,
     pub mem_mib: u32,
-    pub exec_path: String,
-    pub args: Vec<String>,
     pub env: Vec<String>,
-    pub workdir: String,
     pub log_level: u32,
     pub console_output: PathBuf,
     pub backend: VmBackend,
@@ -248,16 +245,14 @@ fn build_kernel_cmdline(config: &VmLaunchConfig) -> String {
         "rootfstype=ext4".to_string(),
         "ro".to_string(),
         "panic=-1".to_string(),
-        format!("init={}", config.exec_path),
+        format!("init={}", rootfs::SANDBOX_GUEST_INIT_PATH),
     ];
 
     if config.gpu_bdf.is_some() {
         parts.push("firmware_class.path=/lib/firmware".to_string());
     }
-    if !config.args.is_empty() {
-        parts.push("--".to_string());
-        parts.extend(config.args.iter().cloned());
-    }
+    parts.push("--".to_string());
+    parts.push(rootfs::SANDBOX_GUEST_INIT_ARG.to_string());
 
     parts.join(" ")
 }
@@ -316,7 +311,7 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     check_kvm_access()?;
 
     let runtime_dir = configured_runtime_dir()?;
-    validate_guest_runtime_dir(&runtime_dir)?;
+    validate_runtime_dir(&runtime_dir)?;
     configure_runtime_loader_env(&runtime_dir)?;
     raise_nofile_limit();
 
@@ -327,7 +322,7 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
         &config.overlay_disk,
         config.image_disk.as_deref(),
     )?;
-    vm.set_workdir(&config.workdir)?;
+    vm.set_workdir("/")?;
 
     vm.disable_implicit_vsock()?;
     vm.add_vsock(0)?;
@@ -345,7 +340,7 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     vm.set_console_output(&config.console_output)?;
 
     let env = libkrun_guest_env(config);
-    vm.set_exec(&config.exec_path, &config.args, &env)?;
+    vm.set_guest_init(&env)?;
 
     let pid = unsafe { libc::fork() };
     match pid {
@@ -416,11 +411,6 @@ pub fn validate_runtime_dir(dir: &Path) -> Result<(), String> {
     }
 
     embedded_runtime::validate_runtime_dir(dir)
-}
-
-pub fn validate_guest_runtime_dir(dir: &Path) -> Result<(), String> {
-    validate_runtime_dir(dir)?;
-    embedded_runtime::validate_guest_firmware(dir)
 }
 
 pub fn configured_runtime_dir() -> Result<PathBuf, String> {
@@ -650,10 +640,10 @@ impl VmContext {
         )
     }
 
-    fn set_exec(&self, exec_path: &str, args: &[String], env: &[String]) -> Result<(), String> {
-        let exec_c = CString::new(exec_path).map_err(|e| format!("invalid exec path: {e}"))?;
-        let argv_slices: Vec<&str> = args.iter().map(String::as_str).collect();
-        let (_argv_owners, argv_ptrs) = c_string_array(&argv_slices)?;
+    fn set_guest_init(&self, env: &[String]) -> Result<(), String> {
+        let exec_c = CString::new(rootfs::SANDBOX_GUEST_INIT_PATH)
+            .map_err(|e| format!("invalid exec path: {e}"))?;
+        let (_argv_owners, argv_ptrs) = c_string_array(&[rootfs::SANDBOX_GUEST_INIT_ARG])?;
         let env_slices: Vec<&str> = env.iter().map(String::as_str).collect();
         let (_env_owners, env_ptrs) = c_string_array(&env_slices)?;
 
@@ -802,10 +792,7 @@ mod tests {
             kernel_image: None,
             vcpus: 2,
             mem_mib: 2048,
-            exec_path: "/opt/openshell/bin/openshell-sandbox".to_string(),
-            args: vec!["vm-init".to_string()],
             env: vec!["OPENSHELL_ENDPOINT=http://10.0.128.1:8080".to_string()],
-            workdir: "/".to_string(),
             log_level: 0,
             console_output: PathBuf::from("/console.log"),
             backend: VmBackend::Qemu,

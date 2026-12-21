@@ -22,9 +22,9 @@ use crate::rootfs::{
     clone_or_copy_sparse_file, create_ext4_image_from_dir_with_size, create_rootfs_image_from_dir,
     ext4_image_has_directory, extract_host_supervisor, extract_rootfs_archive_to,
     prepare_sandbox_rootfs_from_image_root, recover_rootfs_image, remove_rootfs_image_file,
-    sandbox_guest_init_arg, sandbox_guest_init_path, sandbox_guest_runtime_identity,
-    sandbox_guest_user_ids_from_image, sandbox_guest_user_ids_from_overlay_image,
-    set_rootfs_image_file_mode, validate_host_supervisor, write_rootfs_image_file,
+    sandbox_guest_runtime_identity, sandbox_guest_user_ids_from_image,
+    sandbox_guest_user_ids_from_overlay_image, set_rootfs_image_file_mode,
+    validate_host_supervisor, write_rootfs_image_file,
 };
 use crate::runtime::VmBackend;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
@@ -2041,27 +2041,16 @@ impl VmDriver {
             return Err(err);
         }
 
-        if let Err(err) = Self::validate_launch_plan_backend(is_gpu, &plan)
-            .and_then(|()| {
-                // Cannot fail today: `validate_sandbox` already ran and non-GPU
-                // QEMU is blocked above. Keeps virtiofs mounts off QEMU once that
-                // guard is lifted.
-                validate_vm_driver_mounts(
-                    &driver_config.mounts,
-                    &self.config,
-                    plan.backend == VmBackend::Qemu,
-                )
-            })
-            .and_then(|()| {
-                if plan.backend == VmBackend::Libkrun {
-                    crate::runtime::configured_runtime_dir()
-                        .and_then(|dir| crate::runtime::validate_guest_runtime_dir(&dir))
-                        .map_err(Status::failed_precondition)
-                } else {
-                    Ok(())
-                }
-            })
-        {
+        if let Err(err) = Self::validate_launch_plan_backend(is_gpu, &plan).and_then(|()| {
+            // Cannot fail today: `validate_sandbox` already ran and non-GPU
+            // QEMU is blocked above. Keeps virtiofs mounts off QEMU once that
+            // guard is lifted.
+            validate_vm_driver_mounts(
+                &driver_config.mounts,
+                &self.config,
+                plan.backend == VmBackend::Qemu,
+            )
+        }) {
             self.lifecycle_extensions
                 .after_launch_failed(
                     &sandbox,
@@ -2179,7 +2168,7 @@ impl VmDriver {
             agent_gid: sandbox_owner_state.gid,
             child_env: merged_environment(&sandbox),
             gpu_requested: is_gpu,
-            guest_profile: openshell_sandbox_backend::guest::GuestRuntimeProfile::for_launch(
+            guest_profile: openshell_sandbox_backend::guest::WorkloadAuthority::for_launch(
                 &launch_authentication.supervisor,
                 sandbox_owner_state.uid,
                 sandbox_owner_state.gid,
@@ -2214,9 +2203,6 @@ impl VmDriver {
         if let Some(image_disk) = &image_disk {
             command.arg("--vm-image-disk").arg(image_disk);
         }
-        command.arg("--vm-exec").arg(sandbox_guest_init_path());
-        command.arg("--vm-arg").arg(sandbox_guest_init_arg());
-        command.arg("--vm-workdir").arg("/");
         command.arg("--vm-console-output").arg(&console_output);
         command.arg("--vm-vcpus").arg(plan.vcpus.to_string());
         command.arg("--vm-mem-mib").arg(plan.mem_mib.to_string());
@@ -4704,9 +4690,6 @@ impl VmDriver {
         command.arg("--internal-run-vm");
         command.arg("--vm-root-disk").arg(bootstrap_root_disk);
         command.arg("--vm-overlay-disk").arg(prep_disk);
-        command.arg("--vm-exec").arg(sandbox_guest_init_path());
-        command.arg("--vm-arg").arg(sandbox_guest_init_arg());
-        command.arg("--vm-workdir").arg("/");
         command.arg("--vm-console-output").arg(&console_output);
         command.arg("--vm-vcpus").arg(self.config.vcpus.to_string());
         command
@@ -5151,6 +5134,11 @@ impl VmDriver {
                     || format!("{component} process exited"),
                     |code| format!("{component} process exited with status {code}"),
                 );
+                if component == "VM" {
+                    message.push_str(
+                        "; check rootfs-console.log for guest boot and kernel qualification errors",
+                    );
+                }
                 if component == "host supervisor"
                     && let Some(state_dir) = state_dir.as_deref()
                     && let Some(stderr) = read_vm_console_tail(

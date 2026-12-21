@@ -149,72 +149,6 @@ pub fn validate_runtime_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Verify that the `libkrunfw` firmware in `dir` embeds kernel BTF with BPF
-/// LSM hooks (`CONFIG_DEBUG_INFO_BTF=y` and `CONFIG_BPF_LSM=y`), which
-/// the guest runtime requires to protect its control processes.
-pub fn validate_guest_firmware(dir: &Path) -> Result<(), String> {
-    let libkrunfw = dir.join(resources::LIBKRUNFW_NAME);
-    let bytes = fs::read(&libkrunfw)
-        .map_err(|e| format!("read VM firmware {}: {e}", libkrunfw.display()))?;
-    if firmware_has_bpf_lsm_btf(&bytes) {
-        return Ok(());
-    }
-    Err(format!(
-        "VM firmware {} does not contain vmlinux BTF with BPF LSM hooks required for the guest runtime; \
-         rebuild the VM runtime with `mise run vm:setup` or point OPENSHELL_VM_RUNTIME_DIR at a BPF LSM + BTF runtime",
-        libkrunfw.display()
-    ))
-}
-
-fn firmware_has_bpf_lsm_btf(bytes: &[u8]) -> bool {
-    // Little-endian BTF v1 header prefix: magic=0xeb9f, version=1, flags=0, hdr_len=24.
-    const BTF_HDR_PREFIX: [u8; 8] = [0x9f, 0xeb, 0x01, 0x00, 0x18, 0x00, 0x00, 0x00];
-    const BTF_HDR_LEN: usize = 24;
-    const REQUIRED_HOOKS: [&[u8]; 2] = [b"\0bpf_lsm_bpf\0", b"\0bpf_lsm_file_open\0"];
-
-    let mut offset = 0;
-    while let Some(rel) = bytes[offset..]
-        .windows(BTF_HDR_PREFIX.len())
-        .position(|w| w == BTF_HDR_PREFIX)
-    {
-        let start = offset + rel;
-        offset = start + 4;
-        if start + BTF_HDR_LEN > bytes.len() {
-            break;
-        }
-        let read_u32 = |at: usize| -> usize {
-            u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes")) as usize
-        };
-        let type_off = read_u32(start + 8);
-        let type_len = read_u32(start + 12);
-        let str_off = read_u32(start + 16);
-        let str_len = read_u32(start + 20);
-        if type_len == 0 || str_len == 0 || str_off < type_off.saturating_add(type_len) {
-            continue;
-        }
-        let Some(str_start) = start
-            .checked_add(BTF_HDR_LEN)
-            .and_then(|v| v.checked_add(str_off))
-        else {
-            continue;
-        };
-        let Some(str_end) = str_start.checked_add(str_len) else {
-            continue;
-        };
-        if str_end > bytes.len() {
-            continue;
-        }
-        let strtab = &bytes[str_start..str_end];
-        if REQUIRED_HOOKS
-            .iter()
-            .all(|needle| strtab.windows(needle.len()).any(|w| w == *needle))
-        {
-            return true;
-        }
-    }
-    false
-}
-
 fn runtime_cache_key() -> String {
     let mut fp: u64 = 0;
     for (index, chunk) in [resources::LIBKRUN, resources::LIBKRUNFW]
@@ -311,40 +245,5 @@ mod tests {
             fs::read(dir_a_again.join(resources::LIBKRUNFW_NAME)).unwrap(),
             b"libkrunfw-set-A"
         );
-    }
-
-    #[test]
-    fn validate_guest_firmware_accepts_bpf_lsm_btf_and_rejects_missing_btf() {
-        let dir = tempfile::tempdir().unwrap();
-        let fw_path = dir.path().join(resources::LIBKRUNFW_NAME);
-
-        // Firmware without BTF is rejected with remediation guidance.
-        fs::write(&fw_path, b"old-firmware-without-btf").unwrap();
-        let err =
-            validate_guest_firmware(dir.path()).expect_err("firmware lacking BTF must be rejected");
-        assert!(err.contains("vmlinux BTF"));
-        assert!(err.contains("mise run vm:setup"));
-
-        // Firmware with valid vmlinux BTF containing BPF LSM hook names passes.
-        let strtab = b"\0bpf_lsm_bpf\0bpf_lsm_file_open\0";
-        let type_section = [0u8; 16];
-        let mut blob = Vec::new();
-        blob.extend_from_slice(b"kernel-prefix");
-        blob.extend_from_slice(&0xeb9f_u16.to_le_bytes());
-        blob.push(1); // version
-        blob.push(0); // flags
-        blob.extend_from_slice(&24_u32.to_le_bytes()); // hdr_len
-        blob.extend_from_slice(&0_u32.to_le_bytes()); // type_off
-        let type_len = u32::try_from(type_section.len()).unwrap();
-        let str_len = u32::try_from(strtab.len()).unwrap();
-        blob.extend_from_slice(&type_len.to_le_bytes());
-        blob.extend_from_slice(&type_len.to_le_bytes()); // str_off
-        blob.extend_from_slice(&str_len.to_le_bytes());
-        blob.extend_from_slice(&type_section);
-        blob.extend_from_slice(strtab);
-        fs::write(&fw_path, &blob).unwrap();
-
-        validate_guest_firmware(dir.path())
-            .expect("firmware containing BPF LSM BTF must be accepted");
     }
 }

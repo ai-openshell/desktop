@@ -16,7 +16,7 @@ use openshell_sandbox_backend::boundary_protocol::{
     BoundaryConfig, BoundaryListener, GatewayVerificationKey, SandboxRuntimeDescriptor,
     SandboxTlsClientConfig, SandboxTlsServerConfig, SandboxTransport,
 };
-use openshell_sandbox_backend::guest::GuestRuntimeProfile;
+use openshell_sandbox_backend::guest::WorkloadAuthority;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -61,7 +61,7 @@ pub struct VmBoundarySpec {
     pub agent_gid: u32,
     pub child_env: HashMap<String, String>,
     pub gpu_requested: bool,
-    pub guest_profile: GuestRuntimeProfile,
+    pub guest_profile: WorkloadAuthority,
 }
 
 /// The protected guest config and matching host descriptor for one VM.
@@ -176,12 +176,18 @@ mod tests {
     #[test]
     fn provisioning_binds_identical_resource_claims() {
         for gpu_requested in [false, true] {
-            assert_provisioning_claims(gpu_requested, GuestRuntimeProfile::standard(1000, 1000));
-            assert_provisioning_claims(gpu_requested, GuestRuntimeProfile::vm_bpf_lsm());
+            assert_provisioning_claims(
+                gpu_requested,
+                WorkloadAuthority::Unprivileged {
+                    uid: 1000,
+                    gid: 1000,
+                },
+            );
+            assert_provisioning_claims(gpu_requested, WorkloadAuthority::GuestRoot);
         }
     }
 
-    fn assert_provisioning_claims(gpu_requested: bool, guest_profile: GuestRuntimeProfile) {
+    fn assert_provisioning_claims(gpu_requested: bool, guest_profile: WorkloadAuthority) {
         let session_id = openshell_core::SandboxSessionId::new();
         let material = generate_sandbox_tls_material(session_id).unwrap();
         let provisioned = VmBoundarySpec {

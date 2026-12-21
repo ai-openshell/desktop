@@ -6,11 +6,7 @@ use miette::{IntoDiagnostic, Result};
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
-#[cfg(target_os = "macos")]
-use openshell_driver_vm::internal_worker;
-use openshell_driver_vm::{
-    VmBackend, VmDriver, VmDriverConfig, VmLaunchConfig, VsockPortMap, procguard, run_vm,
-};
+use openshell_driver_vm::{VmDriver, VmDriverConfig, internal_worker, procguard};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use tokio::net::UnixListener;
@@ -35,48 +31,6 @@ struct Args {
         default_value = "{}"
     )]
     admission_config_json: openshell_core::resource_admission::DriverAdmissionConfig,
-    #[arg(long, hide = true, default_value_t = false)]
-    internal_run_vm: bool,
-
-    #[arg(long, hide = true)]
-    internal_prepare_image: Option<PathBuf>,
-
-    #[arg(long = "vm-root-disk", hide = true, alias = "vm-rootfs")]
-    vm_root_disk: Option<PathBuf>,
-
-    #[arg(long = "vm-overlay-disk", hide = true)]
-    vm_overlay_disk: Option<PathBuf>,
-
-    #[arg(long = "vm-image-disk", hide = true)]
-    vm_image_disk: Option<PathBuf>,
-
-    #[arg(long = "vm-kernel-image", hide = true)]
-    vm_kernel_image: Option<PathBuf>,
-
-    #[arg(long, hide = true)]
-    vm_exec: Option<String>,
-
-    #[arg(long = "vm-arg", hide = true)]
-    vm_arg: Vec<String>,
-
-    #[arg(long, hide = true, default_value = "/")]
-    vm_workdir: String,
-
-    #[arg(long, hide = true)]
-    vm_env: Vec<String>,
-
-    #[arg(long, hide = true)]
-    vm_console_output: Option<PathBuf>,
-
-    #[arg(long, hide = true, default_value_t = 2)]
-    vm_vcpus: u8,
-
-    #[arg(long, hide = true, default_value_t = 2048)]
-    vm_mem_mib: u32,
-
-    #[arg(long, hide = true, default_value_t = 1)]
-    vm_krun_log_level: u32,
-
     #[arg(long, env = "OPENSHELL_COMPUTE_DRIVER_BIND")]
     bind_address: Option<SocketAddr>,
 
@@ -273,50 +227,22 @@ struct Args {
 
     #[arg(long, env = "OPENSHELL_VM_ROOTFS_TAR_MAX_BYTES")]
     rootfs_tar_max_bytes: Option<u64>,
+}
 
-    #[arg(long, hide = true)]
-    vm_backend: Option<String>,
-
-    #[arg(long, hide = true)]
-    vm_gpu_bdf: Option<String>,
-
-    #[arg(long, hide = true)]
-    vm_vsock_cid: Option<u32>,
-
-    #[arg(long, hide = true)]
-    vm_vsock_control_port: Option<u32>,
-
-    #[arg(long, hide = true)]
-    vm_vsock_control_socket: Option<PathBuf>,
-
-    #[arg(long, hide = true)]
-    vm_vsock_runtime_initiated: bool,
-
-    #[arg(long, hide = true)]
-    vm_mount: Vec<String>,
+fn main() -> Result<()> {
+    let args = std::env::args().collect::<Vec<_>>();
+    if let Some(result) = internal_worker::dispatch(&args) {
+        return result.map_err(|error| miette::miette!("{error}"));
+    }
+    run_driver()
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run_driver() -> Result<()> {
     if let Some(code) = serve::dispatch().await {
         std::process::exit(code);
     }
     let args = Args::parse();
-    if let Some(request) = args.internal_prepare_image {
-        openshell_driver_vm::driver::run_image_preparation_worker(&request)
-            .await
-            .map_err(|error| miette::miette!("{error}"))?;
-        return Ok(());
-    }
-    if args.internal_run_vm {
-        // The VM launcher arms procguard after resolving its runtime so its
-        // libkrun worker cannot outlive the launcher.
-        maybe_reexec_internal_vm_with_runtime_env()?;
-        let config = build_vm_launch_config(&args).map_err(|err| miette::miette!("{err}"))?;
-        run_vm(&config).map_err(|err| miette::miette!("{err}"))?;
-        return Ok(());
-    }
-
     let _tracing = openshell_otel::install_driver_tracing(
         openshell_driver_vm::otel_tracing::TRACING,
         openshell_otel::DriverTracingConfig {
@@ -474,87 +400,6 @@ fn compute_driver_listen_mode(args: &Args) -> std::result::Result<ComputeDriverL
     };
 
     Ok(ComputeDriverListenMode::Tcp(bind_address))
-}
-
-fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, String> {
-    let root_disk = args
-        .vm_root_disk
-        .clone()
-        .ok_or_else(|| "--vm-root-disk is required in internal VM mode".to_string())?;
-    let overlay_disk = args
-        .vm_overlay_disk
-        .clone()
-        .ok_or_else(|| "--vm-overlay-disk is required in internal VM mode".to_string())?;
-    let image_disk = args.vm_image_disk.clone();
-    let exec_path = args
-        .vm_exec
-        .clone()
-        .ok_or_else(|| "--vm-exec is required in internal VM mode".to_string())?;
-    let console_output = args
-        .vm_console_output
-        .clone()
-        .ok_or_else(|| "--vm-console-output is required in internal VM mode".to_string())?;
-
-    let backend = match args.vm_backend.as_deref() {
-        Some("qemu") => VmBackend::Qemu,
-        Some("libkrun") | None => VmBackend::Libkrun,
-        Some(other) => return Err(format!("unknown VM backend: {other}")),
-    };
-
-    let mounts = args
-        .vm_mount
-        .iter()
-        .map(|m| openshell_driver_vm::internal_worker::parse_vm_mount_arg(m))
-        .collect::<Result<Vec<_>, _>>()?;
-
-    Ok(VmLaunchConfig {
-        root_disk,
-        overlay_disk,
-        image_disk,
-        kernel_image: args.vm_kernel_image.clone(),
-        vcpus: args.vm_vcpus,
-        mem_mib: args.vm_mem_mib,
-        exec_path,
-        args: args.vm_arg.clone(),
-        env: args.vm_env.clone(),
-        workdir: args.vm_workdir.clone(),
-        log_level: args.vm_krun_log_level,
-        console_output,
-        backend,
-        gpu_bdf: args.vm_gpu_bdf.clone(),
-        vsock_cid: args.vm_vsock_cid,
-        vsock_port_map: match (
-            args.vm_vsock_control_port,
-            args.vm_vsock_control_socket.clone(),
-        ) {
-            (Some(guest_port), Some(host_socket)) => Some(VsockPortMap {
-                guest_port,
-                host_socket,
-                host_initiated: !args.vm_vsock_runtime_initiated,
-            }),
-            (None, None) => None,
-            _ => {
-                return Err(
-                    "--vm-vsock-control-port and --vm-vsock-control-socket must be set together"
-                        .to_string(),
-                );
-            }
-        },
-        mounts,
-    })
-}
-
-#[allow(clippy::unnecessary_wraps)]
-fn maybe_reexec_internal_vm_with_runtime_env() -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        internal_worker::maybe_reexec_internal_vm_with_runtime_env()
-            .map_err(|err| miette::miette!("{err}"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
-    }
 }
 
 #[cfg(test)]
