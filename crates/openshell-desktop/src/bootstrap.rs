@@ -19,8 +19,8 @@ use x509_parser::extensions::GeneralName;
 /// The name the drivers give a sandbox for the machine the gateway runs on. The Docker and VM
 /// drivers connect back to the gateway through it, and the supervisor verifies the server
 /// certificate against it, so the certificate has to cover it. `OpenShell`'s default server names
-/// (`openshell_bootstrap::pki::DEFAULT_SERVER_SANS`) include it, so `generate_pki` always adds it;
-/// bundles generated before that may lack it.
+/// (`openshell_bootstrap::pki::DEFAULT_SERVER_SANS`) include it, so `generate_pki` always adds it.
+/// A bundle an older `OpenShell` generated may lack it; see `ensure_local_pki_in`.
 const HOST_GATEWAY_ALIAS: &str = "host.openshell.internal";
 
 struct LocalPkiPaths {
