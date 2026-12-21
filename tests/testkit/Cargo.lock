@@ -2278,7 +2278,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "openshell-bootstrap"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "bytes",
  "miette",
@@ -2295,7 +2295,7 @@ dependencies = [
 [[package]]
 name = "openshell-core"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2335,7 +2335,7 @@ dependencies = [
 [[package]]
 name = "openshell-crypto"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "aws-lc-rs",
  "jsonwebtoken",
@@ -2353,7 +2353,7 @@ dependencies = [
 [[package]]
 name = "openshell-extension-core"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "h2",
  "hyper",
@@ -2368,7 +2368,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "hickory-proto",
  "miette",
@@ -2383,7 +2383,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy-schema"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "miette",
  "noyalib",
@@ -2396,7 +2396,7 @@ dependencies = [
 [[package]]
 name = "openshell-providers"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "glob",
  "noyalib",
@@ -2412,11 +2412,13 @@ dependencies = [
 [[package]]
 name = "openshell-sdk"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "async-stream",
  "async-trait",
  "futures",
+ "http",
+ "http-body-util",
  "hyper",
  "hyper-util",
  "miette",
@@ -2438,7 +2440,7 @@ dependencies = [
 [[package]]
 name = "openshell-spiffe"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -2449,7 +2451,7 @@ dependencies = [
 [[package]]
 name = "openshell-testkit"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "clap",
  "futures",
@@ -2480,7 +2482,7 @@ dependencies = [
 [[package]]
 name = "openshell-testkit-macros"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#f028eaf81fb6f9784800af8d9ccc95535454abbe"
+source = "git+https://github.com/ai-openshell/openshell#cc422a58be8d32c3909c9ac1679cb73506bd102e"
 dependencies = [
  "proc-macro2",
  "quote",
