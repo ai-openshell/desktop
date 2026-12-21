@@ -115,6 +115,14 @@ struct Args {
     #[arg(long, default_value = "warn", env = openshell_core::sandbox_env::LOG_LEVEL)]
     log_level: String,
 
+    /// Directory of the shorthand log files `policy.local` reads denials from.
+    #[arg(
+        long,
+        default_value = openshell_core::sandbox_env::DEFAULT_LOG_DIR,
+        env = openshell_core::sandbox_env::LOG_DIR
+    )]
+    log_dir: PathBuf,
+
     #[arg(long, env = openshell_core::sandbox_env::OTLP_ENDPOINT)]
     otlp_endpoint: Option<String>,
 
@@ -451,6 +459,7 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
                     openshell_ocsf::OcsfJsonSettings {
                         enabled: ocsf_enabled,
                     },
+                    args.log_dir,
                 );
                 let result = Box::pin(openshell_supervisor::run_sandbox_with_backend(
                     backend_setup.as_ref(),
