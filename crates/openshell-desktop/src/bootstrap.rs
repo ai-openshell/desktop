@@ -19,8 +19,8 @@ use x509_parser::extensions::GeneralName;
 /// The name the drivers give a sandbox for the machine the gateway runs on. The Docker and VM
 /// drivers connect back to the gateway through it, and the supervisor verifies the server
 /// certificate against it, so the certificate has to cover it. `OpenShell`'s default server names
-/// (`openshell_bootstrap::pki::DEFAULT_SERVER_SANS`) cover it since ai-openshell/openshell#6715,
-/// so `generate_pki` adds it to every new bundle; bundles an earlier openshelld wrote may lack it.
+/// (`openshell_bootstrap::pki::DEFAULT_SERVER_SANS`) include it, so `generate_pki` always adds it.
+/// A bundle an older `OpenShell` generated may lack it; see `ensure_local_pki_in`.
 const HOST_GATEWAY_ALIAS: &str = "host.openshell.internal";
 
 struct LocalPkiPaths {
@@ -327,17 +327,6 @@ fn extract_gateway_name(raw_args: &[String]) -> Option<&str> {
 mod tests {
     use super::*;
 
-    /// A bundle whose server certificate lacks the gateway alias, as one an earlier openshelld
-    /// wrote does. `generate_pki` always adds the alias now, so the server pair is replaced with a
-    /// self-signed one; lacking the alias is the only property these tests rely on.
-    fn bundle_without_the_alias() -> PkiBundle {
-        let mut bundle = generate_pki(&[]).unwrap();
-        let server = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-        bundle.server_cert_pem = server.cert.pem();
-        bundle.server_key_pem = server.signing_key.serialize_pem();
-        bundle
-    }
-
     #[test]
     fn skip_bootstrap_for_subcommands_and_explicit_tls_flags() {
         assert!(should_skip_bootstrap(&[
@@ -410,6 +399,17 @@ mod tests {
                 names.iter().any(|dns| dns == name),
                 "missing {name} in {names:?}"
             );
+        }
+    }
+
+    /// A bundle as an `OpenShell` older than ai-openshell/openshell#6715 generated it: its server
+    /// certificate does not cover the gateway alias.
+    fn bundle_without_the_alias() -> PkiBundle {
+        let server = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        PkiBundle {
+            server_cert_pem: server.cert.pem(),
+            server_key_pem: server.signing_key.serialize_pem(),
+            ..generate_pki(&[]).unwrap()
         }
     }
 

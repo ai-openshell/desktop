@@ -293,7 +293,6 @@ pub fn bootstrap_archives(
         workload_identity: identity.clone(),
         provisioning_evidence: provisioning_evidence.clone(),
         child_env: child_env.clone(),
-        // Only a Kubernetes trusted sidecar reserves ports.
         protected_ports: Vec::new(),
     };
     let runtime_descriptor = SandboxRuntimeDescriptor {
@@ -484,11 +483,11 @@ mod tests {
                 traces_otlp_headers: None,
                 ocsf_otlp_headers: None,
                 agent_otlp_headers: None,
+                metrics: None,
                 otlp_tls: Vec::new(),
                 traces_otlp_tls: None,
                 ocsf_otlp_tls: None,
                 agent_otlp_tls: None,
-                metrics: None,
             },
             gateway_id: "gateway-test".to_string(),
             verification_keys: vec![SessionVerificationKey {
