@@ -147,9 +147,10 @@ jobs:
           if-no-files-found: error
 
   # The test bundles of the driver and feature suites in tests/suites/drivers and
-  # tests/suites/features, built once per run for the guest (x86_64 musl) with OpenShell's openshell-test-runner, as OpenShell's build-e2e-bundles
-  # job builds its own. The runner comes from OpenShell at the pinned commit and builds the suites of
-  # the repository it runs in, this one; tests/testkit here gives it testkit-ready.
+  # tests/suites/features, built once per run for the guest (x86_64 musl) with OpenShell's
+  # openshell-test-runner, as OpenShell's build-e2e-bundles job builds its own. The runner comes
+  # from OpenShell at the pinned commit and builds the suites of the repository it runs in, this
+  # one; tests/testkit here gives it testkit-ready.
   build-suite-bundles:
     name: Suite bundles (x86_64-unknown-linux-musl)
     needs: pin
@@ -200,7 +201,8 @@ jobs:
           if-no-files-found: error
 
   # The suites, by family, as in OpenShell's branch-e2e.yml. Adding a family is a row in
-  # tests/suites/ci-matrix.yaml and a call here.
+  # tests/suites/ci-matrix.yaml and a call here; a family outside tests/suites/drivers also goes
+  # in the workspace lists of build-suite-bundles above, ci.yml and mise.toml.
   conformance-integration:
     name: Conformance
     needs: [pin, prepare-inputs]

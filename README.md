@@ -23,8 +23,8 @@ workflows. `driver-build-test.yml` builds `openshelld`, the gateway with the Doc
 linked in, as OpenShell builds its release binaries (in the flake's dev shell, with its cross
 toolchains) for x86_64 and aarch64 Linux; the macOS `openshelld` has the Docker and Podman drivers
 only, as the VM driver is not built for macOS in CI. It then runs OpenShell's conformance
-suite and this repository's driver and feature suites on OpenShell's tmachine, with `openshelld` as the gateway,
-and the conformance suite against the VM driver on the runner, which has KVM.
+suite and this repository's driver and feature suites on OpenShell's tmachine, with `openshelld`
+as the gateway, and the conformance suite against the VM driver on the runner, which has KVM.
 
 The VM driver embeds `umoci` from the flake's hash-pinned `vm-runtime` release; libkrun is linked
 through Cargo. It embeds neither the guest kernel nor `openshell-sandbox`: it boots the file
