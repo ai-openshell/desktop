@@ -37,10 +37,6 @@ in
 {
   imports = [ openshell.flakeModules.tmachine ];
 
-  # OpenShell's Cachix push filter, which setup-nix reads, so this repository keeps the same store
-  # paths out of the shared cache.
-  flake.lib.cachixPushFilter = openshell.lib.cachixPushFilter;
-
   perSystem =
     { rustToolchain, mkGuestToolchain, ... }:
     let
