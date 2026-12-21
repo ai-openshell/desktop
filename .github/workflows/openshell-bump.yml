@@ -50,14 +50,23 @@ jobs:
           set -euo pipefail
           hack/latest-openshell-tag.sh "$REQUESTED_TAG" | tee -a "$GITHUB_OUTPUT"
 
-      - name: Skip revisions already proposed
+      - name: Check whether to propose the revision
         id: proposal
         if: steps.tags.outputs.rev != steps.tags.outputs.pinned
         env:
           GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.tags.outputs.pinned }}
           REV: ${{ steps.tags.outputs.rev }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            status=$(gh api "repos/ai-openshell/openshell/compare/$PINNED...$REV?per_page=1" --jq .status)
+            if [[ "$status" != ahead ]]; then
+              echo "Skipping $REV because it is not ahead of $PINNED ($status)"
+              exit 0
+            fi
+          fi
+
           branch="openshell-pin/$REV"
           existing=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$branch&state=all" \
             --jq '.[0].html_url // empty')
@@ -97,7 +106,7 @@ jobs:
           nix flake update openshell \
             --override-input openshell "github:ai-openshell/openshell/$TAG" \
             --output-lock-file flake.lock
-          jq -e --arg rev "$REV" '.nodes[.nodes[.root].inputs.openshell].locked.rev == $rev' flake.lock
+          test "$(nix eval --raw --no-update-lock-file .#openshellRev)" = "$REV"
           nix run .#bump-openshell
           nix flake check --no-update-lock-file --print-build-logs
           git diff --stat
@@ -147,7 +156,7 @@ jobs:
           git ls-files -z -- flake.lock '*Cargo.lock' | while IFS= read -r -d '' file; do
             cp "$RUNNER_TEMP/openshell-lockfiles/$file" "$file"
           done
-          jq -e --arg rev "$REV" '.nodes[.nodes[.root].inputs.openshell].locked.rev == $rev' flake.lock
+          test "$(nix eval --raw --no-update-lock-file .#openshellRev)" = "$REV"
 
           bot="${APP_SLUG}[bot]"
           id=$(gh api "users/$bot" --jq .id)
@@ -155,6 +164,10 @@ jobs:
           git config user.email "$id+$bot@users.noreply.github.com"
           title="build(deps): bump OpenShell to $TAG"
           git commit --signoff -m "$title" -- flake.lock '*Cargo.lock'
-          git -c credential.helper='!gh auth git-credential' push origin "HEAD:refs/heads/$BRANCH"
+          if ! git -c credential.helper='!gh auth git-credential' push origin "HEAD:refs/heads/$BRANCH"; then
+            # A previous run may have pushed the same tree before PR creation failed.
+            git -c credential.helper='!gh auth git-credential' fetch --depth=1 origin "refs/heads/$BRANCH"
+            git diff --exit-code --stat HEAD FETCH_HEAD
+          fi
           gh pr create --base main --head "$BRANCH" --title "$title" \
             --body "Update the OpenShell pin and Cargo lockfiles to [$TAG](https://github.com/ai-openshell/openshell/commit/$REV)."

@@ -13,8 +13,8 @@ The OpenShell desktop compute drivers (Docker, Podman and VM) and the code they 
 
 ## Code conventions
 
-- To change the OpenShell pin, update `openshell.url` in `flake.nix` and run
-  `nix run .#bump-openshell`. Keep the root and test workspace lockfiles in sync with `flake.lock`.
+- Follow [OpenShell versions](CONTRIBUTING.md#openshell-versions) to change the pin and
+  keep the root and test workspace Cargo lockfiles in sync with `flake.lock`.
 - `openshell-container-runtime` holds code shared by the drivers; code the gateway or supervisor
   also uses belongs in `ai-openshell/openshell`.
 - Every source file carries the SPDX license header; CI checks it.
