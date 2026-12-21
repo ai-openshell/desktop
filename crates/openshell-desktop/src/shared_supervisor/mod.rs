@@ -610,6 +610,7 @@ mod tests {
                 traces_otlp_tls: None,
                 ocsf_otlp_tls: None,
                 agent_otlp_tls: None,
+                metrics: None,
             },
             main_process_spec: MainProcessConfig::encode_driver_spec(None).unwrap(),
             workdir: Some("/sandbox".to_string()),
