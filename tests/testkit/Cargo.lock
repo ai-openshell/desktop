@@ -841,7 +841,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1292,9 +1292,9 @@ dependencies = [
 
 [[package]]
 name = "hyper"
-version = "1.12.0"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
 dependencies = [
  "atomic-waker",
  "bytes",
@@ -2278,7 +2278,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "openshell-bootstrap"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "bytes",
  "miette",
@@ -2295,7 +2295,7 @@ dependencies = [
 [[package]]
 name = "openshell-core"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2335,7 +2335,7 @@ dependencies = [
 [[package]]
 name = "openshell-crypto"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "aws-lc-rs",
  "jsonwebtoken",
@@ -2353,7 +2353,7 @@ dependencies = [
 [[package]]
 name = "openshell-extension-core"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "h2",
  "hyper",
@@ -2368,7 +2368,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "hickory-proto",
  "miette",
@@ -2383,7 +2383,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy-schema"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "miette",
  "noyalib",
@@ -2396,7 +2396,7 @@ dependencies = [
 [[package]]
 name = "openshell-providers"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "glob",
  "noyalib",
@@ -2412,7 +2412,7 @@ dependencies = [
 [[package]]
 name = "openshell-sdk"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2438,7 +2438,7 @@ dependencies = [
 [[package]]
 name = "openshell-spiffe"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -2449,7 +2449,7 @@ dependencies = [
 [[package]]
 name = "openshell-testkit"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "clap",
  "futures",
@@ -2480,7 +2480,7 @@ dependencies = [
 [[package]]
 name = "openshell-testkit-macros"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell?rev=b8856f6a7cc787e6748c439bc4fafaa7aed6154a#b8856f6a7cc787e6748c439bc4fafaa7aed6154a"
+source = "git+https://github.com/ai-openshell/openshell?rev=0d978a15de6495bfb2270df97999661ae087e8db#0d978a15de6495bfb2270df97999661ae087e8db"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3193,7 +3193,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3250,7 +3250,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3912,7 +3912,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4594,7 +4594,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

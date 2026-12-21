@@ -333,9 +333,9 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     if config
         .env
         .iter()
-        .any(|entry| entry == "OPENSHELL_VM_PRIVILEGED=1")
+        .any(|entry| entry == "OPENSHELL_VM_GUEST_RUNTIME=1")
     {
-        validate_privileged_runtime_dir(&runtime_dir)?;
+        validate_guest_runtime_dir(&runtime_dir)?;
     }
     configure_runtime_loader_env(&runtime_dir)?;
     raise_nofile_limit();
@@ -439,9 +439,9 @@ pub fn validate_runtime_dir(dir: &Path) -> Result<(), String> {
     embedded_runtime::validate_runtime_dir(dir)
 }
 
-pub fn validate_privileged_runtime_dir(dir: &Path) -> Result<(), String> {
+pub fn validate_guest_runtime_dir(dir: &Path) -> Result<(), String> {
     validate_runtime_dir(dir)?;
-    embedded_runtime::validate_privileged_firmware(dir)
+    embedded_runtime::validate_guest_firmware(dir)
 }
 
 pub fn configured_runtime_dir() -> Result<PathBuf, String> {

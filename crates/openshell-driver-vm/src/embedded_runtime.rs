@@ -151,8 +151,8 @@ pub fn validate_runtime_dir(dir: &Path) -> Result<(), String> {
 
 /// Verify that the `libkrunfw` firmware in `dir` embeds kernel BTF with BPF
 /// LSM hooks (`CONFIG_DEBUG_INFO_BTF=y` and `CONFIG_BPF_LSM=y`), which
-/// `--privileged` VM sandboxes require to seal guest PID 1.
-pub fn validate_privileged_firmware(dir: &Path) -> Result<(), String> {
+/// the guest runtime requires to protect its control processes.
+pub fn validate_guest_firmware(dir: &Path) -> Result<(), String> {
     let libkrunfw = dir.join(resources::LIBKRUNFW_NAME);
     let bytes = fs::read(&libkrunfw)
         .map_err(|e| format!("read VM firmware {}: {e}", libkrunfw.display()))?;
@@ -160,7 +160,7 @@ pub fn validate_privileged_firmware(dir: &Path) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "VM firmware {} does not contain vmlinux BTF with BPF LSM hooks required for --privileged sandboxes; \
+        "VM firmware {} does not contain vmlinux BTF with BPF LSM hooks required for the guest runtime; \
          rebuild the VM runtime with `mise run vm:setup` or point OPENSHELL_VM_RUNTIME_DIR at a BPF LSM + BTF runtime",
         libkrunfw.display()
     ))
@@ -314,14 +314,14 @@ mod tests {
     }
 
     #[test]
-    fn validate_privileged_firmware_accepts_bpf_lsm_btf_and_rejects_missing_btf() {
+    fn validate_guest_firmware_accepts_bpf_lsm_btf_and_rejects_missing_btf() {
         let dir = tempfile::tempdir().unwrap();
         let fw_path = dir.path().join(resources::LIBKRUNFW_NAME);
 
         // Firmware without BTF is rejected with remediation guidance.
         fs::write(&fw_path, b"old-firmware-without-btf").unwrap();
-        let err = validate_privileged_firmware(dir.path())
-            .expect_err("firmware lacking BTF must be rejected");
+        let err =
+            validate_guest_firmware(dir.path()).expect_err("firmware lacking BTF must be rejected");
         assert!(err.contains("vmlinux BTF"));
         assert!(err.contains("mise run vm:setup"));
 
@@ -344,7 +344,7 @@ mod tests {
         blob.extend_from_slice(strtab);
         fs::write(&fw_path, &blob).unwrap();
 
-        validate_privileged_firmware(dir.path())
+        validate_guest_firmware(dir.path())
             .expect("firmware containing BPF LSM BTF must be accepted");
     }
 }

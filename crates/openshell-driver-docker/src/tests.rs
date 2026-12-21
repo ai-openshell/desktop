@@ -52,6 +52,7 @@ fn startup_error_log_tails_fit_grpc_header_budget() {
 pub fn test_launch_authentication() -> Vec<u8> {
     serde_json::to_vec(&SandboxLaunchAuthentication {
         supervisor: SupervisorAuthBundle {
+            guest_root: false,
             session_id: openshell_core::SandboxSessionId::new(),
             runtime_generation: openshell_core::sandbox_generation::SandboxGenerationId::parse(
                 "generation-1",

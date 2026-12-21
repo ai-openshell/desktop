@@ -16,6 +16,7 @@ use openshell_sandbox_backend::boundary_protocol::{
     BoundaryConfig, BoundaryListener, GatewayVerificationKey, SandboxRuntimeDescriptor,
     SandboxTlsClientConfig, SandboxTlsServerConfig, SandboxTransport,
 };
+use openshell_sandbox_backend::guest::GuestRuntimeProfile;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
@@ -60,7 +61,7 @@ pub struct VmBoundarySpec {
     pub agent_gid: u32,
     pub child_env: HashMap<String, String>,
     pub gpu_requested: bool,
-    pub privileged: bool,
+    pub guest_profile: Option<GuestRuntimeProfile>,
 }
 
 /// The protected guest config and matching host descriptor for one VM.
@@ -87,9 +88,8 @@ impl VmBoundarySpec {
         if self.gpu_requested {
             resource_claims.insert(GPU_RESOURCE_CLAIM.to_string(), "true".to_string());
         }
-        if self.privileged {
-            openshell_sandbox_backend::privileged::PrivilegedGuestProfile::vm_bpf_lsm()
-                .insert_claim(&mut resource_claims)?;
+        if let Some(profile) = self.guest_profile {
+            profile.insert_claim(&mut resource_claims)?;
         }
         let provisioning_evidence = VmOuterFenceEvidence {
             generation: &self.generation,
@@ -214,11 +214,15 @@ mod tests {
             agent_gid: 1000,
             child_env: HashMap::new(),
             gpu_requested,
-            privileged: false,
+            guest_profile: (!gpu_requested).then_some(GuestRuntimeProfile::standard(1000, 1000)),
         }
         .provision()
         .unwrap();
 
+        assert_eq!(
+            provisioned.runtime_descriptor.guest_profile().unwrap(),
+            (!gpu_requested).then_some(GuestRuntimeProfile::standard(1000, 1000))
+        );
         assert_eq!(
             provisioned.boundary_config.resource_claims,
             provisioned.runtime_descriptor.resource_claims

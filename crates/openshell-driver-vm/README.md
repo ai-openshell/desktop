@@ -2,7 +2,9 @@
 
 > Status: Experimental. The VM compute driver is under active development.
 
-Standalone libkrun-backed [`ComputeDriver`](../../proto/compute_driver.proto) for OpenShell. The gateway spawns this binary as `serve`, passes the `[openshell.drivers.vm]` table on stdin and gateway metadata in a `Configure` call (`proto/driver_launch.proto`), and talks to it over the `openshell.compute.v1.ComputeDriver` Unix-socket surface. `openshell-supervisor` runs as a native host process, while `openshell-sandbox` runs as capability-free PID 1 inside each microVM and applies guest-local isolation over virtio-vsock.
+Standalone libkrun-backed [`ComputeDriver`](../../proto/compute_driver.proto) for OpenShell. The gateway spawns this binary as `serve`, passes the `[openshell.drivers.vm]` table on stdin and gateway metadata in a `Configure` call (`proto/driver_launch.proto`), and talks to it over the `openshell.compute.v1.ComputeDriver` Unix-socket surface. `openshell-supervisor` runs on the host. In libkrun VMs, `openshell-sandbox vm-init` runs as PID 1 and starts the guest runtime outside the workload namespaces.
+
+The guest runtime requires BPF LSM, BTF and the cgroup v2 freezer. Standard workloads run without capabilities and require Landlock ABI 6 to isolate signals between launches. `--privileged` starts the workload as guest UID 0. It preserves the runtime seal and network mediation. QEMU/GPU uses the capability-free launcher and rejects guest root.
 
 New VM generations initiate the control connection to host CID 2 over vsock.
 Libkrun forwards that guest connection to the supervisor's protected Unix
@@ -36,8 +38,8 @@ flowchart LR
     end
 
     subgraph guest["Per-sandbox microVM"]
-        init["/srv/openshell-vm-<br/>sandbox-init.sh"]
-        sandbox["openshell-sandbox<br/>capability-free guest PID 1"]
+        init["openshell-sandbox vm-init<br/>guest PID 1"]
+        sandbox["openshell-sandbox<br/>protected guest runtime"]
         workload["sandbox workload"]
         init --> sandbox --> workload
     end
