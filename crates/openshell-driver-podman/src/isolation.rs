@@ -293,6 +293,7 @@ pub fn bootstrap_archives(
         workload_identity: identity.clone(),
         provisioning_evidence: provisioning_evidence.clone(),
         child_env: child_env.clone(),
+        protected_ports: Vec::new(),
     };
     let runtime_descriptor = SandboxRuntimeDescriptor {
         boundary_id: sandbox_id.into(),
@@ -482,6 +483,7 @@ mod tests {
                 traces_otlp_headers: None,
                 ocsf_otlp_headers: None,
                 agent_otlp_headers: None,
+                metrics: None,
                 otlp_tls: Vec::new(),
                 traces_otlp_tls: None,
                 ocsf_otlp_tls: None,
