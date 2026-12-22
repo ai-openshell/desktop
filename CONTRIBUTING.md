@@ -42,7 +42,8 @@ The [OpenShell Pin Bump workflow](.github/workflows/openshell-bump.yml) checks f
 every six hours. To request a bump manually, run it on `main` with a release or prerelease tag.
 The default, `latest`, selects the highest version, including prereleases. The workflow checks
 that the test-inputs bundle is available before opening a pull request. Scheduled runs skip a
-revision whose bump pull request was closed; a manual run proposes it again.
+revision whose bump pull request was closed; a manual run proposes it again. The workflow posts to
+the same Slack channel as OpenShell's release workflows when it opens a bump or fails.
 
 To update locally, choose a tag with a published test-inputs bundle and run these commands
 from the repository root. Replace the example tag with the one you want.

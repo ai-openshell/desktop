@@ -132,6 +132,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      pr: ${{ steps.open.outputs.url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -150,6 +152,7 @@ jobs:
           permission-pull-requests: write
 
       - name: Open the pin bump pull request
+        id: open
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
@@ -172,5 +175,82 @@ jobs:
           # discover found no open pull request for this branch, so replace whatever an earlier
           # run left there: the pull request then carries exactly the change this run checked.
           git -c credential.helper='!gh auth git-credential' push --force origin "HEAD:refs/heads/$BRANCH"
-          gh pr create --base main --head "$BRANCH" --title "$title" \
-            --body "Update the OpenShell pin and Cargo lockfiles to [$TAG](https://github.com/ai-openshell/openshell/commit/$REV)."
+          url=$(gh pr create --base main --head "$BRANCH" --title "$title" \
+            --body "Update the OpenShell pin and Cargo lockfiles to [$TAG](https://github.com/ai-openshell/openshell/commit/$REV).")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+  notify-opened:
+    name: Notify bump opened
+    needs: [discover, publish]
+    if: success() && needs.publish.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Send Slack notification
+        continue-on-error: true
+        env:
+          TAG: ${{ needs.discover.outputs.tag }}
+          PR_URL: ${{ needs.publish.outputs.pr }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_OPENSHELL_TRIAGE_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SLACK_WEBHOOK_URL}" ]]; then
+            echo "::notice::SLACK_OPENSHELL_TRIAGE_WEBHOOK_URL is unset; skipping Slack notification."
+            exit 0
+          fi
+
+          jq -n --arg tag "${TAG}" --arg pr_url "${PR_URL}" \
+            '{text: (":arrows_counterclockwise: Desktop bump to OpenShell " + $tag + " is ready for review: <" + $pr_url + "|pull request>"), unfurl_links: false, unfurl_media: false}' |
+            curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+              --header 'Content-Type: application/json' --data-binary @- "${SLACK_WEBHOOK_URL}"
+
+  notify-failure:
+    name: Notify bump failure
+    needs: [discover, update, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Send Slack notification
+        continue-on-error: true
+        env:
+          TAG: ${{ needs.discover.outputs.tag || inputs.tag || 'latest' }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_OPENSHELL_TRIAGE_WEBHOOK_URL }}
+          SLACK_MENTION: ${{ secrets.SLACK_OPENSHELL_TRIAGE_MENTION }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}/attempts/{3}', github.server_url, github.repository, github.run_id, github.run_attempt) }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SLACK_WEBHOOK_URL}" ]]; then
+            echo "::notice::SLACK_OPENSHELL_TRIAGE_WEBHOOK_URL is unset; skipping Slack notification."
+            exit 0
+          fi
+
+          message=":x: Desktop bump to OpenShell ${TAG} failed (attempt ${GITHUB_RUN_ATTEMPT})."
+          if [[ -n "${SLACK_MENTION}" ]]; then
+            message+=" ${SLACK_MENTION}"
+          fi
+
+          failed_jobs=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "• <\(.html_url)|\(.name)>"') || {
+            echo "::warning::Could not list failed jobs; sending the notification without them."
+            failed_jobs=""
+          }
+          if [[ -n "${failed_jobs}" ]]; then
+            message+=$'\n\nFailed jobs\n'"${failed_jobs}"
+          fi
+
+          jq -n --arg text "${message}" --arg run_url "${RUN_URL}" \
+            '{text: ($text + "\n<" + $run_url + "|View failed bump run>"), unfurl_links: false, unfurl_media: false}' |
+            curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+              --header 'Content-Type: application/json' --data-binary @- "${SLACK_WEBHOOK_URL}"
