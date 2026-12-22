@@ -169,12 +169,8 @@ jobs:
           git config user.email "$id+$bot@users.noreply.github.com"
           title="build(deps): bump OpenShell to $TAG"
           git commit --signoff -m "$title" -- flake.lock '*Cargo.lock'
-          if ! git -c credential.helper='!gh auth git-credential' push origin "HEAD:refs/heads/$BRANCH"; then
-            # A previous run may have pushed the same lockfiles before PR creation failed,
-            # or the bump was closed and is being retried. main may have moved since then,
-            # so compare only the lockfiles.
-            git -c credential.helper='!gh auth git-credential' fetch --depth=1 origin "refs/heads/$BRANCH"
-            git diff --exit-code --stat HEAD FETCH_HEAD -- flake.lock '*Cargo.lock'
-          fi
+          # discover found no open pull request for this branch, so replace whatever an earlier
+          # run left there: the pull request then carries exactly the change this run checked.
+          git -c credential.helper='!gh auth git-credential' push --force origin "HEAD:refs/heads/$BRANCH"
           gh pr create --base main --head "$BRANCH" --title "$title" \
             --body "Update the OpenShell pin and Cargo lockfiles to [$TAG](https://github.com/ai-openshell/openshell/commit/$REV)."
