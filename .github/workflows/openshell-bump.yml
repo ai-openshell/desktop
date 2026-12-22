@@ -204,7 +204,7 @@ jobs:
           fi
 
           jq -n --arg tag "${TAG}" --arg pr_url "${PR_URL}" \
-            '{text: (":arrows_counterclockwise: Desktop bump to OpenShell " + $tag + " is ready for review: <" + $pr_url + "|pull request>"), unfurl_links: false, unfurl_media: false}' |
+            '{text: (":waiting-for-someone-to-do-something: Desktop bump to OpenShell " + $tag + " is ready for review: <" + $pr_url + "|pull request>"), unfurl_links: false, unfurl_media: false}' |
             curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
               --header 'Content-Type: application/json' --data-binary @- "${SLACK_WEBHOOK_URL}"
 
