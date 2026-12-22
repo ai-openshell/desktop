@@ -184,7 +184,7 @@ jobs:
     needs: [discover, publish]
     if: success() && needs.publish.outputs.pr != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     permissions: {}
     defaults:
       run:
@@ -203,9 +203,11 @@ jobs:
             exit 0
           fi
 
+          # Escape Slack's control characters so the tag is shown as plain text.
           jq -n --arg tag "${TAG}" --arg pr_url "${PR_URL}" \
-            '{text: (":waiting-for-someone-to-do-something: Desktop bump to OpenShell " + $tag + " is ready for review: <" + $pr_url + "|pull request>"), unfurl_links: false, unfurl_media: false}' |
-            curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+            '{text: (":waiting-for-someone-to-do-something: Desktop bump to OpenShell " + ($tag | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) + " is ready for review: <" + $pr_url + "|pull request>"), unfurl_links: false, unfurl_media: false}' |
+            curl --fail-with-body --silent --show-error --connect-timeout 5 --max-time 12 \
+              --retry 2 --retry-max-time 40 \
               --header 'Content-Type: application/json' --data-binary @- "${SLACK_WEBHOOK_URL}"
 
   notify-failure:
@@ -213,7 +215,7 @@ jobs:
     needs: [discover, update, publish]
     if: failure()
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
     permissions:
       actions: read
     defaults:
@@ -235,22 +237,35 @@ jobs:
             exit 0
           fi
 
-          message=":warning: Desktop bump to OpenShell ${TAG} failed (attempt ${GITHUB_RUN_ATTEMPT})."
+          # TAG can be a manual run's raw input: escape Slack's control characters so it is shown as
+          # plain text.
+          tag=$(jq -rn --arg tag "${TAG}" '$tag | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")')
+          message=":warning: Desktop bump to OpenShell ${tag} failed (attempt ${GITHUB_RUN_ATTEMPT})."
           if [[ -n "${SLACK_MENTION}" ]]; then
             message+=" ${SLACK_MENTION}"
           fi
 
-          failed_jobs=$(gh api --paginate \
-            "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "• <\(.html_url)|\(.name)>"') || {
-            echo "::warning::Could not list failed jobs; sending the notification without them."
+          # Read-only, so retry: a stalled request rarely recovers, a fresh one usually succeeds.
+          # Three 15-second attempts keep the lookup within 45 seconds of the 3-minute job.
+          failed_jobs=""
+          for attempt in 1 2 3; do
+            if failed_jobs=$(timeout 15 gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "• <\(.html_url)|\(.name)>"'); then
+              break
+            fi
+            echo "::warning::Listing failed jobs failed (attempt ${attempt} of 3)."
             failed_jobs=""
-          }
+          done
+          if [[ -z "${failed_jobs}" ]]; then
+            echo "::warning::Could not list failed jobs; sending the notification without them."
+          fi
           if [[ -n "${failed_jobs}" ]]; then
             message+=$'\n\nFailed jobs\n'"${failed_jobs}"
           fi
 
           jq -n --arg text "${message}" --arg run_url "${RUN_URL}" \
             '{text: ($text + "\n<" + $run_url + "|View failed bump run>"), unfurl_links: false, unfurl_media: false}' |
-            curl --fail --silent --show-error --connect-timeout 5 --max-time 15 \
+            curl --fail-with-body --silent --show-error --connect-timeout 5 --max-time 12 \
+              --retry 2 --retry-max-time 40 \
               --header 'Content-Type: application/json' --data-binary @- "${SLACK_WEBHOOK_URL}"
