@@ -235,7 +235,7 @@ jobs:
             exit 0
           fi
 
-          message=":x: Desktop bump to OpenShell ${TAG} failed (attempt ${GITHUB_RUN_ATTEMPT})."
+          message=":warning: Desktop bump to OpenShell ${TAG} failed (attempt ${GITHUB_RUN_ATTEMPT})."
           if [[ -n "${SLACK_MENTION}" ]]; then
             message+=" ${SLACK_MENTION}"
           fi
