@@ -2,8 +2,8 @@
 
 # Builds openshelld, the gateway with the Docker, Podman and VM drivers linked in, as OpenShell
 # builds its release binaries, and runs OpenShell's conformance suite and this repository's driver
-# suites (tests/suites/drivers) against it on its tmachine, and the conformance suite against the
-# VM driver on the runner.
+# and feature suites (tests/suites/drivers, tests/suites/features) against it on its tmachine, and
+# the conformance suite against the VM driver on the runner.
 # Format, lint, tests and the license headers are in ci.yml.
 
 name: Driver Build and Test
@@ -125,11 +125,12 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
-  # The test bundles of the driver suites in tests/suites/drivers, built once per run for the
-  # guest (x86_64 musl) with this repository's openshell-test-runner (nix/tmachine.nix), as
-  # OpenShell's build-e2e-bundles job builds its own. tests/testkit here gives it testkit-ready.
+  # The test bundles of the driver and feature suites in tests/suites/drivers and
+  # tests/suites/features, built once per run for the guest (x86_64 musl) with this repository's
+  # openshell-test-runner (nix/tmachine.nix), as OpenShell's build-e2e-bundles job builds its own.
+  # tests/testkit here gives it testkit-ready.
   build-suite-bundles:
-    name: Driver suite bundles (x86_64-unknown-linux-musl)
+    name: Suite bundles (x86_64-unknown-linux-musl)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -152,7 +153,7 @@ jobs:
           set -euo pipefail
           # Retry dependency preparation, then build once.
           nix build --no-link .#openshell-test-runner || nix build --no-link .#openshell-test-runner
-          for suite in tests/suites/drivers/*/; do
+          for suite in tests/suites/drivers/*/ tests/suites/features/; do
             family="${suite#tests/suites/}"
             family="${family%/}"
             nix run .#openshell-test-runner -- build \
@@ -160,17 +161,18 @@ jobs:
           done
 
       # One artifact holds every suite's bundle, in a folder named after its family
-      # (drivers-docker, drivers-podman, ...), so a new suite needs no step here.
-      - name: Upload the driver suite bundles
+      # (drivers-docker, drivers-podman, features), so a new driver suite needs no step here.
+      - name: Upload the suite bundles
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: driver-suite-bundles-x86_64-unknown-linux-musl
+          name: suite-bundles-x86_64-unknown-linux-musl
           path: artifacts/suite-bundles
           retention-days: 2
           if-no-files-found: error
 
   # The suites, by family, as in OpenShell's branch-e2e.yml. Adding a family is a row in
-  # tests/suites/ci-matrix.yaml and a call here.
+  # tests/suites/ci-matrix.yaml and a call here; a family outside tests/suites/drivers also goes
+  # in the workspace lists of build-suite-bundles above, ci.yml and mise.toml.
   conformance-integration:
     name: Conformance
     needs: [prepare-inputs]
@@ -190,6 +192,17 @@ jobs:
     with:
       family: drivers
 
+  # The feature suites that need a Docker or Podman gateway (tests/suites/features), moved from
+  # OpenShell's tests/suites/features, from the bundles built above.
+  feature-integration:
+    name: Feature suites
+    needs: [prepare-inputs, build-suite-bundles]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/e2e-suites.yml
+    with:
+      family: features
+
   # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
   # runs the openshelld built above, with the CLI and the conformance program from the integration inputs.
   conformance-vm:
@@ -202,7 +215,7 @@ jobs:
   required:
     name: Required checks
     if: always()
-    needs: [build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
+    needs: [build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration, feature-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded

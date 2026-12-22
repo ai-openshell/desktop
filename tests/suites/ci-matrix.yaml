@@ -13,19 +13,42 @@ suites:
   drivers/podman:       { family: drivers/podman }
   # Only userns depends on the environment's OPENSHELL_TEST_PODMAN_USERNS.
   drivers/podman/userns: { family: drivers/podman, package: userns }
+  # Feature suites that need a Docker or Podman gateway. cdi and driver-config
+  # need the matching tmachine feature environment (<base>-cdi, <base>-driver-config).
+  features/cdi:             { family: features, package: cdi }
+  features/driver-config:   { family: features, package: driver-config }
+  features/oci-image:       { family: features, package: oci-image }
+  features/ocsf:            { family: features, package: ocsf }
+  features/transparent-tcp: { family: features, package: transparent-tcp }
 
 # The Docker driver environment and all eight Podman userns environments
-# configure the additional CA checked by the driver suites.
+# configure the additional CA checked by the driver suites. The feature suites
+# run on the rows core ran them on before it dropped its Docker and Podman rows.
 rows:
-  - { suite: conformance,           environment: ubuntu-docker-rootful,                 installer: binaries }
-  - { suite: conformance,           environment: fedora-podman-rootful,                 installer: binaries }
-  - { suite: conformance,           environment: fedora-podman-rootless,                installer: binaries }
-  - { suite: drivers/docker,        environment: ubuntu-docker-rootful-additional-ca,   installer: binaries }
-  - { suite: drivers/podman,        environment: fedora-podman-rootful-userns-default,  installer: binaries }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-auto,     installer: binaries }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-keep-id,  installer: binaries }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-private,  installer: binaries }
-  - { suite: drivers/podman,        environment: fedora-podman-rootless-userns-default, installer: binaries }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-auto,    installer: binaries }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-keep-id, installer: binaries }
-  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-private, installer: binaries }
+  - { suite: conformance,              environment: ubuntu-docker-rootful,                 installer: binaries }
+  - { suite: conformance,              environment: fedora-podman-rootful,                 installer: binaries }
+  - { suite: conformance,              environment: fedora-podman-rootless,                installer: binaries }
+  - { suite: drivers/docker,           environment: ubuntu-docker-rootful-additional-ca,   installer: binaries }
+  - { suite: drivers/podman,           environment: fedora-podman-rootful-userns-default,  installer: binaries }
+  - { suite: drivers/podman/userns,    environment: fedora-podman-rootful-userns-auto,     installer: binaries }
+  - { suite: drivers/podman/userns,    environment: fedora-podman-rootful-userns-keep-id,  installer: binaries }
+  - { suite: drivers/podman/userns,    environment: fedora-podman-rootful-userns-private,  installer: binaries }
+  - { suite: drivers/podman,           environment: fedora-podman-rootless-userns-default, installer: binaries }
+  - { suite: drivers/podman/userns,    environment: fedora-podman-rootless-userns-auto,    installer: binaries }
+  - { suite: drivers/podman/userns,    environment: fedora-podman-rootless-userns-keep-id, installer: binaries }
+  - { suite: drivers/podman/userns,    environment: fedora-podman-rootless-userns-private, installer: binaries }
+  - { suite: features/oci-image,       environment: ubuntu-docker-rootful,                 installer: binaries }
+  - { suite: features/ocsf,            environment: ubuntu-docker-rootful,                 installer: binaries }
+  - { suite: features/transparent-tcp, environment: ubuntu-docker-rootful,                 installer: binaries }
+  - { suite: features/cdi,             environment: ubuntu-docker-rootful-cdi,             installer: binaries }
+  - { suite: features/driver-config,   environment: ubuntu-docker-rootful-driver-config,   installer: binaries }
+  - { suite: features/oci-image,       environment: fedora-podman-rootful,                 installer: binaries }
+  - { suite: features/ocsf,            environment: fedora-podman-rootful,                 installer: binaries }
+  - { suite: features/transparent-tcp, environment: fedora-podman-rootful,                 installer: binaries }
+  - { suite: features/cdi,             environment: fedora-podman-rootful-cdi,             installer: binaries }
+  - { suite: features/driver-config,   environment: fedora-podman-rootful-driver-config,   installer: binaries }
+  - { suite: features/oci-image,       environment: fedora-podman-rootless,                installer: binaries }
+  - { suite: features/ocsf,            environment: fedora-podman-rootless,                installer: binaries }
+  - { suite: features/transparent-tcp, environment: fedora-podman-rootless,                installer: binaries }
+  - { suite: features/cdi,             environment: fedora-podman-rootless-cdi,            installer: binaries }
+  - { suite: features/driver-config,   environment: fedora-podman-rootless-driver-config,  installer: binaries }

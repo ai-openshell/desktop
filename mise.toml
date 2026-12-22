@@ -22,19 +22,19 @@ zizmor = "1.32.0"
 description = "Format the code"
 run = [
   "cargo fmt --all",
-  "for s in tests/suites/drivers/*/; do cargo fmt --manifest-path \"${s}Cargo.toml\" --all; done",
+  "for s in tests/suites/drivers/*/ tests/suites/features/; do cargo fmt --manifest-path \"${s}Cargo.toml\" --all; done",
 ]
 
-# The driver suites are workspaces of their own, with their own lockfiles, so the root workspace's
-# commands don't cover them. Their tests need a gateway, so only fmt and clippy run here; the
-# E2E suites workflow runs them.
+# The driver and feature suites are workspaces of their own, with their own lockfiles, so the root
+# workspace's commands don't cover them. Their tests need a gateway, so only fmt and clippy run
+# here; the E2E suites workflow runs them.
 [tasks.ci]
 description = "Check Rust formatting, lint and run tests"
 run = [
   "cargo fmt --all --check",
-  "for s in tests/suites/drivers/*/; do cargo fmt --manifest-path \"${s}Cargo.toml\" --all --check; done",
+  "for s in tests/suites/drivers/*/ tests/suites/features/; do cargo fmt --manifest-path \"${s}Cargo.toml\" --all --check; done",
   "cargo clippy --workspace --all-targets -- -D warnings",
-  "for s in tests/suites/drivers/*/; do cargo clippy --locked --manifest-path \"${s}Cargo.toml\" --workspace --all-targets -- -D warnings; done",
+  "for s in tests/suites/drivers/*/ tests/suites/features/; do cargo clippy --locked --manifest-path \"${s}Cargo.toml\" --workspace --all-targets -- -D warnings; done",
   "cargo test --workspace",
 ]
 

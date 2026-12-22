@@ -71,12 +71,12 @@ The suites run in tmachine VMs. `nix/tmachine.nix` uses OpenShell's tmachine fla
 (`inputs.openshell.flakeModules.tmachine`; see "Using tmachine from another repository" in
 OpenShell's `tests/tmachine/README.md`) to define every environment `tests/suites/ci-matrix.yaml`
 names: OpenShell's bases and the features OpenShell also uses (`additional-ca`) by name, and the
-features only this repository uses from `nix/features/` (`podman-userns`). The installer
-(`binaries`, which installs openshelld as the gateway with the drivers built in) and the testsuites
-are OpenShell's too. The module exposes the environments as `legacyPackages.<system>.tmachine-envs`
-and the wrappers as `packages.<system>.tmachine`, `openshell-test-runner` (with the guest's Rust
-toolchain, for building the driver suites' bundles), `openshell-test-runner-prebuilt` and
-`openshell-test-matrix`.
+features only this repository uses from `nix/features/` (`cdi`, `driver-config`,
+`podman-userns`). The installer (`binaries`, which installs openshelld as the gateway with the
+drivers built in) and the testsuites are OpenShell's too. The module exposes the environments as
+`legacyPackages.<system>.tmachine-envs` and the wrappers as `packages.<system>.tmachine`,
+`openshell-test-runner` (with the guest's Rust toolchain, for building the driver and feature
+suites' bundles), `openshell-test-runner-prebuilt` and `openshell-test-matrix`.
 
 The bases' distro and package-manager layers come from OpenShell's Cachix: OpenShell's CI boots
 each base and pushes them. Features are small file layers, built locally, as is each environment's
