@@ -169,27 +169,8 @@ jobs:
           git config user.email "$id+$bot@users.noreply.github.com"
           title="build(deps): bump OpenShell to $TAG"
           git commit --signoff -m "$title" -- flake.lock '*Cargo.lock'
-          if ! git -c credential.helper='!gh auth git-credential' push origin "HEAD:refs/heads/$BRANCH"; then
-            # An earlier run left this branch: PR creation failed, or its bump was closed and is
-            # being retried. Never overwrite it. Reuse it only if it changes nothing but the
-            # lockfiles, they match the ones this run checked, and no pull request is open for it.
-            if ! gh api "repos/$GITHUB_REPOSITORY/compare/main...$BRANCH" \
-              --jq '.files | all(.filename == "flake.lock" or (.filename | endswith("Cargo.lock")))' |
-              grep -qx true; then
-              echo "::error::$BRANCH changes more than the lockfiles; delete it to retry."
-              exit 1
-            fi
-            git -c credential.helper='!gh auth git-credential' fetch --depth=1 origin "refs/heads/$BRANCH"
-            if ! git diff --exit-code --stat HEAD FETCH_HEAD -- flake.lock '*Cargo.lock'; then
-              echo "::error::$BRANCH has different lockfiles; delete it to retry."
-              exit 1
-            fi
-            open=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH&state=open" \
-              --jq '.[0].html_url // empty')
-            if [[ -n "$open" ]]; then
-              echo "Already proposed in $open"
-              exit 0
-            fi
-          fi
+          # discover found no open pull request for this branch, so replace whatever an earlier
+          # run left there: the pull request then carries exactly the change this run checked.
+          git -c credential.helper='!gh auth git-credential' push --force origin "HEAD:refs/heads/$BRANCH"
           gh pr create --base main --head "$BRANCH" --title "$title" \
             --body "Update the OpenShell pin and Cargo lockfiles to [$TAG](https://github.com/ai-openshell/openshell/commit/$REV)."
