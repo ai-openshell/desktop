@@ -1,0 +1,271 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: OpenShell Pin Bump
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: OpenShell release or prerelease tag
+        type: string
+        required: false
+        default: latest
+
+permissions:
+  contents: read
+
+concurrency:
+  group: openshell-bump
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: nix shell --inputs-from . nixpkgs#gh nixpkgs#jq nixpkgs#oras -c bash {0}
+
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: openshell-ci-amd64
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      branch: ${{ steps.proposal.outputs.branch }}
+      tag: ${{ steps.tags.outputs.tag }}
+      rev: ${{ steps.tags.outputs.rev }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the OpenShell tag and current pin
+        id: tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          hack/latest-openshell-tag.sh "$REQUESTED_TAG" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check whether to propose the revision
+        id: proposal
+        if: steps.tags.outputs.rev != steps.tags.outputs.pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PINNED: ${{ steps.tags.outputs.pinned }}
+          REV: ${{ steps.tags.outputs.rev }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            status=$(gh api "repos/ai-openshell/openshell/compare/$PINNED...$REV?per_page=1" --jq .status)
+            if [[ "$status" != ahead ]]; then
+              echo "Skipping $REV because it is not ahead of $PINNED ($status)"
+              exit 0
+            fi
+          fi
+
+          # Scheduled runs never reopen a closed bump; manual dispatch can retry one.
+          state=open
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            state=all
+          fi
+          branch="openshell-pin/$REV"
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$branch&state=$state" \
+            --jq '.[0].html_url // empty')
+          if [[ -n "$existing" ]]; then
+            echo "Already proposed in $existing"
+            exit 0
+          fi
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+  update:
+    needs: discover
+    if: needs.discover.outputs.branch != ''
+    runs-on: openshell-ci-amd64
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    env:
+      TAG: ${{ needs.discover.outputs.tag }}
+      REV: ${{ needs.discover.outputs.rev }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for published test inputs
+        env:
+          GHCR_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | oras resolve --username "$GITHUB_ACTOR" --password-stdin \
+            "ghcr.io/ai-openshell/openshell/test-inputs:$REV"
+
+      - name: Update and check the OpenShell pin
+        run: |
+          set -euo pipefail
+          nix flake update openshell \
+            --override-input openshell "github:ai-openshell/openshell/$TAG" \
+            --output-lock-file flake.lock
+          test "$(nix eval --raw --no-update-lock-file .#openshellRev)" = "$REV"
+          nix run .#bump-openshell
+          nix flake check --no-update-lock-file --print-build-logs
+          git diff --stat
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: openshell-lockfiles
+          path: |
+            flake.lock
+            **/Cargo.lock
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [discover, update]
+    runs-on: openshell-ci-amd64
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      pr: ${{ steps.open.outputs.url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: openshell-lockfiles
+          path: ${{ runner.temp }}/openshell-lockfiles
+
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: Iv23liFV0Mje1smWTS3B
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Open the pin bump pull request
+        id: open
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          BRANCH: ${{ needs.discover.outputs.branch }}
+          TAG: ${{ needs.discover.outputs.tag }}
+          REV: ${{ needs.discover.outputs.rev }}
+        run: |
+          set -euo pipefail
+          git ls-files -z -- flake.lock '*Cargo.lock' | while IFS= read -r -d '' file; do
+            cp "$RUNNER_TEMP/openshell-lockfiles/$file" "$file"
+          done
+          test "$(nix eval --raw --no-update-lock-file .#openshellRev)" = "$REV"
+
+          bot="${APP_SLUG}[bot]"
+          id=$(gh api "users/$bot" --jq .id)
+          git config user.name "$bot"
+          git config user.email "$id+$bot@users.noreply.github.com"
+          title="build(deps): bump OpenShell to $TAG"
+          git commit --signoff -m "$title" -- flake.lock '*Cargo.lock'
+          # discover found no open pull request for this branch, so replace whatever an earlier
+          # run left there: the pull request then carries exactly the change this run checked.
+          git -c credential.helper='!gh auth git-credential' push --force origin "HEAD:refs/heads/$BRANCH"
+          url=$(gh pr create --base main --head "$BRANCH" --title "$title" \
+            --body "Update the OpenShell pin and Cargo lockfiles to [$TAG](https://github.com/ai-openshell/openshell/commit/$REV).")
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+  notify-opened:
+    name: Notify bump opened
+    needs: [discover, publish]
+    if: success() && needs.publish.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Send Slack notification
+        continue-on-error: true
+        env:
+          TAG: ${{ needs.discover.outputs.tag }}
+          PR_URL: ${{ needs.publish.outputs.pr }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_OPENSHELL_TRIAGE_WEBHOOK_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SLACK_WEBHOOK_URL}" ]]; then
+            echo "::notice::SLACK_OPENSHELL_TRIAGE_WEBHOOK_URL is unset; skipping Slack notification."
+            exit 0
+          fi
+
+          # Escape Slack's control characters so the tag is shown as plain text.
+          jq -n --arg tag "${TAG}" --arg pr_url "${PR_URL}" \
+            '{text: (":waiting-for-someone-to-do-something: Desktop bump to OpenShell " + ($tag | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")) + " is ready for review: <" + $pr_url + "|pull request>"), unfurl_links: false, unfurl_media: false}' |
+            curl --fail-with-body --silent --show-error --connect-timeout 5 --max-time 12 \
+              --retry 2 --retry-max-time 40 \
+              --header 'Content-Type: application/json' --data-binary @- "${SLACK_WEBHOOK_URL}"
+
+  notify-failure:
+    name: Notify bump failure
+    needs: [discover, update, publish]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Send Slack notification
+        continue-on-error: true
+        env:
+          TAG: ${{ needs.discover.outputs.tag || inputs.tag || 'latest' }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_OPENSHELL_TRIAGE_WEBHOOK_URL }}
+          SLACK_MENTION: ${{ secrets.SLACK_OPENSHELL_TRIAGE_MENTION }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}/attempts/{3}', github.server_url, github.repository, github.run_id, github.run_attempt) }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${SLACK_WEBHOOK_URL}" ]]; then
+            echo "::notice::SLACK_OPENSHELL_TRIAGE_WEBHOOK_URL is unset; skipping Slack notification."
+            exit 0
+          fi
+
+          # TAG can be a manual run's raw input: escape Slack's control characters so it is shown as
+          # plain text.
+          tag=$(jq -rn --arg tag "${TAG}" '$tag | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")')
+          message=":warning: Desktop bump to OpenShell ${tag} failed (attempt ${GITHUB_RUN_ATTEMPT})."
+          if [[ -n "${SLACK_MENTION}" ]]; then
+            message+=" ${SLACK_MENTION}"
+          fi
+
+          # Read-only, so retry: a stalled request rarely recovers, a fresh one usually succeeds.
+          # Three 15-second attempts keep the lookup within 45 seconds of the 3-minute job.
+          failed_jobs=""
+          for attempt in 1 2 3; do
+            if failed_jobs=$(timeout 15 gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "• <\(.html_url)|\(.name)>"'); then
+              break
+            fi
+            echo "::warning::Listing failed jobs failed (attempt ${attempt} of 3)."
+            failed_jobs=""
+          done
+          if [[ -z "${failed_jobs}" ]]; then
+            echo "::warning::Could not list failed jobs; sending the notification without them."
+          fi
+          if [[ -n "${failed_jobs}" ]]; then
+            message+=$'\n\nFailed jobs\n'"${failed_jobs}"
+          fi
+
+          jq -n --arg text "${message}" --arg run_url "${RUN_URL}" \
+            '{text: ($text + "\n<" + $run_url + "|View failed bump run>"), unfurl_links: false, unfurl_media: false}' |
+            curl --fail-with-body --silent --show-error --connect-timeout 5 --max-time 12 \
+              --retry 2 --retry-max-time 40 \
+              --header 'Content-Type: application/json' --data-binary @- "${SLACK_WEBHOOK_URL}"

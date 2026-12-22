@@ -23,6 +23,27 @@
     "flake-parts_2": {
       "inputs": {
         "nixpkgs-lib": [
+          "openshell",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796169493,
+        "narHash": "sha256-Ljl9I/IJyDOIfWQtXod8f81JnDgc4HoveQrobekrtX4=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "63bf28d1422cb81de4e64a29cb4c7b92ca5d97fc",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
+    "flake-parts_3": {
+      "inputs": {
+        "nixpkgs-lib": [
           "sandbox-kernels",
           "nixpkgs"
         ]
@@ -125,6 +146,7 @@
     },
     "openshell": {
       "inputs": {
+        "flake-parts": "flake-parts_2",
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs_2",
         "nixpkgs-test-guest": "nixpkgs-test-guest",
@@ -132,16 +154,15 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1797415160,
-        "narHash": "sha256-kwmQeJHv150E/76QtWLwtKVSV8snm3VJNqIDpIqxxOE=",
+        "lastModified": 1797929113,
+        "narHash": "sha256-a6xQKPAs708/WuQyYRyzNvgW4IIW1cNt/yZWAsj0k4U=",
         "owner": "ai-openshell",
         "repo": "openshell",
-        "rev": "a1efbb3839b857683b4602704b532e02757537a5",
+        "rev": "7cccb5afd881b06427c0aa0f053f8e429befd348",
         "type": "github"
       },
       "original": {
         "owner": "ai-openshell",
-        "ref": "v0.1.14-pre.2",
         "repo": "openshell",
         "type": "github"
       }
@@ -199,7 +220,7 @@
     },
     "sandbox-kernels": {
       "inputs": {
-        "flake-parts": "flake-parts_2",
+        "flake-parts": "flake-parts_3",
         "nixpkgs": "nixpkgs_3",
         "treefmt-nix": "treefmt-nix_2"
       },

@@ -38,13 +38,61 @@ Driver Build and Test reads that revision directly from the lockfile for tmachin
 gateway, the conformance suite and the published `ghcr.io/ai-openshell/openshell/test-inputs:<sha>`
 bundle.
 
-To move the pin, choose a tag with a published test-inputs bundle and update `openshell.url` in
-`flake.nix`. Run `nix run .#bump-openshell` and then `nix flake check`. Include `flake.nix`,
-`flake.lock` and the updated Cargo lockfiles in the same pull request.
+The [OpenShell Pin Bump workflow](.github/workflows/openshell-bump.yml) checks for new tags
+every six hours. To request a bump manually, run it on `main` with a release or prerelease tag.
+The default, `latest`, selects the highest version, including prereleases. The workflow checks
+that the test-inputs bundle is available before opening a pull request. Scheduled runs skip a
+revision whose bump pull request was closed; a manual run proposes it again. The workflow posts to
+the same Slack channel as OpenShell's release workflows when it opens a bump or fails.
+
+To update locally, choose a tag with a published test-inputs bundle and run these commands
+from the repository root. Replace the example tag with the one you want.
+
+```shell
+tag=v0.1.14-pre.6
+nix flake update openshell \
+  --override-input openshell "github:ai-openshell/openshell/$tag" \
+  --output-lock-file flake.lock
+nix run .#bump-openshell
+nix flake check --no-update-lock-file
+```
+
+Include `flake.lock` and the updated Cargo lockfiles in the same pull request. Leave
+`flake.nix` unchanged. A plain `nix flake update` can select an unreleased commit from
+OpenShell's default branch.
 
 Driver Build and Test has no override: to try another OpenShell revision, open a pull request that
 moves the pin, so the gateway, tmachine, the test runner and the test inputs always come from the
 same commit.
+
+## tmachine environments
+
+The suites run in tmachine VMs. `nix/tmachine.nix` uses OpenShell's tmachine flake-parts module
+(`inputs.openshell.flakeModules.tmachine`; see "Using tmachine from another repository" in
+OpenShell's `tests/tmachine/README.md`) to define every environment `tests/suites/ci-matrix.yaml`
+names: OpenShell's bases and the features OpenShell also uses (`additional-ca`, `cdi`,
+`driver-config`) by name, and the features only this repository uses from `nix/features/`
+(`podman-userns`). The installer (`binaries`, which installs openshelld as the gateway with the
+drivers built in) and the testsuites are OpenShell's too. The module exposes the environments as
+`legacyPackages.<system>.tmachine-envs` and the wrappers as `packages.<system>.tmachine`,
+`openshell-test-runner` (with the guest's Rust toolchain, for building the driver and feature
+suites' bundles), `openshell-test-runner-prebuilt` and `openshell-test-matrix`.
+
+The bases' distro and package-manager layers come from OpenShell's Cachix: OpenShell's CI boots
+each base and pushes them. Features are small file layers, built locally, as is each environment's
+disk. Keep a feature in `nix/features/` when only this repository's suites use it,
+built with OpenShell's `tmachineLib` (`inputs.openshell.lib.<system>.tmachine.tmachineLib`); a
+feature that needs a package changes a base's package-manager layer, which belongs in OpenShell.
+
+To run a suite locally, stage the inputs under `artifacts/` (or point `TMACHINE_ARTIFACTS` at them)
+as `prepare-inputs` in `driver-build-test.yml` does, then, for example:
+
+```shell
+nix run .#tmachine -- test ubuntu-docker-rootful-additional-ca none boot
+nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
+  --suite drivers/docker --environment ubuntu-docker-rootful-additional-ca \
+  --installer binaries
+```
 
 ## History
 

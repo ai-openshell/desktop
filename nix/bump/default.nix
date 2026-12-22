@@ -2,6 +2,8 @@
 
 { inputs, ... }:
 {
+  flake.openshellRev = inputs.openshell.rev;
+
   perSystem =
     { pkgs, rustToolchain, ... }:
     let

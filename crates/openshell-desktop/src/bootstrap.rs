@@ -19,10 +19,8 @@ use x509_parser::extensions::GeneralName;
 /// The name the drivers give a sandbox for the machine the gateway runs on. The Docker and VM
 /// drivers connect back to the gateway through it, and the supervisor verifies the server
 /// certificate against it, so the certificate has to cover it. `OpenShell`'s default server names
-/// (`openshell_bootstrap::pki::DEFAULT_SERVER_SANS`) cover `host.docker.internal` and
-/// `host.containers.internal` but not this one. Adding it there is proposed in
-/// ai-openshell/openshell#6715; once the pinned `OpenShell` has it, this name no longer needs to be
-/// passed to `generate_pki`.
+/// (`openshell_bootstrap::pki::DEFAULT_SERVER_SANS`) include it, so `generate_pki` always adds it.
+/// A bundle an older `OpenShell` generated may lack it; see `ensure_local_pki_in`.
 const HOST_GATEWAY_ALIAS: &str = "host.openshell.internal";
 
 struct LocalPkiPaths {
@@ -112,7 +110,7 @@ fn ensure_local_pki_in(dir: &Path, gateway_name: &str, store_cli_bundle: bool) -
         return Ok(());
     }
 
-    let bundle = generate_pki(&[HOST_GATEWAY_ALIAS.to_string()])?;
+    let bundle = generate_pki(&[])?;
     write_local_pki(&paths, &bundle)?;
 
     if store_cli_bundle {
@@ -404,14 +402,24 @@ mod tests {
         }
     }
 
+    /// A bundle as an `OpenShell` older than ai-openshell/openshell#6715 generated it: its server
+    /// certificate does not cover the gateway alias.
+    fn bundle_without_the_alias() -> PkiBundle {
+        let server = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        PkiBundle {
+            server_cert_pem: server.cert.pem(),
+            server_key_pem: server.signing_key.serialize_pem(),
+            ..generate_pki(&[]).unwrap()
+        }
+    }
+
     #[test]
     fn an_existing_bundle_without_the_alias_is_preserved() {
         let dir = tempfile::tempdir().unwrap();
         let tls_dir = dir.path().join("tls");
         let paths = LocalPkiPaths::resolve(&tls_dir);
 
-        // A bundle as an earlier openshelld generated it: no extra server names.
-        write_local_pki(&paths, &generate_pki(&[]).unwrap()).unwrap();
+        write_local_pki(&paths, &bundle_without_the_alias()).unwrap();
         assert!(server_certificate_lacks(
             &paths.server_cert,
             HOST_GATEWAY_ALIAS

@@ -11,6 +11,9 @@
           pkgs.pkg-config
           pkgs.e2fsprogs
           pkgs.cargo-auditable
+          pkgs.gh
+          pkgs.jq
+          pkgs.oras
           pkgs.syft
         ];
         buildInputs = [ pkgs.z3 ];
