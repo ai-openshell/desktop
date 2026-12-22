@@ -38,9 +38,27 @@ Driver Build and Test reads that revision directly from the lockfile for tmachin
 gateway, the conformance suite and the published `ghcr.io/ai-openshell/openshell/test-inputs:<sha>`
 bundle.
 
-To move the pin, choose a tag with a published test-inputs bundle and update `openshell.url` in
-`flake.nix`. Run `nix run .#bump-openshell` and then `nix flake check`. Include `flake.nix`,
-`flake.lock` and the updated Cargo lockfiles in the same pull request.
+The [OpenShell Pin Bump workflow](.github/workflows/openshell-bump.yml) checks for new tags
+every six hours. To request a bump manually, run it on `main` with a release or prerelease tag.
+The default, `latest`, selects the highest version, including prereleases. The workflow checks
+that the test-inputs bundle is available before opening a pull request. Scheduled runs skip a
+revision whose bump pull request was closed; a manual run proposes it again.
+
+To update locally, choose a tag with a published test-inputs bundle and run these commands
+from the repository root. Replace the example tag with the one you want.
+
+```shell
+tag=v0.1.14-pre.6
+nix flake update openshell \
+  --override-input openshell "github:ai-openshell/openshell/$tag" \
+  --output-lock-file flake.lock
+nix run .#bump-openshell
+nix flake check --no-update-lock-file
+```
+
+Include `flake.lock` and the updated Cargo lockfiles in the same pull request. Leave
+`flake.nix` unchanged. A plain `nix flake update` can select an unreleased commit from
+OpenShell's default branch.
 
 Driver Build and Test has no override: to try another OpenShell revision, open a pull request that
 moves the pin, so the gateway, tmachine, the test runner and the test inputs always come from the

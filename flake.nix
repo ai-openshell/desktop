@@ -5,7 +5,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    openshell.url = "github:ai-openshell/openshell/v0.1.14-pre.6";
+    # Plain `nix flake update` can select an unreleased OpenShell commit.
+    # Use the OpenShell Pin Bump workflow or follow CONTRIBUTING.md to pin a tag.
+    openshell.url = "github:ai-openshell/openshell";
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";

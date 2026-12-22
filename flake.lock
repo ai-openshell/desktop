@@ -163,7 +163,6 @@
       },
       "original": {
         "owner": "ai-openshell",
-        "ref": "v0.1.14-pre.6",
         "repo": "openshell",
         "type": "github"
       }
