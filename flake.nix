@@ -40,6 +40,7 @@
         ./nix/formatter.nix
         ./nix/guest.nix
         ./nix/bump
+        ./nix/tmachine.nix
       ];
     };
 }

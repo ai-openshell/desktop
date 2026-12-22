@@ -65,6 +65,35 @@ Driver Build and Test has no override: to try another OpenShell revision, open a
 moves the pin, so the gateway, tmachine, the test runner and the test inputs always come from the
 same commit.
 
+## tmachine environments
+
+The suites run in tmachine VMs. `nix/tmachine.nix` uses OpenShell's tmachine flake-parts module
+(`inputs.openshell.flakeModules.tmachine`; see "Using tmachine from another repository" in
+OpenShell's `tests/tmachine/README.md`) to define every environment `tests/suites/ci-matrix.yaml`
+names: OpenShell's bases and the features OpenShell also uses (`additional-ca`) by name, and the
+features only this repository uses from `nix/features/` (`podman-userns`). The installer
+(`binaries`, which installs openshelld as the gateway with the drivers built in) and the testsuites
+are OpenShell's too. The module exposes the environments as `legacyPackages.<system>.tmachine-envs`
+and the wrappers as `packages.<system>.tmachine`, `openshell-test-runner` (with the guest's Rust
+toolchain, for building the driver suites' bundles), `openshell-test-runner-prebuilt` and
+`openshell-test-matrix`.
+
+The bases' distro and package-manager layers come from OpenShell's Cachix: OpenShell's CI boots
+each base and pushes them. Features are small file layers, built locally, as is each environment's
+disk. Keep a feature in `nix/features/` when only this repository's suites use it,
+built with OpenShell's `tmachineLib` (`inputs.openshell.lib.<system>.tmachine.tmachineLib`); a
+feature that needs a package changes a base's package-manager layer, which belongs in OpenShell.
+
+To run a suite locally, stage the inputs under `artifacts/` (or point `TMACHINE_ARTIFACTS` at them)
+as `prepare-inputs` in `driver-build-test.yml` does, then, for example:
+
+```shell
+nix run .#tmachine -- test ubuntu-docker-rootful-additional-ca none boot
+nix run .#openshell-test-runner -- run --matrix tests/suites/ci-matrix.yaml \
+  --suite drivers/docker --environment ubuntu-docker-rootful-additional-ca \
+  --installer binaries
+```
+
 ## History
 
 The drivers were imported from `ai-openshell/openshell` with their history. `hack/migration/FREEZE`
