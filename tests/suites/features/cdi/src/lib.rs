@@ -3,8 +3,8 @@
 
 //! Scenario support for the CDI injection tests.
 //!
-//! The `feature-cdi` tmachine layer (`tests/tmachine/features/cdi/default.nix`, from
-//! the scenarios in `tests/tmachine/features/cdi/scenarios.nix`) creates one
+//! The `feature-cdi` tmachine layer (`nix/features/cdi/default.nix`, from
+//! the scenarios in `nix/features/cdi/scenarios.nix`) creates one
 //! CDI device per scenario, together with the host files it references, and
 //! publishes each scenario's expectations as `scenarios.json`. The document names the device kind
 //! the devices belong to, so the suite assumes no kind of its own. [`scenario`]

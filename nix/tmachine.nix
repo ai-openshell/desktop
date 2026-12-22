@@ -20,6 +20,10 @@ in
       podmanUserns = import ./features/podman-userns.nix {
         inherit (openshell.lib.${system}.tmachine) tmachineLib;
       };
+      cdi = import ./features/cdi {
+        inherit (openshell.lib.${system}.tmachine) pkgs tmachineLib;
+      };
+      driverConfig = import ./features/driver-config.nix;
 
       # <podman base>-userns-<mode> sets the Podman gateway's user-namespace mode for the Podman
       # driver suite, and the additional destination CA whose delivery it checks in each mode.
@@ -44,13 +48,13 @@ in
           }
       );
 
-      # <base>-<feature> for the feature suites (tests/suites/features) that need one of
-      # OpenShell's features: cdi's devices and fixtures, and driver-config's driver settings.
+      # <base>-<feature> for the feature suites (tests/suites/features) that need a feature:
+      # cdi's devices and fixtures, and driver-config's driver settings.
       featureEnvironments = lib.listToAttrs (
         lib.mapCartesianProduct
           (
             { base, feature }:
-            lib.nameValuePair "${base}-${feature}" {
+            lib.nameValuePair "${base}-${feature.name}" {
               inherit base;
               features = [ feature ];
             }
@@ -62,8 +66,8 @@ in
               "fedora-podman-rootless"
             ];
             feature = [
-              "cdi"
-              "driver-config"
+              cdi
+              driverConfig
             ];
           }
       );
