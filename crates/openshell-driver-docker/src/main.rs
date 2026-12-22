@@ -10,7 +10,7 @@ use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdatesServer;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
-use openshell_driver_docker::{ComputeDriverService, DockerComputeConfig, DockerComputeDriver};
+use openshell_driver_docker::{DockerComputeConfig, DockerComputeDriver};
 use tracing::info;
 
 mod serve;
@@ -29,9 +29,10 @@ struct Args {
     #[arg(long, env = "OPENSHELL_DOCKER_DRIVER_CONFIG")]
     config: PathBuf,
 
-    /// OCI image containing the `openshell-sandbox` runtime binary.
-    #[arg(long, env = openshell_core::config::SANDBOX_RUNTIME_IMAGE_ENV)]
-    sandbox_runtime_image: Option<String>,
+    /// Host path to the `openshell-sandbox` binary. Overrides
+    /// `sandbox_runtime_path` in the driver TOML.
+    #[arg(long)]
+    sandbox_runtime_path: Option<PathBuf>,
 
     /// OCI image containing the `openshell-supervisor` control binary.
     #[arg(long, env = openshell_core::config::SUPERVISOR_IMAGE_ENV)]
@@ -69,6 +70,7 @@ async fn main() -> Result<()> {
             ca_file: args.otlp.ca_file.as_deref(),
             cert_file: args.otlp.cert_file.as_deref(),
             key_file: args.otlp.key_file.as_deref(),
+            tls_reload_interval: args.otlp.tls_reload_interval(),
             gateway_name: args.gateway_name.as_deref(),
             service_version: VERSION,
             log_level: &args.log_level,
@@ -85,9 +87,7 @@ async fn main() -> Result<()> {
         docker_config.allow_driver_config = policy.allow_driver_config;
         docker_config.resource_admission = policy.resource_admission;
     }
-    if let Some(image) = args.sandbox_runtime_image {
-        docker_config.sandbox_runtime_image = Some(image);
-    }
+    docker_config.override_sandbox_runtime_path(args.sandbox_runtime_path);
     if let Some(image) = args.supervisor_image {
         docker_config.supervisor_image = Some(image);
     }
@@ -102,11 +102,10 @@ async fn main() -> Result<()> {
     let _cleanup =
         openshell_core::external_driver_socket::SocketCleanup::new(args.bind_socket.clone());
     info!(socket = %args.bind_socket.display(), "Starting Docker compute driver");
-    let service = ComputeDriverService::new(driver);
     tonic::transport::Server::builder()
         .layer(openshell_otel::compute_driver_rpc_layer())
-        .add_service(ComputeDriverServer::new(service.clone()))
-        .add_service(ComputeDriverConfigurationUpdatesServer::new(service))
+        .add_service(ComputeDriverServer::new(driver.clone()))
+        .add_service(ComputeDriverConfigurationUpdatesServer::new(driver))
         .serve_with_incoming_shutdown(
             openshell_core::external_driver_socket::SameUidUnixIncoming::new(listener),
             shutdown_signal(),

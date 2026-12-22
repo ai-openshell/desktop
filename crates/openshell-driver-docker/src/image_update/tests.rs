@@ -319,13 +319,12 @@ impl Fixture {
         let (docker, api) = docker_api(replies).await;
         let mut driver = test_driver_with_config(config);
         driver.docker = Arc::new(docker);
-        let service = ComputeDriverService::new_in_process(driver);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (shutdown, stopped) = oneshot::channel();
         let server = tokio::spawn(async move {
             tonic::transport::Server::builder()
-                .add_service(ComputeDriverConfigurationUpdatesServer::new(service))
+                .add_service(ComputeDriverConfigurationUpdatesServer::new(driver))
                 .serve_with_incoming_shutdown(
                     tokio_stream::wrappers::TcpListenerStream::new(listener),
                     async {
@@ -845,6 +844,303 @@ async fn completed_update_clears_pending_inventory_and_keeps_start_bound_to_targ
             LaunchValidation::Complete
         )
         .is_err()
+    );
+}
+
+#[tokio::test]
+async fn new_session_stops_retained_workload_before_rotating_authentication() {
+    let fixture = Fixture::new();
+    fixture
+        .call(fixture.apply_replies(), &fixture.request)
+        .await
+        .0
+        .unwrap();
+    let mut replies = fixture.start_replies(true);
+    let mut stopped = fixture.target();
+    stopped.state.as_mut().unwrap().running = Some(false);
+    stopped.state.as_mut().unwrap().status = Some(ContainerStateStatusEnum::EXITED);
+    replies.extend([
+        (
+            "POST",
+            format!(
+                "/containers/container-B/stop?t={}",
+                fixture.config.stop_timeout_secs
+            ),
+            204,
+            serde_json::Value::Null,
+        ),
+        (
+            "GET",
+            "/containers/container-B/json".into(),
+            200,
+            serde_json::to_value(stopped).unwrap(),
+        ),
+    ]);
+    let (docker, server) = docker_api(replies).await;
+    let mut driver = test_driver_with_config(fixture.config.clone());
+    driver.docker = Arc::new(docker);
+    let mut authentication =
+        decode_docker_launch_authentication(&test_launch_authentication()).unwrap();
+    authentication.supervisor.auth_epoch = openshell_core::jwt::CredentialEpoch::new(2).unwrap();
+    authentication.supervisor.runtime_generation =
+        openshell_core::sandbox_generation::SandboxGenerationId::parse("generation-restart")
+            .unwrap();
+    let encoded = serde_json::to_vec(&authentication).unwrap();
+    let error = Box::pin(driver.start_sandbox(
+        &fixture.p().sandbox_id,
+        &fixture.p().name,
+        "generation-restart",
+        &encoded,
+        None,
+    ))
+    .await
+    .unwrap_err();
+    // Stop at a missing staging input after exercising the real restart path.
+    assert!(error.message().contains("workspace for restart"), "{error}");
+    server.await.unwrap();
+    let descriptor = read_docker_runtime_descriptor(&fixture.p().sandbox_id, &fixture.config)
+        .await
+        .unwrap()
+        .unwrap();
+    let bootstrap: BoundaryConfig = serde_json::from_slice(
+        &std::fs::read(fixture.directory.join(BOUNDARY_CONFIG_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(descriptor.session_id, authentication.supervisor.session_id);
+    assert_eq!(bootstrap.session_id, descriptor.session_id);
+    assert_eq!(descriptor.generation, "generation-restart");
+    assert_eq!(
+        descriptor.provisioning_evidence,
+        bootstrap.provisioning_evidence
+    );
+    assert_eq!(
+        descriptor.resource_claims["docker.container_id"],
+        "container-B"
+    );
+}
+
+fn launch_authentication_for(epoch: u64, generation: &str) -> Vec<u8> {
+    let mut authentication =
+        decode_docker_launch_authentication(&test_launch_authentication()).unwrap();
+    authentication.supervisor.session_id = openshell_core::SandboxSessionId::new();
+    authentication.supervisor.auth_epoch =
+        openshell_core::jwt::CredentialEpoch::new(epoch).unwrap();
+    authentication.supervisor.runtime_generation =
+        openshell_core::sandbox_generation::SandboxGenerationId::parse(generation).unwrap();
+    serde_json::to_vec(&authentication).unwrap()
+}
+
+fn stop_replies(fixture: &Fixture, stop_status: u16) -> Vec<Reply> {
+    let mut stopped = fixture.target();
+    stopped.state.as_mut().unwrap().running = Some(false);
+    stopped.state.as_mut().unwrap().status = Some(ContainerStateStatusEnum::EXITED);
+    let stop = (
+        "POST",
+        format!(
+            "/containers/container-B/stop?t={}",
+            fixture.config.stop_timeout_secs
+        ),
+        stop_status,
+        if stop_status == 204 {
+            serde_json::Value::Null
+        } else {
+            serde_json::json!({"message":"synthetic stop failure"})
+        },
+    );
+    if stop_status != 204 {
+        return vec![stop];
+    }
+    vec![
+        stop,
+        (
+            "GET",
+            "/containers/container-B/json".into(),
+            200,
+            serde_json::to_value(stopped).unwrap(),
+        ),
+    ]
+}
+
+async fn start_with(
+    fixture: &Fixture,
+    replies: Vec<Reply>,
+    generation: &str,
+    authentication: &[u8],
+) -> Status {
+    let (docker, server) = docker_api(replies).await;
+    let mut driver = test_driver_with_config(fixture.config.clone());
+    driver.docker = Arc::new(docker);
+    let error = Box::pin(driver.start_sandbox(
+        &fixture.p().sandbox_id,
+        &fixture.p().name,
+        generation,
+        authentication,
+        None,
+    ))
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    error
+}
+
+#[tokio::test]
+async fn failed_retained_workload_stop_leaves_authentication_unchanged() {
+    let fixture = Fixture::new();
+    fixture
+        .call(fixture.apply_replies(), &fixture.request)
+        .await
+        .0
+        .unwrap();
+    let descriptor = std::fs::read(fixture.directory.join(RUNTIME_DESCRIPTOR_FILE)).unwrap();
+    let bootstrap = std::fs::read(fixture.directory.join(BOUNDARY_CONFIG_FILE)).unwrap();
+    let mut replies = fixture.start_replies(true);
+    replies.extend(stop_replies(&fixture, 500));
+    let error = start_with(
+        &fixture,
+        replies,
+        "generation-failed",
+        &launch_authentication_for(2, "generation-failed"),
+    )
+    .await;
+    assert!(
+        error
+            .message()
+            .contains("stop Docker sandbox for new runtime session"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read(fixture.directory.join(RUNTIME_DESCRIPTOR_FILE)).unwrap(),
+        descriptor
+    );
+    assert_eq!(
+        std::fs::read(fixture.directory.join(BOUNDARY_CONFIG_FILE)).unwrap(),
+        bootstrap
+    );
+}
+
+#[tokio::test]
+async fn stopped_start_recovers_after_failed_new_session_start() {
+    let fixture = Fixture::new();
+    fixture
+        .call(fixture.apply_replies(), &fixture.request)
+        .await
+        .0
+        .unwrap();
+    // The failed start stops the workload and rotates authentication, then
+    // fails before the workload runs again.
+    let mut replies = fixture.start_replies(true);
+    replies.extend(stop_replies(&fixture, 204));
+    let failed = launch_authentication_for(2, "generation-failed");
+    let error = start_with(&fixture, replies, "generation-failed", &failed).await;
+    assert!(error.message().contains("workspace for restart"), "{error}");
+
+    let recovery = launch_authentication_for(3, "generation-recovery");
+    let error = start_with(
+        &fixture,
+        fixture.start_replies(false),
+        "generation-recovery",
+        &recovery,
+    )
+    .await;
+    assert!(error.message().contains("workspace for restart"), "{error}");
+    let recovery = decode_docker_launch_authentication(&recovery).unwrap();
+    let descriptor = read_docker_runtime_descriptor(&fixture.p().sandbox_id, &fixture.config)
+        .await
+        .unwrap()
+        .unwrap();
+    let bootstrap: BoundaryConfig = serde_json::from_slice(
+        &std::fs::read(fixture.directory.join(BOUNDARY_CONFIG_FILE)).unwrap(),
+    )
+    .unwrap();
+    let supervisor: openshell_core::jwt::SupervisorAuthBundle = serde_json::from_slice(
+        &std::fs::read(fixture.directory.join(SUPERVISOR_AUTH_BUNDLE_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(descriptor.session_id, recovery.supervisor.session_id);
+    assert_eq!(bootstrap.session_id, recovery.supervisor.session_id);
+    assert_eq!(supervisor.session_id, recovery.supervisor.session_id);
+    assert_eq!(bootstrap.auth_epoch, recovery.supervisor.auth_epoch);
+    assert_eq!(descriptor.generation, "generation-recovery");
+    assert_eq!(
+        descriptor.resource_claims["docker.container_id"],
+        "container-B"
+    );
+}
+
+#[tokio::test]
+async fn stale_session_cannot_stop_a_running_workload() {
+    let fixture = Fixture::new();
+    fixture
+        .call(fixture.apply_replies(), &fixture.request)
+        .await
+        .0
+        .unwrap();
+    let previous = std::fs::read(fixture.directory.join(BOUNDARY_CONFIG_FILE)).unwrap();
+    let (docker, server) = docker_api(fixture.start_replies(true)).await;
+    let mut driver = test_driver_with_config(fixture.config.clone());
+    driver.docker = Arc::new(docker);
+    let error = Box::pin(driver.start_sandbox(
+        &fixture.p().sandbox_id,
+        &fixture.p().name,
+        "generation-1",
+        &test_launch_authentication(),
+        None,
+    ))
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        error.message().contains("newer authentication epoch"),
+        "{error}"
+    );
+    assert_eq!(
+        std::fs::read(fixture.directory.join(BOUNDARY_CONFIG_FILE)).unwrap(),
+        previous
+    );
+}
+
+#[tokio::test]
+async fn supervisor_credential_refresh_preserves_live_session() {
+    let fixture = Fixture::new();
+    fixture
+        .call(fixture.apply_replies(), &fixture.request)
+        .await
+        .0
+        .unwrap();
+    let descriptor_path = fixture.directory.join(RUNTIME_DESCRIPTOR_FILE);
+    let previous_descriptor = std::fs::read(&descriptor_path).unwrap();
+    let previous_bootstrap = std::fs::read(fixture.directory.join(BOUNDARY_CONFIG_FILE)).unwrap();
+    let descriptor = read_docker_runtime_descriptor(&fixture.p().sandbox_id, &fixture.config)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut authentication =
+        decode_docker_launch_authentication(&test_launch_authentication()).unwrap();
+    authentication.supervisor.session_id = descriptor.session_id;
+    authentication.supervisor.runtime_generation =
+        openshell_core::sandbox_generation::SandboxGenerationId::parse(&descriptor.generation)
+            .unwrap();
+    refresh_docker_supervisor_authentication(
+        &fixture.p().sandbox_id,
+        &fixture.config,
+        &serde_json::to_vec(&authentication).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(descriptor_path).unwrap(), previous_descriptor);
+    assert_eq!(
+        std::fs::read(fixture.directory.join(BOUNDARY_CONFIG_FILE)).unwrap(),
+        previous_bootstrap
+    );
+    let supervisor: openshell_core::jwt::SupervisorAuthBundle = serde_json::from_slice(
+        &std::fs::read(fixture.directory.join(SUPERVISOR_AUTH_BUNDLE_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(supervisor.session_id, descriptor.session_id);
+    assert_eq!(
+        supervisor.runtime_generation.as_str(),
+        descriptor.generation
     );
 }
 

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 #
-# Starts openshelld with the VM driver linked in and runs conformance and the
-# VM driver suite. Run it on a throwaway CI runner with KVM.
+# Runs openshelld (built here, with the VM driver linked in) as the gateway on this machine and runs
+# OpenShell's prebuilt conformance program against it, with OpenShell's prebuilt CLI. The program runs
+# the tests itself, one at a time (`openshell-conformance run`), so nothing else from OpenShell is
+# needed: no checkout, no cargo and no nextest. The machine is
+# changed (a state directory, the CLI in /usr/local/bin): run it on a throwaway CI runner with KVM,
+# never on a workstation.
 #
 # Interim: the conformance suites of the other drivers run in a tmachine guest. This does on the
 # host what tmachine's `binaries` installer does in the guest, until tmachine can describe the host
@@ -10,33 +14,26 @@
 #
 # Inputs (environment):
 #   OPENSHELLD_BIN                openshelld built with the VM driver, which is the gateway
-#   BUNDLE                        OpenShell's pulled test-inputs bundle: the CLI and the prebuilt
-#                                 openshell-conformance program come from it
-#   OPENSHELL_DIR                 a checkout of ai-openshell/openshell at the commit of the inputs; its
-#                                 e2e/support/conformance.sh runs the suite
+#   OPENSHELL_CLI_BIN             OpenShell's openshell CLI, which is installed on the machine
+#   OPENSHELL_CONFORMANCE_BIN     OpenShell's prebuilt openshell-conformance program
+#   OPENSHELL_VM_KERNEL           the guest kernel the VM driver boots (its kernel_path): a bzImage
+#                                 on x86_64
 #   RESULTS_DIR                   where the JUnit report goes
-#   VM_SUITE_VARIANT              standard or corporate-proxy
-#   VM_SUITE_ARCHIVE              nextest archive for tests/suites/drivers/vm
+#
+# Needs mikefarah yq, which the CI runner has, to read tests/unsupported.yaml.
 
 set -euo pipefail
 
-: "${OPENSHELLD_BIN:?}" "${BUNDLE:?}" "${OPENSHELL_DIR:?}" "${RESULTS_DIR:?}"
-: "${VM_SUITE_VARIANT:?}" "${VM_SUITE_ARCHIVE:?}"
-# The layout of the bundle, in one place.
-OPENSHELL_CLI_BIN="${BUNDLE}/tmachine-inputs/binaries/x86_64-unknown-linux-musl/openshell"
-OPENSHELL_CONFORMANCE_BIN="${BUNDLE}/conformance/openshell-conformance-x86_64-unknown-linux-musl/openshell-conformance"
-chmod +x "$OPENSHELLD_BIN" "$OPENSHELL_CLI_BIN" "$OPENSHELL_CONFORMANCE_BIN"
+: "${OPENSHELLD_BIN:?}" "${OPENSHELL_CLI_BIN:?}" "${OPENSHELL_CONFORMANCE_BIN:?}"
+: "${OPENSHELL_SANDBOX_BIN:?}" "${OPENSHELL_VM_KERNEL:?}"
+: "${RESULTS_DIR:?}"
+chmod +x "$OPENSHELLD_BIN" "$OPENSHELL_CLI_BIN" "$OPENSHELL_CONFORMANCE_BIN" "$OPENSHELL_SANDBOX_BIN"
 "$OPENSHELL_CONFORMANCE_BIN" list > /dev/null
-script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-repo_root="$(cd "${script_dir}/../../.." && pwd)"
-suite_dir="${repo_root}/tests/suites/drivers/vm"
-# shellcheck source=tasks/scripts/vm/suite-fixtures.sh
-source "${script_dir}/suite-fixtures.sh"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 
 GATEWAY_NAME=openshell
 GATEWAY_PORT=17670
-HOST_ALIAS=host.openshell.internal
-# A pullable image for the tests that need a Python workload, as in OpenShell's e2e/support/conformance.sh.
+# A pullable image for the tests that need a Python workload (testkit reads OPENSHELL_TEST_PYTHON_IMAGE).
 PYTHON_IMAGE="ghcr.io/astral-sh/uv:0.12.17-python3.12-trixie-slim@sha256:9a59bb7206905ccaae4f7dab222fbac47c125a21e5fc16f43f427cd6c940ade3"
 
 uid="$(id -u)"
@@ -46,9 +43,6 @@ config_dir="${HOME}/.config/openshell"
 state_dir="$(mktemp -d /tmp/openshell-vm-XXXXXX)"
 gateway_log="${state_dir}/openshelld.log"
 gateway_pid=""
-fixtures="$(mktemp -d /tmp/openshell-vm-fixtures-XXXXXX)"
-work="$(mktemp -d)"
-proxy_pid=""
 
 cleanup() {
   local status=$?
@@ -59,19 +53,11 @@ cleanup() {
       echo "=== VM console log: ${console} ==="
       cat "$console" || true
     done
-    if [ -n "$proxy_pid" ]; then
-      tail -n 100 "${fixtures}/proxy.stderr" "${OPENSHELL_TEST_CORPORATE_PROXY_LOG}" || true
-    fi
   fi
   # Only the process this script started.
   if [ -n "$gateway_pid" ]; then
     kill "$gateway_pid" 2>/dev/null || true
   fi
-  if [ -n "$proxy_pid" ]; then
-    kill "$proxy_pid" 2>/dev/null || true
-    wait "$proxy_pid" 2>/dev/null || true
-  fi
-  rm -rf -- "$fixtures" "$work"
 }
 trap cleanup EXIT
 
@@ -79,10 +65,10 @@ echo "==> Installing the CLI"
 sudo install -m 0755 "$OPENSHELL_CLI_BIN" /usr/local/bin/openshell
 
 echo "==> Configuring the gateway"
-# openshelld includes the VM host alias in its generated server certificate.
-# The VM host supervisor dials loopback but verifies that configured name.
+# openshelld generates its own mTLS and JWT material under tls_dir on a fresh machine and installs
+# the client bundle the CLI discovers; the sandboxes need the CA it generates.
 mkdir -p "${config_dir}/gateway.d"
-# Configure a gateway-managed VM driver and host bind mounts.
+# The settings of OpenShell's own VM lane for a gateway-managed driver (e2e/rust/e2e-vm.sh).
 cat > "${config_dir}/gateway.d/90-vm.toml" <<TOML
 [openshell]
 version = 2
@@ -91,7 +77,9 @@ version = 2
 guest_tls_ca = "${tls_dir}/ca.crt"
 
 [openshell.drivers.vm]
-grpc_endpoint = "https://${HOST_ALIAS}:${GATEWAY_PORT}"
+kernel_path = "${OPENSHELL_VM_KERNEL}"
+sandbox_runtime_path = "${OPENSHELL_SANDBOX_BIN}"
+grpc_endpoint = "https://host.openshell.internal:${GATEWAY_PORT}"
 state_dir = "${state_dir}"
 enable_bind_mounts = true
 sandbox_uid = ${uid}
@@ -99,23 +87,6 @@ sandbox_gid = ${gid}
 allow_driver_config = true
 resource_admission = { enabled = false }
 TOML
-
-case "$VM_SUITE_VARIANT" in
-  standard)
-    test_binary=vm-driver
-    export OPENSHELL_TEST_VM_STATE_DIR="$state_dir"
-    export OPENSHELL_TEST_VM_SANDBOX_IDENTITY="${uid}:${gid}"
-    configure_additional_ca "$fixtures" >> "${config_dir}/gateway.d/90-vm.toml"
-    ;;
-  corporate-proxy)
-    test_binary=vm-corporate-proxy
-    configure_corporate_proxy "$fixtures" >> "${config_dir}/gateway.d/90-vm.toml"
-    ;;
-  *)
-    echo "Unknown VM_SUITE_VARIANT: ${VM_SUITE_VARIANT}" >&2
-    exit 1
-    ;;
-esac
 
 echo "==> Starting the gateway"
 OPENSHELL_COMPUTE_DRIVER=vm OPENSHELL_SERVER_PORT="$GATEWAY_PORT" \
@@ -131,45 +102,25 @@ done
 [ -n "$ready" ] || { echo "::error::openshelld did not listen on ${GATEWAY_PORT}" >&2; exit 1; }
 openshell gateway add "https://127.0.0.1:${GATEWAY_PORT}" --local --name "$GATEWAY_NAME"
 
+echo "==> Running OpenShell's conformance suite against the VM driver"
 export OPENSHELL_GATEWAY="$GATEWAY_NAME"
 export OPENSHELL_BIN=/usr/local/bin/openshell
 export OPENSHELL_TEST_PYTHON_IMAGE="$PYTHON_IMAGE"
-# Simultaneous VM launches crash a fresh gateway (ai-openshell/openshell#5902), as in OpenShell's
-# own VM lane: run the tests one at a time.
-export NEXTEST_TEST_THREADS=1
+# Simultaneous VM launches crash a fresh gateway (ai-openshell/openshell#5902); `run` starts the tests
+# one at a time.
 # Cold sandbox VMs take about 15 s after image preparation; allow for slower runners.
 export OPENSHELL_PROVISION_TIMEOUT=180
-mkdir -p "$RESULTS_DIR"
-nextest_config="${OPENSHELL_DIR}/tests/runner/src/program-nextest.toml"
-status=0
-if [ "$VM_SUITE_VARIANT" = standard ]; then
-  # Run conformance with desktop's known failures and OpenShell's host runner.
-  OPENSHELL_TEST_UNSUPPORTED="$(OPENSHELL_UNSUPPORTED_FILE="${repo_root}/tests/unsupported.yaml" \
-    "${OPENSHELL_DIR}/tasks/scripts/suite-unsupported.sh" vm)"
-  export OPENSHELL_TEST_UNSUPPORTED OPENSHELL_CONFORMANCE_BIN
-  export OPENSHELL_CONFORMANCE_JUNIT="${RESULTS_DIR}/conformance-vm.xml"
-  # shellcheck source=/dev/null
-  source "${OPENSHELL_DIR}/e2e/support/conformance.sh"
-  e2e_run_openshell_conformance VM || status=$?
-  unset OPENSHELL_TEST_UNSUPPORTED
-else
-  "$OPENSHELL_CONFORMANCE_BIN" ready
+# The known failures are this repository's (tests/unsupported.yaml), as <test>=<issue>,... for the
+# tests that name the `vm` environment.
+OPENSHELL_TEST_UNSUPPORTED="$(env_name=vm yq -r \
+  '.[] | select(.environments[] == strenv(env_name)) | .test + "=" + .issue' \
+  "${repo_root}/tests/unsupported.yaml" | paste -sd, -)"
+export OPENSHELL_TEST_UNSUPPORTED
+if [ -n "$OPENSHELL_TEST_UNSUPPORTED" ]; then
+  printf 'Unsupported tests and issues for the VM driver:\n%s\n' "$OPENSHELL_TEST_UNSUPPORTED" | tr ',' '\n'
 fi
 
-echo "==> Running the VM driver suite (${VM_SUITE_VARIANT})"
-mkdir -p "${work}/suite"
-suite_status=0
-cargo-nextest nextest run \
-  --archive-file "$VM_SUITE_ARCHIVE" --workspace-remap "$suite_dir" \
-  --extract-to "${work}/suite" --config-file "$nextest_config" \
-  --profile openshell --no-tests fail -E "binary(=${test_binary})" || suite_status=$?
-# Nextest writes reports under the remapped workspace, even when it extracts
-# binaries elsewhere.
-report="${suite_dir}/target/nextest/openshell/junit.xml"
-if [ -f "$report" ]; then
-  mv "$report" "${RESULTS_DIR}/vm-${VM_SUITE_VARIANT}.xml"
-elif [ "$suite_status" -eq 0 ]; then
-  echo "::error::VM suite passed but nextest did not write ${report}"
-  suite_status=1
-fi
-exit "$((status == 0 ? suite_status : status))"
+mkdir -p "$RESULTS_DIR"
+"$OPENSHELL_CONFORMANCE_BIN" ready --timeout 120
+# Exits 0 when every test passed, 1 when a test failed, 2 when the tests could not run.
+"$OPENSHELL_CONFORMANCE_BIN" run --junit "${RESULTS_DIR}/conformance-vm.xml"

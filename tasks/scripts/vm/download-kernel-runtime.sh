@@ -2,12 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# Download pre-built VM kernel runtime artifacts from the capability-free
-# vm-runtime GitHub
-# Release and stage them for the openshell-driver-vm cargo build.
-#
-# This script is used by driver release CI and can also be used locally
-# to avoid building libkrun/libkrunfw from source.
+# Stage the legacy vm-runtime release. The direct kernel build uses only
+# umoci from this archive. See crates/openshell-driver-vm/runtime/README.md.
 #
 # Usage:
 #   ./download-kernel-runtime.sh [--platform PLATFORM]
@@ -116,10 +112,7 @@ ensure_umoci_for_platform "$EXTRACT_DIR" "$PLATFORM" "$UMOCI_VERSION"
 echo "    Extracted files:"
 ls -lah "$EXTRACT_DIR"
 
-# ── Compress individual files for embedding ─────────────────────────────
-# The cargo build expects individual .zst files (libkrun.so.zst, etc.)
-# in OPENSHELL_VM_RUNTIME_COMPRESSED_DIR. The downloaded tarball contains
-# the raw libraries, so we re-compress each one.
+# ── Compress individual files from the legacy archive ────────────────────
 
 echo ""
 compress_dir "$EXTRACT_DIR" "$OUTPUT_DIR"
@@ -128,7 +121,4 @@ echo ""
 echo "==> Staged artifacts in ${OUTPUT_DIR}:"
 ls -lah "$OUTPUT_DIR"
 
-echo ""
-echo "==> Done."
-echo ""
-echo "Next step: mise run vm:supervisor && cargo build -p openshell-driver-vm"
+echo "For the remaining VM build inputs, see crates/openshell-driver-vm/runtime/README.md."

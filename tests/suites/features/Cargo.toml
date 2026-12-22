@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Feature suites that need a Docker or Podman gateway, moved from OpenShell's
+# tests/suites/features. One workspace with its own lockfile and one package per
+# suite, so an E2E row can run one of them (openshell-test-runner --package).
+[workspace]
+resolver = "2"
+members = ["cdi", "driver-config", "oci-image", "ocsf", "transparent-tcp"]

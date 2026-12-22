@@ -9,6 +9,7 @@ mod image_update;
 mod isolation;
 pub mod launch;
 pub mod otel_tracing;
+mod shared;
 mod workspace;
 
 use bollard::Docker;
@@ -31,10 +32,9 @@ use openshell_core::driver_mounts;
 use openshell_core::driver_utils::{
     CONDITION_EXITED, CONDITION_RUNTIME_RESTART, CONDITION_WORKSPACE_VALIDATION_FAILED,
     LABEL_MANAGED_BY, LABEL_MANAGED_BY_VALUE, LABEL_SANDBOX_ID, LABEL_SANDBOX_NAME,
-    LABEL_SANDBOX_NAMESPACE, LABEL_SANDBOX_WORKSPACE, SANDBOX_RUNTIME_IMAGE_BINARY_PATH,
-    SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED, WORKSPACE_VALIDATION_FAILED_MESSAGE,
-    extract_first_tar_entry, supervisor_image_should_refresh, temp_extract_container_name,
-    validate_linux_elf_binary,
+    LABEL_SANDBOX_NAMESPACE, LABEL_SANDBOX_WORKSPACE, SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED,
+    WORKSPACE_VALIDATION_FAILED_MESSAGE, extract_first_tar_entry, supervisor_image_should_refresh,
+    temp_extract_container_name, validate_linux_elf_binary,
 };
 use openshell_core::gpu::{
     CdiGpuDefaultSelector, CdiGpuInventory, CdiGpuSelectionError, driver_gpu_requirements,
@@ -77,6 +77,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
+
+use openshell_container_runtime::shared_supervisor::SharedSupervisor;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
@@ -133,6 +135,7 @@ const LABEL_ISOLATION_ROLE_SANDBOX: &str = "sandbox";
 const LABEL_ISOLATION_ROLE_SUPERVISOR: &str = "supervisor";
 const LABEL_ISOLATION_ROLE_STAGING: &str = "staging";
 const LABEL_ISOLATION_ROLE_IDENTITY: &str = "identity";
+const LABEL_SHARED_SUPERVISOR: &str = "openshell.ai/shared-supervisor";
 const RUNTIME_DESCRIPTOR_FILE: &str = "runtime-descriptor.json";
 const MAIN_PROCESS_SPEC_FILE: &str = "main-process.json";
 const WORKSPACE_ROOT_FILE: &str = "workspace-root";
@@ -221,14 +224,16 @@ pub struct DockerComputeConfig {
     #[serde(skip)]
     pub supervisor_gateway_name: Option<String>,
 
-    /// Image containing the trusted `openshell-sandbox` binary.
-    pub sandbox_runtime_image: Option<String>,
-
-    /// Optional host path to the trusted `openshell-sandbox` binary.
+    /// Required host path to the static Linux `openshell-sandbox` binary.
     ///
-    /// This preserves the original `supervisor_bin` configuration name while
-    /// the split runtime transitions to the explicit sandbox image setting.
-    pub supervisor_bin: Option<PathBuf>,
+    /// `supervisor_bin` is the deprecated name of this key.
+    #[serde(alias = "supervisor_bin")]
+    pub sandbox_runtime_path: Option<PathBuf>,
+
+    /// Removed. This image no longer supplies the sandbox binary; use
+    /// `sandbox_runtime_path`. The key stays accepted so an existing table gets
+    /// a message that says so instead of an unknown-field error.
+    pub sandbox_runtime_image: Option<String>,
 
     /// Image containing the trusted `openshell-supervisor` binary.
     pub supervisor_image: Option<String>,
@@ -284,6 +289,11 @@ pub struct DockerComputeConfig {
     /// `AppArmor` confinement requested for the workload container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_armor_profile: Option<AppArmorProfile>,
+
+    /// Shared supervisor that replaces the per-sandbox supervisor container.
+    /// Set by the hosting process, never by configuration.
+    #[serde(skip)]
+    pub shared_supervisor: Option<Arc<dyn SharedSupervisor>>,
 }
 
 impl DockerComputeConfig {
@@ -296,6 +306,40 @@ impl DockerComputeConfig {
             ));
         }
         Ok(())
+    }
+
+    /// Resolve the required sandbox binary before driver startup.
+    pub fn required_sandbox_runtime_path(&self) -> Result<&Path, String> {
+        let removed_image_is_set =
+            openshell_container_runtime::removed_settings::sandbox_runtime_image_is_set(
+                self.sandbox_runtime_image.as_deref(),
+            );
+        if let Some(path) = self.sandbox_runtime_path.as_deref() {
+            if removed_image_is_set {
+                tracing::warn!(
+                    "{}",
+                    openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED
+                );
+            }
+            return Ok(path);
+        }
+        let mut message = "sandbox_runtime_path is required: set it in \
+             [openshell.drivers.docker] or pass --sandbox-runtime-path"
+            .to_string();
+        if removed_image_is_set {
+            message.push_str(". ");
+            message.push_str(
+                openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED,
+            );
+        }
+        Err(message)
+    }
+
+    /// Apply the standalone driver flag over the table.
+    pub fn override_sandbox_runtime_path(&mut self, value: Option<PathBuf>) {
+        if let Some(path) = value.filter(|path| !path.as_os_str().is_empty()) {
+            self.sandbox_runtime_path = Some(path);
+        }
     }
 
     /// The checks that need neither the gateway nor Docker: everything about
@@ -339,8 +383,8 @@ impl Default for DockerComputeConfig {
             host_gateway_ip: None,
             supervisor_otlp: openshell_core::sandbox_env::SupervisorOtlp::default(),
             supervisor_gateway_name: None,
+            sandbox_runtime_path: None,
             sandbox_runtime_image: None,
-            supervisor_bin: None,
             supervisor_image: None,
             guest_tls_ca: None,
             guest_tls_cert: None,
@@ -354,6 +398,7 @@ impl Default for DockerComputeConfig {
             ipv6_egress: SupervisorIpv6EgressConfig::default(),
             provider_spiffe_workload_api_socket: None,
             app_armor_profile: None,
+            shared_supervisor: None,
         }
     }
 }
@@ -395,6 +440,8 @@ struct DockerDriverRuntimeConfig {
     /// Immutable gateway-normalized additional destination trust. This is
     /// deliberately separate from `DockerComputeConfig` and sandbox input.
     network_trust: Option<NetworkSupervisorTrustBundle>,
+    /// Shared supervisor that replaces the per-sandbox supervisor container.
+    shared_supervisor: Option<Arc<dyn SharedSupervisor>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -416,10 +463,25 @@ pub struct DockerComputeDriver {
     image_update_gates: Arc<image_update::Gates>,
 }
 
-struct DockerControlProcess {
-    shutdown: Option<oneshot::Sender<()>>,
-    intentional_shutdown: Arc<AtomicBool>,
-    task: JoinHandle<()>,
+pub(crate) enum DockerControlProcess {
+    Dedicated {
+        shutdown: Option<oneshot::Sender<()>>,
+        intentional_shutdown: Arc<AtomicBool>,
+        task: JoinHandle<()>,
+    },
+    Shared {
+        supervisor: Arc<dyn SharedSupervisor>,
+        sandbox_id: String,
+    },
+}
+
+impl DockerControlProcess {
+    fn is_active(&self) -> bool {
+        match self {
+            Self::Dedicated { task, .. } => !task.is_finished(),
+            Self::Shared { .. } => true,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -565,6 +627,12 @@ impl DockerLifecycleEventFences {
 struct PendingSandboxRecord {
     sandbox: DriverSandbox,
     task: Option<JoinHandle<()>>,
+}
+
+enum RetainedWorkload {
+    SameSession,
+    Missing,
+    Stopped { finished_at: Option<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -859,35 +927,6 @@ fn default_true() -> bool {
 type WatchStream =
     Pin<Box<dyn Stream<Item = Result<WatchSandboxesEvent, Status>> + Send + 'static>>;
 
-#[cfg(test)]
-type TracedWatchStream = openshell_otel::TracedGrpcStream<WatchStream>;
-
-/// Compute-driver service wrapper that preserves the standalone RPC trace
-/// boundary while Docker runs in the gateway process.
-#[derive(Clone)]
-pub struct ComputeDriverService {
-    driver: DockerComputeDriver,
-    rpc_tracer: openshell_otel::InProcessRpcTracer,
-}
-
-impl ComputeDriverService {
-    #[must_use]
-    pub fn new(driver: DockerComputeDriver) -> Self {
-        Self {
-            driver,
-            rpc_tracer: openshell_otel::InProcessRpcTracer::disabled(),
-        }
-    }
-
-    #[must_use]
-    pub fn new_in_process(driver: DockerComputeDriver) -> Self {
-        Self {
-            driver,
-            rpc_tracer: openshell_otel::InProcessRpcTracer::enabled(),
-        }
-    }
-}
-
 /// Return the first responsive local Docker API socket.
 #[must_use]
 pub fn detect_socket() -> Option<PathBuf> {
@@ -925,6 +964,10 @@ impl DockerComputeDriver {
         network_trust: Option<NetworkSupervisorTrustBundle>,
     ) -> CoreResult<Self> {
         docker_config.validate_configuration(gateway_bind_address)?;
+        let path = docker_config
+            .required_sandbox_runtime_path()
+            .map_err(Error::config)?;
+        let sandbox_binary = Arc::new(load_sandbox_binary(path).await?);
         let socket_path = docker_config
             .socket_path
             .clone()
@@ -988,8 +1031,7 @@ impl DockerComputeDriver {
             .supervisor_image
             .clone()
             .unwrap_or_else(openshell_core::config::default_supervisor_image);
-        let supervisor_image_id =
-            ensure_runtime_image(&docker, &supervisor_image, "supervisor").await?;
+        let supervisor_image_id = ensure_supervisor_image(&docker, &supervisor_image).await?;
         let host_gateway_ip = if let Some(ip) = docker_config.host_gateway_ip {
             Some(validate_docker_host_gateway_ip(
                 ip,
@@ -1004,32 +1046,35 @@ impl DockerComputeDriver {
         } else {
             docker_supervisor_host_address(&supervisor_grpc_endpoint)
         };
-        let sandbox_binary = if let Some(path) = docker_config.supervisor_bin.as_deref() {
-            validate_linux_elf_binary(path).map_err(Error::config)?;
-            Arc::new(tokio::fs::read(path).await.map_err(|error| {
-                Error::config(format!(
-                    "failed to read trusted sandbox binary '{}': {error}",
-                    path.display()
-                ))
-            })?)
-        } else {
-            let sandbox_runtime_image = docker_config
-                .sandbox_runtime_image
-                .clone()
-                .unwrap_or_else(openshell_core::config::default_sandbox_runtime_image);
-            let sandbox_runtime_image_id =
-                ensure_runtime_image(&docker, &sandbox_runtime_image, "sandbox runtime").await?;
-            Arc::new(
-                extract_sandbox_binary_bytes(&docker, &sandbox_runtime_image_id)
-                    .await
-                    .map_err(|error| {
-                        Error::config(format!(
-                            "failed to load trusted sandbox binary from Docker image '{sandbox_runtime_image}': {error}"
-                        ))
-                    })?,
-            )
-        };
         let guest_tls = docker_guest_tls_paths(&docker_config)?;
+        let shared_supervisor = if docker_config.supervisor_network_mode
+            == DockerSupervisorNetworkMode::Bridge
+        {
+            if docker_config.shared_supervisor.is_some() {
+                info!(
+                    "Docker supervisor_network_mode=bridge requires a dedicated bridge supervisor container; disabling shared supervision"
+                );
+            }
+            None
+        } else if let Some(shared) = docker_config.shared_supervisor.clone() {
+            if verify_docker_shared_control_dir_access(
+                &docker,
+                &supervisor_image_id,
+                &docker_config.sandbox_label,
+                shared.as_ref(),
+            )
+            .await
+            {
+                Some(shared)
+            } else {
+                warn!(
+                    "Docker daemon cannot access the gateway's shared control directory; falling back to dedicated per-sandbox supervisor containers"
+                );
+                None
+            }
+        } else {
+            None
+        };
         let driver = Self {
             docker: Arc::new(docker),
             config: DockerDriverRuntimeConfig {
@@ -1067,6 +1112,7 @@ impl DockerComputeDriver {
                     .clone(),
                 app_armor_profile: docker_config.app_armor_profile.clone(),
                 network_trust,
+                shared_supervisor,
             },
             events: broadcast::channel(WATCH_BUFFER).0,
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -1305,7 +1351,117 @@ impl DockerComputeDriver {
         );
         Ok(())
     }
+}
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DockerControlTransport {
+    DedicatedVolume,
+    SharedBind,
+}
+
+impl DockerComputeDriver {
+    /// Whether this driver instance is actively placing new sandboxes on a
+    /// shared supervisor rather than spawning dedicated supervisor containers.
+    pub fn uses_shared_supervisor(&self) -> bool {
+        self.config.shared_supervisor.is_some()
+    }
+
+    fn is_shared_control_mount(
+        &self,
+        sandbox_id: &str,
+        mount: &bollard::models::MountPoint,
+    ) -> bool {
+        let Some(shared) = self.config.shared_supervisor.as_deref() else {
+            return false;
+        };
+        mount.destination.as_deref() == Some(BOUNDARY_CONTROL_MOUNT_PATH)
+            && mount.rw == Some(false)
+            && shared.socket_dir(sandbox_id).is_ok_and(|dir| {
+                mount.source.as_deref() == Some(dir.display().to_string().as_str())
+            })
+    }
+
+    fn control_transport_for_container(
+        &self,
+        sandbox_id: &str,
+        container: &bollard::models::ContainerInspectResponse,
+    ) -> Result<DockerControlTransport, Status> {
+        let has_shared_label = container
+            .config
+            .as_ref()
+            .and_then(|config| config.labels.as_ref())
+            .and_then(|labels| labels.get(LABEL_SHARED_SUPERVISOR))
+            .is_some_and(|value| value == "true");
+        let control_mount = container
+            .mounts
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|mount| mount.destination.as_deref() == Some(BOUNDARY_CONTROL_MOUNT_PATH));
+
+        match control_mount {
+            Some(mount) if mount.typ == Some(bollard::models::MountPointTypeEnum::VOLUME) => {
+                let expected = docker_control_volume_name_by_id(sandbox_id, &self.config);
+                if mount.name.as_deref() == Some(expected.as_str()) {
+                    Ok(DockerControlTransport::DedicatedVolume)
+                } else {
+                    Err(Status::failed_precondition(
+                        "Docker sandbox control volume does not match this sandbox",
+                    ))
+                }
+            }
+            Some(mount)
+                if mount.typ == Some(bollard::models::MountPointTypeEnum::BIND)
+                    && mount.rw == Some(false) =>
+            {
+                if self.is_shared_control_mount(sandbox_id, mount) {
+                    Ok(DockerControlTransport::SharedBind)
+                } else if self.config.shared_supervisor.is_none()
+                    && (has_shared_label
+                        || {
+                            #[cfg(unix)]
+                            {
+                                openshell_container_runtime::shared_supervisor::default_shared_socket_dir(
+                                sandbox_id,
+                            )
+                            .is_ok_and(|dir| {
+                                mount.source.as_deref()
+                                    == Some(dir.display().to_string().as_str())
+                            })
+                            }
+                            #[cfg(not(unix))]
+                            {
+                                false
+                            }
+                        })
+                {
+                    Err(Status::failed_precondition(
+                        "Docker sandbox was provisioned for shared supervision and cannot start in dedicated supervisor mode; re-enable shared supervision or recreate the sandbox",
+                    ))
+                } else {
+                    Err(Status::failed_precondition(
+                        "Docker sandbox control bind mount does not match the active shared supervisor",
+                    ))
+                }
+            }
+            Some(_) => Err(Status::failed_precondition(
+                "Docker sandbox has an unadmitted control mount",
+            )),
+            None if has_shared_label => {
+                if self.config.shared_supervisor.is_some() {
+                    Ok(DockerControlTransport::SharedBind)
+                } else {
+                    Err(Status::failed_precondition(
+                        "Docker sandbox was provisioned for shared supervision and cannot start in dedicated supervisor mode; re-enable shared supervision or recreate the sandbox",
+                    ))
+                }
+            }
+            None => Ok(DockerControlTransport::DedicatedVolume),
+        }
+    }
+}
+
+impl DockerComputeDriver {
     async fn admit_container_resources(
         &self,
         container: &bollard::models::ContainerInspectResponse,
@@ -1411,6 +1567,9 @@ impl DockerComputeDriver {
                     }
                 }
                 Some(bollard::models::MountPointTypeEnum::TMPFS) => {}
+                // The driver-owned socket directory of the shared supervisor.
+                Some(bollard::models::MountPointTypeEnum::BIND)
+                    if self.is_shared_control_mount(sandbox_id, mount) => {}
                 _ => self
                     .config
                     .resource_admission
@@ -1487,22 +1646,20 @@ impl DockerComputeDriver {
             })?;
 
         let result = async {
-            let passwd =
-                download_path_from_container(&self.docker, &container_name, "/etc/passwd", true)
-                    .await
-                    .map_err(|error| {
-                        Status::failed_precondition(format!(
-                            "read immutable image /etc/passwd for workload identity: {error}"
-                        ))
-                    })?;
-            let group =
-                download_path_from_container(&self.docker, &container_name, "/etc/group", true)
-                    .await
-                    .map_err(|error| {
-                        Status::failed_precondition(format!(
-                            "read immutable image /etc/group for workload identity: {error}"
-                        ))
-                    })?;
+            let passwd = download_path_from_container(&self.docker, &container_name, "/etc/passwd")
+                .await
+                .map_err(|error| {
+                    Status::failed_precondition(format!(
+                        "read immutable image /etc/passwd for workload identity: {error}"
+                    ))
+                })?;
+            let group = download_path_from_container(&self.docker, &container_name, "/etc/group")
+                .await
+                .map_err(|error| {
+                    Status::failed_precondition(format!(
+                        "read immutable image /etc/group for workload identity: {error}"
+                    ))
+                })?;
             resolve_docker_identity_from_accounts(sandbox, image, &passwd, &group)
         }
         .await;
@@ -1992,10 +2149,16 @@ impl DockerComputeDriver {
         }
         self.clear_runtime_failure(&sandbox.id).await;
         let failure_context = self.control_failure_context(sandbox.clone(), created.id.clone());
+        let control_transport = if self.config.shared_supervisor.is_some() {
+            DockerControlTransport::SharedBind
+        } else {
+            DockerControlTransport::DedicatedVolume
+        };
         let control = match spawn_docker_control_process(
             &self.docker,
             sandbox,
             &self.config,
+            control_transport,
             failure_context,
         )
         .await
@@ -2049,13 +2212,19 @@ impl DockerComputeDriver {
     }
 
     async fn replace_control_process(&self, sandbox_id: &str, process: DockerControlProcess) {
+        let is_shared = matches!(process, DockerControlProcess::Shared { .. });
         let previous = self
             .control_processes
             .lock()
             .await
             .insert(sandbox_id.to_string(), process);
         if let Some(previous) = previous {
-            stop_docker_control_process(previous).await;
+            // `SharedSupervisor::launch` already atomically superseded any
+            // previous shared route for this sandbox; withdrawing `previous`
+            // here would withdraw the newly placed generation.
+            if !(is_shared && matches!(previous, DockerControlProcess::Shared { .. })) {
+                stop_docker_control_process(previous).await;
+            }
         }
     }
 
@@ -2114,6 +2283,8 @@ impl DockerComputeDriver {
         let process = self.control_processes.lock().await.remove(sandbox_id);
         if let Some(process) = process {
             stop_docker_control_process(process).await;
+        } else if let Some(shared) = self.config.shared_supervisor.as_deref() {
+            shared.withdraw(sandbox_id);
         }
     }
 
@@ -2289,6 +2460,7 @@ impl DockerComputeDriver {
     async fn ensure_control_process_for_container(
         &self,
         container: &ContainerSummary,
+        control_transport: DockerControlTransport,
     ) -> Result<(), Status> {
         let Some(sandbox) = sandbox_from_container_summary(container) else {
             return Err(Status::internal(
@@ -2298,7 +2470,7 @@ impl DockerComputeDriver {
         let stale = {
             let mut processes = self.control_processes.lock().await;
             match processes.get(&sandbox.id) {
-                Some(process) if !process.task.is_finished() => return Ok(()),
+                Some(process) if process.is_active() => return Ok(()),
                 Some(_) => processes.remove(&sandbox.id),
                 None => None,
             }
@@ -2332,6 +2504,7 @@ impl DockerComputeDriver {
             &self.docker,
             &sandbox,
             &self.config,
+            control_transport,
             failure_context.clone(),
         )
         .await
@@ -2619,8 +2792,15 @@ impl DockerComputeDriver {
             .await
             .map_err(|error| internal_status("inspect Docker sandbox outer fence", error))?;
         validate_docker_outer_fence(&inspected)?;
+        let resolved_sandbox_id = container
+            .labels
+            .as_ref()
+            .and_then(|labels| labels.get(LABEL_SANDBOX_ID))
+            .map_or(sandbox_id, String::as_str);
+        let control_transport =
+            self.control_transport_for_container(resolved_sandbox_id, &inspected)?;
         self.admit_container_resources(&inspected).await?;
-        let state = container.state.unwrap_or(ContainerSummaryStateEnum::EMPTY);
+        let mut state = container.state.unwrap_or(ContainerSummaryStateEnum::EMPTY);
         let validation = if container_state_needs_start(state) && !launch_authentication.is_empty()
         {
             image_update::LaunchValidation::BeforeStoppedRotation
@@ -2633,7 +2813,7 @@ impl DockerComputeDriver {
             &inspected,
             validation,
         )?;
-        let previous_finished_at = if state == ContainerSummaryStateEnum::EXITED {
+        let mut previous_finished_at = if state == ContainerSummaryStateEnum::EXITED {
             inspected
                 .state
                 .as_ref()
@@ -2643,11 +2823,25 @@ impl DockerComputeDriver {
             None
         };
         drop(inspected);
-        let resolved_sandbox_id = container
-            .labels
-            .as_ref()
-            .and_then(|labels| labels.get(LABEL_SANDBOX_ID))
-            .map_or(sandbox_id, String::as_str);
+        if state == ContainerSummaryStateEnum::RUNNING && !launch_authentication.is_empty() {
+            match Box::pin(self.stop_retained_workload_for_new_session(
+                &container,
+                control_transport,
+                &target,
+                resolved_sandbox_id,
+                generation,
+                launch_authentication,
+            ))
+            .await?
+            {
+                RetainedWorkload::SameSession => {}
+                RetainedWorkload::Missing => return Ok(false),
+                RetainedWorkload::Stopped { finished_at } => {
+                    previous_finished_at = finished_at;
+                    state = ContainerSummaryStateEnum::EXITED;
+                }
+            }
+        }
         // No destination-trust gating here: the trusted supervisor container
         // is re-created from the gateway's current configuration on every
         // start (see `ensure_control_process_for_container`), so stop/start
@@ -2657,7 +2851,7 @@ impl DockerComputeDriver {
             adopt_or_verify_docker_start_generation(resolved_sandbox_id, &self.config, generation)
                 .await?;
             if launch_authentication.is_empty() {
-                self.ensure_control_process_for_container(&container)
+                self.ensure_control_process_for_container(&container, control_transport)
                     .await?;
                 return Ok(true);
             }
@@ -2672,7 +2866,7 @@ impl DockerComputeDriver {
                 launch_authentication,
             )
             .await?;
-            self.ensure_control_process_for_container(&container)
+            self.ensure_control_process_for_container(&container, control_transport)
                 .await?;
             return Ok(true);
         }
@@ -2768,9 +2962,124 @@ impl DockerComputeDriver {
         }
         adopt_or_verify_docker_start_generation(resolved_sandbox_id, &self.config, generation)
             .await?;
-        self.ensure_control_process_for_container(&container)
+        self.ensure_control_process_for_container(&container, control_transport)
             .await?;
         Ok(true)
+    }
+
+    /// A main-process exit can retain the running workload container. A start
+    /// for a new runtime session stops it so the stopped-start path rotates
+    /// both protocol peers; a same-session reconnect leaves it running.
+    async fn stop_retained_workload_for_new_session(
+        &self,
+        container: &ContainerSummary,
+        control_transport: DockerControlTransport,
+        target: &str,
+        sandbox_id: &str,
+        generation: &openshell_core::sandbox_generation::SandboxGenerationId,
+        launch_authentication: &[u8],
+    ) -> Result<RetainedWorkload, Status> {
+        let authentication = decode_docker_launch_authentication(launch_authentication)?;
+        if authentication.supervisor.runtime_generation != *generation {
+            return Err(Status::invalid_argument(
+                "Docker launch authentication does not match requested generation",
+            ));
+        }
+        let descriptor = read_docker_runtime_descriptor(sandbox_id, &self.config)
+            .await?
+            .ok_or_else(|| Status::failed_precondition("Docker runtime descriptor is missing"))?;
+        if descriptor.session_id == authentication.supervisor.session_id
+            && descriptor.generation == authentication.supervisor.runtime_generation.as_str()
+        {
+            return Ok(RetainedWorkload::SameSession);
+        }
+        let bootstrap: BoundaryConfig = serde_json::from_slice(
+            &tokio::fs::read(
+                docker_boundary_state_dir_by_id(sandbox_id, &self.config)?
+                    .join(BOUNDARY_CONFIG_FILE),
+            )
+            .await
+            .map_err(|error| {
+                Status::failed_precondition(format!("read Docker bootstrap for restart: {error}"))
+            })?,
+        )
+        .map_err(|error| {
+            Status::failed_precondition(format!("decode Docker bootstrap for restart: {error}"))
+        })?;
+        if authentication.supervisor.auth_epoch <= bootstrap.auth_epoch {
+            return Err(Status::failed_precondition(
+                "new Docker runtime session requires a newer authentication epoch",
+            ));
+        }
+
+        info!(%sandbox_id, "Stopping retained Docker workload for new runtime session");
+        self.stop_control_process(sandbox_id).await;
+        let stopped = match self.stop_workload_and_confirm(target).await {
+            Ok(Some(stopped)) => stopped,
+            Ok(None) => return Ok(RetainedWorkload::Missing),
+            Err(error) => {
+                // The workload may still be running; keep it reachable.
+                if let Err(restore) = self
+                    .ensure_control_process_for_container(container, control_transport)
+                    .await
+                {
+                    warn!(%sandbox_id, error = %restore, "Failed to restore Docker supervisor after retained workload stop failed");
+                }
+                return Err(error);
+            }
+        };
+        image_update::validate_committed_resource(
+            &self.config,
+            sandbox_id,
+            &stopped,
+            image_update::LaunchValidation::BeforeStoppedRotation,
+        )?;
+        Ok(RetainedWorkload::Stopped {
+            finished_at: stopped.state.and_then(|state| state.finished_at),
+        })
+    }
+
+    /// Returns `None` when the container no longer exists.
+    async fn stop_workload_and_confirm(
+        &self,
+        target: &str,
+    ) -> Result<Option<bollard::models::ContainerInspectResponse>, Status> {
+        match self
+            .docker
+            .stop_container(
+                target,
+                Some(
+                    StopContainerOptionsBuilder::default()
+                        .t(docker_stop_timeout_secs(self.config.stop_timeout_secs))
+                        .build(),
+                ),
+            )
+            .await
+        {
+            Ok(()) => {}
+            Err(error) if is_not_modified_error(&error) => {}
+            Err(error) if is_not_found_error(&error) => return Ok(None),
+            Err(error) => {
+                return Err(internal_status(
+                    "stop Docker sandbox for new runtime session",
+                    error,
+                ));
+            }
+        }
+        let stopped = self
+            .docker
+            .inspect_container(target, None)
+            .await
+            .map_err(|error| internal_status("inspect stopped Docker sandbox", error))?;
+        let is_stopped = stopped.state.as_ref().is_some_and(|state| {
+            state.status == Some(ContainerStateStatusEnum::EXITED) && state.running == Some(false)
+        });
+        if !is_stopped {
+            return Err(Status::failed_precondition(
+                "Docker sandbox must be stopped before rotating runtime authentication",
+            ));
+        }
+        Ok(Some(stopped))
     }
 
     async fn reserve_pending_sandbox(&self, sandbox: &DriverSandbox) -> Result<(), Status> {
@@ -3259,168 +3568,6 @@ fn validate_docker_outer_fence(
     Ok(())
 }
 #[tonic::async_trait]
-impl ComputeDriver for ComputeDriverService {
-    type WatchSandboxesStream = WatchStream;
-
-    async fn authenticate_sandbox(
-        &self,
-        request: Request<openshell_core::proto::compute::v1::AuthenticateSandboxRequest>,
-    ) -> Result<Response<openshell_core::proto::compute::v1::AuthenticateSandboxResponse>, Status>
-    {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::AUTHENTICATE_SANDBOX,
-                ComputeDriver::authenticate_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn get_capabilities(
-        &self,
-        request: Request<GetCapabilitiesRequest>,
-    ) -> Result<Response<GetCapabilitiesResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::GET_CAPABILITIES,
-                ComputeDriver::get_capabilities(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn validate_sandbox_create(
-        &self,
-        request: Request<ValidateSandboxCreateRequest>,
-    ) -> Result<Response<ValidateSandboxCreateResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::VALIDATE_SANDBOX_CREATE,
-                ComputeDriver::validate_sandbox_create(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn get_sandbox(
-        &self,
-        request: Request<GetSandboxRequest>,
-    ) -> Result<Response<GetSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::GET_SANDBOX,
-                ComputeDriver::get_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn list_sandboxes(
-        &self,
-        request: Request<ListSandboxesRequest>,
-    ) -> Result<Response<ListSandboxesResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::LIST_SANDBOXES,
-                ComputeDriver::list_sandboxes(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn create_sandbox(
-        &self,
-        request: Request<CreateSandboxRequest>,
-    ) -> Result<Response<CreateSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::CREATE_SANDBOX,
-                ComputeDriver::create_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn suspend_sandbox(
-        &self,
-        _request: Request<SuspendSandboxRequest>,
-    ) -> Result<Response<SuspendSandboxResponse>, Status> {
-        Err(Status::unimplemented(
-            "the Docker compute driver does not support sandbox suspend",
-        ))
-    }
-
-    async fn stop_sandbox(
-        &self,
-        request: Request<StopSandboxRequest>,
-    ) -> Result<Response<StopSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::STOP_SANDBOX,
-                ComputeDriver::stop_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn start_sandbox(
-        &self,
-        request: Request<StartSandboxRequest>,
-    ) -> Result<Response<StartSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::START_SANDBOX,
-                ComputeDriver::start_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn delete_sandbox(
-        &self,
-        request: Request<DeleteSandboxRequest>,
-    ) -> Result<Response<DeleteSandboxResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::DELETE_SANDBOX,
-                ComputeDriver::delete_sandbox(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn watch_sandboxes(
-        &self,
-        request: Request<WatchSandboxesRequest>,
-    ) -> Result<Response<Self::WatchSandboxesStream>, Status> {
-        let create_stream = async {
-            ComputeDriver::watch_sandboxes(&self.driver, request)
-                .await
-                .map(Response::into_inner)
-        };
-        self.rpc_tracer
-            .trace_stream(openshell_otel::rpc::WATCH_SANDBOXES, create_stream)
-            .await
-            .map(Response::new)
-    }
-
-    async fn ensure_workspace(
-        &self,
-        request: Request<EnsureWorkspaceRequest>,
-    ) -> Result<Response<EnsureWorkspaceResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::ENSURE_WORKSPACE,
-                ComputeDriver::ensure_workspace(&self.driver, request),
-            )
-            .await
-    }
-
-    async fn delete_workspace(
-        &self,
-        request: Request<DeleteWorkspaceRequest>,
-    ) -> Result<Response<DeleteWorkspaceResponse>, Status> {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::DELETE_WORKSPACE,
-                ComputeDriver::delete_workspace(&self.driver, request),
-            )
-            .await
-    }
-}
-
-#[tonic::async_trait]
 impl openshell_core::compute::ComputeDriver for DockerComputeDriver {
     async fn update_sandbox_configuration(
         &self,
@@ -3438,7 +3585,7 @@ impl openshell_core::compute::ComputeDriver for DockerComputeDriver {
 }
 
 #[tonic::async_trait]
-impl openshell_core::compute::ComputeDriver for ComputeDriverService {
+impl openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdates for DockerComputeDriver {
     async fn update_sandbox_configuration(
         &self,
         request: Request<openshell_core::proto::compute::v1::UpdateSandboxConfigurationRequest>,
@@ -3446,23 +3593,6 @@ impl openshell_core::compute::ComputeDriver for ComputeDriverService {
         Response<openshell_core::proto::compute::v1::UpdateSandboxConfigurationResponse>,
         Status,
     > {
-        self.rpc_tracer
-            .trace(
-                openshell_otel::rpc::UPDATE_SANDBOX_CONFIGURATION,
-                openshell_core::compute::ComputeDriver::update_sandbox_configuration(
-                    &self.driver,
-                    request,
-                ),
-            )
-            .await
-    }
-}
-
-#[tonic::async_trait]
-impl openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdates for ComputeDriverService {
-    async fn update_sandbox_configuration(
-        &self, request: Request<openshell_core::proto::compute::v1::UpdateSandboxConfigurationRequest>,
-    ) -> Result<Response<openshell_core::proto::compute::v1::UpdateSandboxConfigurationResponse>, Status> {
         openshell_core::compute::ComputeDriver::update_sandbox_configuration(self, request).await
     }
 }
@@ -4382,11 +4512,11 @@ async fn create_docker_channel_volume(
     config: &DockerDriverRuntimeConfig,
     create: bool,
 ) -> Result<(), Status> {
-    let names = [
-        docker_channel_volume_name(sandbox, config),
-        docker_supervisor_volume_name(sandbox, config),
-        docker_control_volume_name_by_id(&sandbox.id, config),
-    ];
+    let mut names = vec![docker_channel_volume_name(sandbox, config)];
+    if config.shared_supervisor.is_none() {
+        names.push(docker_supervisor_volume_name(sandbox, config));
+        names.push(docker_control_volume_name_by_id(&sandbox.id, config));
+    }
     for (index, name) in names.iter().enumerate() {
         if let Err(error) =
             create_docker_runtime_volume(docker, sandbox, config, name.clone(), create).await
@@ -5569,8 +5699,17 @@ async fn spawn_docker_control_process(
     docker: &Docker,
     sandbox: &DriverSandbox,
     config: &DockerDriverRuntimeConfig,
+    control_transport: DockerControlTransport,
     failure_context: DockerRuntimeFailureContext,
 ) -> Result<DockerControlProcess, Status> {
+    if control_transport == DockerControlTransport::SharedBind {
+        let shared = config.shared_supervisor.clone().ok_or_else(|| {
+            Status::failed_precondition(
+                "Docker sandbox was provisioned for shared supervision and cannot start in dedicated supervisor mode; re-enable shared supervision or recreate the sandbox",
+            )
+        })?;
+        return shared::launch(shared, sandbox, config).await;
+    }
     // This is the last gateway-side check before the trusted container gets a
     // bind mount. It catches replacement/tamper after workload preparation
     // without ever exposing the artifact to that workload.
@@ -5860,7 +5999,7 @@ async fn spawn_docker_control_process(
             },
         }
     });
-    let process = DockerControlProcess {
+    let process = DockerControlProcess::Dedicated {
         shutdown: Some(shutdown),
         intentional_shutdown,
         task,
@@ -6126,12 +6265,26 @@ async fn handle_docker_runtime_failure(
     }
 }
 
-async fn stop_docker_control_process(mut process: DockerControlProcess) {
-    process.intentional_shutdown.store(true, Ordering::Release);
-    if let Some(shutdown) = process.shutdown.take() {
-        let _ = shutdown.send(());
+async fn stop_docker_control_process(process: DockerControlProcess) {
+    match process {
+        DockerControlProcess::Dedicated {
+            mut shutdown,
+            intentional_shutdown,
+            task,
+        } => {
+            intentional_shutdown.store(true, Ordering::Release);
+            if let Some(shutdown) = shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            let _ = task.await;
+        }
+        DockerControlProcess::Shared {
+            supervisor,
+            sandbox_id,
+        } => {
+            supervisor.withdraw(&sandbox_id);
+        }
     }
-    let _ = process.task.await;
 }
 
 // Failed or interrupted creation can leave a retained workspace. Keep its
@@ -6156,6 +6309,17 @@ fn cleanup_docker_boundary_state(sandbox: &DriverSandbox, config: &DockerDriverR
 }
 
 fn cleanup_docker_boundary_state_by_id(sandbox_id: &str, config: &DockerDriverRuntimeConfig) {
+    if let Some(shared) = config.shared_supervisor.as_deref() {
+        shared.forget(sandbox_id);
+    } else {
+        #[cfg(unix)]
+        if let Ok(dir) =
+            openshell_container_runtime::shared_supervisor::default_shared_socket_dir(sandbox_id)
+            && openshell_container_runtime::shared_supervisor::validate_owned_dir(&dir).is_ok()
+        {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
     let Ok(directory) = docker_boundary_state_dir_by_id(sandbox_id, config) else {
         return;
     };
@@ -6428,17 +6592,30 @@ fn build_container_create_body_for_image(
         ..Default::default()
     });
     // The runtime only dials the supervisor-owned socket; it never writes here.
-    user_mounts.push(Mount {
-        target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
-        source: Some(docker_control_volume_name_by_id(&sandbox.id, config)),
-        typ: Some(MountTypeEnum::VOLUME),
-        read_only: Some(true),
-        volume_options: Some(MountVolumeOptions {
-            no_copy: Some(true),
+    if let Some(shared) = config.shared_supervisor.as_deref() {
+        let socket_dir = shared
+            .prepare_socket_dir(&sandbox.id)
+            .map_err(shared::status_from_shared_error)?;
+        user_mounts.push(Mount {
+            target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+            source: Some(socket_dir.display().to_string()),
+            typ: Some(MountTypeEnum::BIND),
+            read_only: Some(true),
             ..Default::default()
-        }),
-        ..Default::default()
-    });
+        });
+    } else {
+        user_mounts.push(Mount {
+            target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+            source: Some(docker_control_volume_name_by_id(&sandbox.id, config)),
+            typ: Some(MountTypeEnum::VOLUME),
+            read_only: Some(true),
+            volume_options: Some(MountVolumeOptions {
+                no_copy: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
 
     let user_bind_strings = docker_driver_bind_strings(driver_config)?;
     let device_requests = gpu_device_ids.map(|device_ids| {
@@ -6449,6 +6626,9 @@ fn build_container_create_body_for_image(
         }]
     });
     let mut labels = template.labels.clone();
+    if config.shared_supervisor.is_some() {
+        labels.insert(LABEL_SHARED_SUPERVISOR.to_string(), "true".to_string());
+    }
     // Persistence is recorded in protected driver state, never inferred from
     // or published over caller-owned template labels.
     labels.insert(
@@ -7101,7 +7281,7 @@ fn sanitize_docker_name(value: &str) -> String {
         .to_string()
 }
 
-async fn pull_runtime_image(docker: &Docker, image: &str, role: &str) -> CoreResult<()> {
+async fn pull_supervisor_image(docker: &Docker, image: &str) -> CoreResult<()> {
     let mut stream = docker.create_image(
         Some(CreateImageOptions {
             from_image: Some(normalize_pull_reference(image).into_owned()),
@@ -7113,112 +7293,57 @@ async fn pull_runtime_image(docker: &Docker, image: &str, role: &str) -> CoreRes
     while let Some(result) = stream.next().await {
         result.map_err(|err| {
             Error::config(format!(
-                "failed to pull Docker {role} image '{image}': {err}",
+                "failed to pull Docker supervisor image '{image}': {err}",
             ))
         })?;
     }
     Ok(())
 }
 
-async fn ensure_runtime_image(docker: &Docker, image: &str, role: &str) -> CoreResult<String> {
+async fn ensure_supervisor_image(docker: &Docker, image: &str) -> CoreResult<String> {
     let local_image_present = docker.inspect_image(image).await.is_ok();
     if supervisor_image_should_refresh(image) {
-        info!(
-            image = image,
-            role, "Refreshing mutable Docker runtime image"
-        );
-        if let Err(error) = pull_runtime_image(docker, image, role).await {
+        info!(image = image, "Refreshing mutable Docker supervisor image");
+        if let Err(error) = pull_supervisor_image(docker, image).await {
             if !local_image_present {
                 return Err(error);
             }
             warn!(
                 image = image,
                 error = %error,
-                "failed to refresh mutable Docker runtime image; using the local image",
+                "failed to refresh mutable Docker supervisor image; using the local image",
             );
         }
     } else if !local_image_present {
-        pull_runtime_image(docker, image, role).await?;
+        pull_supervisor_image(docker, image).await?;
     }
     let inspect = docker.inspect_image(image).await.map_err(|error| {
         Error::config(format!(
-            "failed to inspect Docker {role} image '{image}': {error}"
+            "failed to inspect Docker supervisor image '{image}': {error}"
         ))
     })?;
     inspect.id.filter(|id| !id.is_empty()).ok_or_else(|| {
         Error::config(format!(
-            "Docker {role} image '{image}' has no immutable image ID"
+            "Docker supervisor image '{image}' has no immutable image ID"
         ))
     })
 }
 
-/// Create a short-lived container from `image`, stream out the sandbox
-/// binary as a tar archive, and return the untarred file bytes. The
-/// container is always removed, even on error paths.
-async fn extract_sandbox_binary_bytes(docker: &Docker, image: &str) -> CoreResult<Vec<u8>> {
-    let bytes =
-        extract_runtime_path_archive(docker, image, SANDBOX_RUNTIME_IMAGE_BINARY_PATH, true)
-            .await?;
-    if !bytes.starts_with(b"\x7fELF") {
-        return Err(Error::config(format!(
-            "Docker sandbox runtime image '{image}' contains an invalid sandbox binary"
-        )));
-    }
-    Ok(bytes)
-}
-
-async fn extract_runtime_path_archive(
-    docker: &Docker,
-    image: &str,
-    path: &str,
-    extract_single_file: bool,
-) -> CoreResult<Vec<u8>> {
-    let container_name = temp_extract_container_name();
-    docker
-        .create_container(
-            Some(
-                CreateContainerOptionsBuilder::default()
-                    .name(container_name.as_str())
-                    .build(),
-            ),
-            ContainerCreateBody {
-                image: Some(image.to_string()),
-                entrypoint: Some(vec![path.to_string()]),
-                cmd: Some(Vec::new()),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|err| {
-            Error::config(format!(
-                "failed to create extractor container from '{image}': {err}",
-            ))
-        })?;
-
-    // Always tear down the extractor container, even if extraction fails.
-    let result =
-        download_path_from_container(docker, &container_name, path, extract_single_file).await;
-    if let Err(remove_err) = docker
-        .remove_container(
-            &container_name,
-            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
-        )
-        .await
-    {
-        warn!(
-            container = container_name,
-            error = %remove_err,
-            "Failed to remove runtime image extractor container",
-        );
-    }
-    result
+/// Read the trusted sandbox binary from the operator's `sandbox_runtime_path`.
+async fn load_sandbox_binary(path: &Path) -> CoreResult<Vec<u8>> {
+    validate_linux_elf_binary(path).map_err(Error::config)?;
+    tokio::fs::read(path).await.map_err(|error| {
+        Error::config(format!(
+            "failed to read trusted sandbox binary '{}': {error}",
+            path.display()
+        ))
+    })
 }
 
 async fn download_path_from_container(
     docker: &Docker,
     container_name: &str,
     path: &str,
-    extract_single_file: bool,
 ) -> CoreResult<Vec<u8>> {
     let options = DownloadFromContainerOptionsBuilder::default()
         .path(path)
@@ -7229,21 +7354,17 @@ async fn download_path_from_container(
     while let Some(chunk) = stream.next().await {
         let chunk: Bytes = chunk.map_err(|err| {
             Error::config(format!(
-                "failed to read supervisor binary stream from '{container_name}': {err}",
+                "failed to read '{path}' from '{container_name}': {err}",
             ))
         })?;
         tar_bytes.extend_from_slice(&chunk);
     }
 
-    if extract_single_file {
-        extract_first_tar_entry(&tar_bytes).map_err(|err| {
-            Error::config(format!(
-                "failed to extract supervisor binary from tar archive returned by '{container_name}': {err}",
-            ))
-        })
-    } else {
-        Ok(tar_bytes)
-    }
+    extract_first_tar_entry(&tar_bytes).map_err(|err| {
+        Error::config(format!(
+            "failed to extract '{path}' from tar archive returned by '{container_name}': {err}",
+        ))
+    })
 }
 
 fn canonicalize_existing_file(path: &Path, description: &str) -> CoreResult<PathBuf> {
@@ -7374,6 +7495,117 @@ fn parse_docker_host_gateway_hosts(contents: &[u8]) -> CoreResult<IpAddr> {
     validate_docker_host_gateway_ip(*ip, DockerSupervisorNetworkMode::Bridge)
 }
 
+/// Verify that the Docker daemon shares the gateway's filesystem namespace for
+/// the shared supervisor's socket directory by bind-mounting a unique probe
+/// directory into an unstarted container and reading back a random nonce.
+async fn verify_docker_shared_control_dir_access(
+    docker: &Docker,
+    image: &str,
+    namespace: &str,
+    shared: &dyn SharedSupervisor,
+) -> bool {
+    let probe_id = format!("probe-{:032x}", rand::random::<u128>());
+    let Ok(probe_dir) = shared.prepare_socket_dir(&probe_id) else {
+        return false;
+    };
+    let nonce = format!("{:032x}", rand::random::<u128>());
+    let probe_file = probe_dir.join("probe");
+    let wrote = {
+        #[cfg(unix)]
+        {
+            use std::io::Write as _;
+            use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o644)
+                .open(&probe_file)
+                .and_then(|mut file| {
+                    file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+                    file.write_all(nonce.as_bytes())
+                })
+                .is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&probe_file, nonce.as_bytes()).is_ok()
+        }
+    };
+    if !wrote {
+        shared.forget(&probe_id);
+        return false;
+    }
+
+    let container_name = format!("{}-shared-probe", temp_extract_container_name());
+    let probe_target = format!("{BOUNDARY_CONTROL_MOUNT_PATH}/probe");
+    let body = ContainerCreateBody {
+        image: Some(image.to_string()),
+        user: Some(format!("{SUPERVISOR_UID}:{SUPERVISOR_GID}")),
+        entrypoint: Some(vec![SUPERVISOR_IMAGE_CONTROL_BINARY_PATH.to_string()]),
+        cmd: Some(vec!["--help".to_string()]),
+        labels: Some(HashMap::from([
+            (
+                LABEL_MANAGED_BY.to_string(),
+                LABEL_MANAGED_BY_VALUE.to_string(),
+            ),
+            (LABEL_SANDBOX_NAMESPACE.to_string(), namespace.to_string()),
+            (
+                LABEL_ISOLATION_ROLE.to_string(),
+                LABEL_ISOLATION_ROLE_STAGING.to_string(),
+            ),
+        ])),
+        host_config: Some(HostConfig {
+            network_mode: Some("none".to_string()),
+            cap_drop: Some(vec!["ALL".to_string()]),
+            security_opt: Some(vec!["no-new-privileges:true".to_string()]),
+            readonly_rootfs: Some(true),
+            mounts: Some(vec![Mount {
+                target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+                source: Some(probe_dir.display().to_string()),
+                typ: Some(MountTypeEnum::BIND),
+                read_only: Some(true),
+                ..Default::default()
+            }]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let verified = tokio::time::timeout(HOST_GATEWAY_CLEANUP_TIMEOUT, async {
+        docker
+            .create_container(
+                Some(
+                    CreateContainerOptionsBuilder::default()
+                        .name(container_name.as_str())
+                        .build(),
+                ),
+                body,
+            )
+            .await
+            .ok()?;
+        let bytes = download_path_from_container(docker, &container_name, &probe_target)
+            .await
+            .ok()?;
+        Some(bytes == nonce.as_bytes())
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false);
+
+    let _ = tokio::time::timeout(
+        HOST_GATEWAY_CLEANUP_TIMEOUT,
+        docker.remove_container(
+            &container_name,
+            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+        ),
+    )
+    .await;
+    shared.forget(&probe_id);
+    verified
+}
+
 /// Resolve once at driver construction; all sandbox launches reuse the cached pin.
 async fn resolve_docker_host_gateway(
     docker: &Docker,
@@ -7415,7 +7647,7 @@ async fn resolve_docker_host_gateway(
                 status.status_code
             )));
         }
-        let hosts = download_path_from_container(docker, &name, "/etc/hosts", true).await?;
+        let hosts = download_path_from_container(docker, &name, "/etc/hosts").await?;
         parse_docker_host_gateway_hosts(&hosts)
     })
     .await

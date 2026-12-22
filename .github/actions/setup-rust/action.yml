@@ -4,6 +4,9 @@ name: Setup Rust
 description: Configure Rust caches after setup-nix has prepared the development shell
 
 inputs:
+  dev-shell:
+    description: Nix development shell for the build
+    required: true
   cache-key:
     description: Rust target cache namespace
     required: true
@@ -23,8 +26,10 @@ runs:
     - name: Hash Nix development shell
       id: dev-shell
       shell: bash
+      env:
+        DEV_SHELL: ${{ inputs.dev-shell }}
       run: |
-        shell_drv=$(nix eval --raw --impure .#devShells --apply 'shells: shells.${builtins.currentSystem}.default.drvPath')
+        shell_drv=$(nix eval --raw --impure .#devShells --apply 'shells: shells.${builtins.currentSystem}.${builtins.getEnv "DEV_SHELL"}.drvPath')
         echo "hash=$(nix hash file --type sha256 --base16 "$shell_drv")" >> "$GITHUB_OUTPUT"
 
     - name: Cache Rust target and registry
@@ -35,4 +40,4 @@ runs:
         save-if: ${{ inputs.save-cache }}
         cache-on-failure: ${{ inputs.save-cache }}
         cache-bin: "false"
-        cmd-format: nix develop -c {0}
+        cmd-format: nix develop .#${{ inputs.dev-shell }} -c {0}

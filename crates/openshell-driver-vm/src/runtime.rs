@@ -4,16 +4,16 @@
 #![allow(unsafe_code)]
 
 use std::ffi::CString;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::ptr;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use crate::{embedded_runtime, ffi, procguard, rootfs};
+use crate::{procguard, rootfs};
 
 pub const VM_RUNTIME_DIR_ENV: &str = "OPENSHELL_VM_RUNTIME_DIR";
-const KRUN_INIT_PID1_ENV: &str = "KRUN_INIT_PID1=1";
 
 /// PID of the VM worker process (libkrun fork or QEMU). Zero when not running.
 /// Used by the SIGTERM/SIGINT handler to forward signals to the VM.
@@ -50,7 +50,6 @@ pub struct VmLaunchConfig {
     pub exec_path: String,
     pub args: Vec<String>,
     pub env: Vec<String>,
-    pub workdir: String,
     pub log_level: u32,
     pub console_output: PathBuf,
     pub backend: VmBackend,
@@ -71,10 +70,6 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
     if !config.mounts.is_empty() {
         return Err("virtiofs mounts are not yet supported with the QEMU backend".to_string());
     }
-    let gpu_bdf = config
-        .gpu_bdf
-        .as_deref()
-        .ok_or("gpu_bdf is required for QEMU backend")?;
     let vsock_cid = config
         .vsock_cid
         .ok_or("vsock_cid is required for QEMU backend")?;
@@ -118,10 +113,11 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
 
     let kernel_cmdline = build_kernel_cmdline(config);
 
-    let mut qemu_cmd = StdCommand::new("qemu-system-x86_64");
+    let (qemu_bin, qemu_machine) = qemu_binary_and_machine();
+    let mut qemu_cmd = StdCommand::new(qemu_bin);
     qemu_cmd
         .arg("-machine")
-        .arg("q35,accel=kvm")
+        .arg(qemu_machine)
         .arg("-cpu")
         .arg("host")
         .arg("-smp")
@@ -141,11 +137,15 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
         .arg("-device")
         .arg(format!(
             "vhost-vsock-pci,guest-cid={vsock_cid},bus=vsock_root"
-        ))
-        .arg("-device")
-        .arg("pcie-root-port,id=gpu_root,slot=2")
-        .arg("-device")
-        .arg(format!("vfio-pci,host={gpu_bdf},bus=gpu_root"))
+        ));
+    if let Some(gpu_bdf) = config.gpu_bdf.as_deref() {
+        qemu_cmd
+            .arg("-device")
+            .arg("pcie-root-port,id=gpu_root,slot=2")
+            .arg("-device")
+            .arg(format!("vfio-pci,host={gpu_bdf},bus=gpu_root"));
+    }
+    qemu_cmd
         .arg("-serial")
         .arg(format!("file:{}", config.console_output.display()));
 
@@ -232,11 +232,7 @@ fn write_guest_env_file(overlay_disk: &Path, env_vars: &[String]) -> Result<(), 
             let _ = writeln!(content, "export {key}=\"{}\"", shell_escape(value));
         }
     }
-    rootfs::write_rootfs_image_file(
-        overlay_disk,
-        "/upper/srv/openshell-env.sh",
-        content.as_bytes(),
-    )
+    rootfs::write_rootfs_image_file(overlay_disk, "/config/openshell-env.sh", content.as_bytes())
 }
 
 fn qemu_guest_env_vars(config: &VmLaunchConfig) -> Vec<String> {
@@ -258,21 +254,50 @@ fn shell_escape(s: &str) -> String {
         .replace('\r', "\\r")
 }
 
+fn qemu_binary_and_machine() -> (&'static str, &'static str) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        ("qemu-system-aarch64", "virt,accel=kvm")
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        ("qemu-system-x86_64", "q35,accel=kvm")
+    }
+}
+
+fn qemu_console_arg() -> &'static str {
+    #[cfg(target_arch = "aarch64")]
+    {
+        "console=ttyAMA0"
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        "console=ttyS0"
+    }
+}
+
 fn build_kernel_cmdline(config: &VmLaunchConfig) -> String {
-    let mut parts = vec![
-        "console=ttyS0".to_string(),
-        "root=/dev/vda".to_string(),
-        "rootfstype=ext4".to_string(),
-        "ro".to_string(),
-        "panic=-1".to_string(),
-        format!("init={}", config.exec_path),
-    ];
+    let console_and_options = match config.backend {
+        // Guest init redirects to /dev/null before it can mount any filesystems.
+        VmBackend::Libkrun => {
+            "console=hvc0 reboot=k panic_print=0 nomodule quiet no-kvmapf rootwait devtmpfs.mount=1"
+        }
+        VmBackend::Qemu => qemu_console_arg(),
+    };
+    let mut cmdline = format!(
+        "{console_and_options} root=/dev/vda rootfstype=ext4 ro panic=-1 init={}",
+        config.exec_path
+    );
 
     if config.gpu_bdf.is_some() {
-        parts.push("firmware_class.path=/lib/firmware".to_string());
+        cmdline.push_str(" firmware_class.path=/lib/firmware");
+    }
+    if config.backend == VmBackend::Qemu && !config.args.is_empty() {
+        cmdline.push_str(" -- ");
+        cmdline.push_str(&config.args.join(" "));
     }
 
-    parts.join(" ")
+    cmdline
 }
 
 /// Shared procguard cleanup callback for both libkrun and QEMU paths.
@@ -293,12 +318,7 @@ fn procguard_kill_children() {
 }
 
 fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
-    if let Some(kernel_image) = &config.kernel_image {
-        return Err(format!(
-            "selected kernel image is not supported by this VM backend: {}",
-            kernel_image.display()
-        ));
-    }
+    let kernel = validate_kernel_path(config.kernel_image.as_deref())?;
     if !config.root_disk.is_file() {
         return Err(format!(
             "root disk image not found: {}",
@@ -328,19 +348,16 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     check_kvm_access()?;
 
-    let runtime_dir = configured_runtime_dir()?;
-    validate_runtime_dir(&runtime_dir)?;
-    configure_runtime_loader_env(&runtime_dir)?;
     raise_nofile_limit();
 
-    let vm = VmContext::create(&runtime_dir, config.log_level)?;
+    let vm = VmContext::create(config.log_level)?;
+    vm.set_kernel(kernel, &build_kernel_cmdline(config))?;
     vm.set_vm_config(config.vcpus, config.mem_mib)?;
     vm.set_disks(
         &config.root_disk,
         &config.overlay_disk,
         config.image_disk.as_deref(),
     )?;
-    vm.set_workdir(&config.workdir)?;
 
     vm.disable_implicit_vsock()?;
     vm.add_vsock(0)?;
@@ -402,7 +419,7 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
 }
 
 fn libkrun_guest_env(config: &VmLaunchConfig) -> Vec<String> {
-    let mut env = if config.env.is_empty() {
+    if config.env.is_empty() {
         vec![
             "HOME=/root".to_string(),
             "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string(),
@@ -410,75 +427,18 @@ fn libkrun_guest_env(config: &VmLaunchConfig) -> Vec<String> {
         ]
     } else {
         config.env.clone()
-    };
-
-    // libkrun normally keeps /init.krun as PID 1 and forks the configured
-    // executable. OpenShell's guest init is itself an init process and ends
-    // by exec'ing the supervisor, so ask libkrun to exec it directly. Keep
-    // this driver-owned setting authoritative over sandbox image/user env.
-    env.retain(|value| !value.starts_with("KRUN_INIT_PID1="));
-    env.push(KRUN_INIT_PID1_ENV.to_string());
-    env
-}
-
-pub fn validate_runtime_dir(dir: &Path) -> Result<(), String> {
-    if !dir.is_dir() {
-        return Err(format!(
-            "VM runtime not found at {}. Run `mise run vm:setup` or set {VM_RUNTIME_DIR_ENV}",
-            dir.display()
-        ));
     }
-
-    embedded_runtime::validate_runtime_dir(dir)
-}
-
-pub fn configured_runtime_dir() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os(VM_RUNTIME_DIR_ENV) {
-        return Ok(PathBuf::from(path));
-    }
-    embedded_runtime::ensure_runtime_extracted()
 }
 
 fn qemu_runtime_dir() -> Result<PathBuf, String> {
-    configured_runtime_dir().map_err(|_| {
-        "QEMU backend requires OPENSHELL_VM_RUNTIME_DIR to be set (pointing to a directory \
-         containing vmlinux). Set the env var or run `mise run vm:setup`."
-            .to_string()
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn configure_runtime_loader_env(runtime_dir: &Path) -> Result<(), String> {
-    let existing = std::env::var_os("DYLD_FALLBACK_LIBRARY_PATH");
-    let mut paths = vec![runtime_dir.to_path_buf()];
-    if let Some(existing) = existing {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    let joined =
-        std::env::join_paths(paths).map_err(|e| format!("join DYLD_FALLBACK_LIBRARY_PATH: {e}"))?;
-    unsafe {
-        std::env::set_var("DYLD_FALLBACK_LIBRARY_PATH", joined);
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn configure_runtime_loader_env(runtime_dir: &Path) -> Result<(), String> {
-    let existing = std::env::var_os("LD_LIBRARY_PATH");
-    let mut paths = vec![runtime_dir.to_path_buf()];
-    if let Some(existing) = existing {
-        paths.extend(std::env::split_paths(&existing));
-    }
-    let joined = std::env::join_paths(paths).map_err(|e| format!("join LD_LIBRARY_PATH: {e}"))?;
-    unsafe {
-        std::env::set_var("LD_LIBRARY_PATH", joined);
-    }
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn configure_runtime_loader_env(_runtime_dir: &Path) -> Result<(), String> {
-    Ok(())
+    std::env::var_os(VM_RUNTIME_DIR_ENV)
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            format!(
+                "QEMU backend requires {VM_RUNTIME_DIR_ENV} to be set (pointing to a directory \
+                 containing vmlinux)"
+            )
+        })
 }
 
 fn raise_nofile_limit() {
@@ -494,51 +454,128 @@ fn raise_nofile_limit() {
     }
 }
 
-fn clamp_log_level(level: u32) -> u32 {
-    match level {
-        0 => ffi::KRUN_LOG_LEVEL_OFF,
-        1 => ffi::KRUN_LOG_LEVEL_ERROR,
-        2 => ffi::KRUN_LOG_LEVEL_WARN,
-        3 => ffi::KRUN_LOG_LEVEL_INFO,
-        4 => ffi::KRUN_LOG_LEVEL_DEBUG,
-        _ => ffi::KRUN_LOG_LEVEL_TRACE,
+// Values from libkrun.h; the crate keeps its own copies private.
+const KRUN_LOG_TARGET_DEFAULT: i32 = -1;
+const KRUN_LOG_LEVEL_TRACE: u32 = 5;
+const KRUN_LOG_STYLE_AUTO: u32 = 0;
+const KRUN_LOG_OPTION_NO_ENV: u32 = 1;
+// libkrun's ImageGz (4) looks for a gzip-compressed ELF inside the x86_64
+// bzImage. Keep CONFIG_KERNEL_GZIP=y in sandbox-kernels and runtime overrides.
+#[cfg(target_arch = "x86_64")]
+const KRUN_KERNEL_FORMAT: u32 = 4;
+// Raw (0) expects the uncompressed arm64 Image.
+#[cfg(target_arch = "aarch64")]
+const KRUN_KERNEL_FORMAT: u32 = 0;
+
+pub fn validate_kernel_path(path: Option<&Path>) -> Result<&Path, String> {
+    let path = path.ok_or("kernel_path is required for libkrun in [openshell.drivers.vm]")?;
+    open_kernel(path)?;
+    Ok(path)
+}
+
+pub fn open_kernel(path: &Path) -> Result<std::fs::File, String> {
+    if !path.is_file() {
+        return Err(format!(
+            "kernel_path must point to a file: {}",
+            path.display()
+        ));
     }
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("cannot read kernel_path {}: {error}", path.display()))?;
+    check_kernel_format(&file)
+        .map_err(|error| format!("invalid kernel_path {}: {error}", path.display()))?;
+    Ok(file)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn check_kernel_format(file: &std::fs::File) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind::InvalidData};
+
+    // Linux x86 boot protocol: payload_offset is relative to the protected-mode
+    // kernel, after the boot sector and setup_sects (zero historically means four).
+    let mut header = [0; 0x24c];
+    file.read_exact_at(&mut header, 0)?;
+    if &header[0x202..0x206] != b"HdrS" {
+        return Err(Error::new(InvalidData, "expected an x86_64 Linux bzImage"));
+    }
+    let setup_sects = match header[0x1f1] {
+        0 => 4,
+        n => u64::from(n),
+    };
+    let offset = u32::from_le_bytes(header[0x248..0x24c].try_into().unwrap());
+    let mut magic = [0; 3];
+    file.read_exact_at(&mut magic, (setup_sects + 1) * 512 + u64::from(offset))?;
+    if magic != [0x1f, 0x8b, 0x08] {
+        return Err(Error::new(
+            InvalidData,
+            "expected a gzip-compressed bzImage payload (CONFIG_KERNEL_GZIP=y)",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+fn check_kernel_format(file: &std::fs::File) -> std::io::Result<()> {
+    let mut magic = [0; 4];
+    file.read_exact_at(&mut magic, 0x38)?;
+    if &magic != b"ARM\x64" {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "expected an uncompressed arm64 Linux Image",
+        ));
+    }
+    Ok(())
 }
 
 struct VmContext {
-    krun: &'static ffi::LibKrun,
     ctx_id: u32,
 }
 
 impl VmContext {
-    fn create(runtime_dir: &Path, log_level: u32) -> Result<Self, String> {
-        let krun = ffi::libkrun(runtime_dir)?;
+    fn create(log_level: u32) -> Result<Self, String> {
         check(
             unsafe {
-                (krun.krun_init_log)(
-                    ffi::KRUN_LOG_TARGET_DEFAULT,
-                    clamp_log_level(log_level),
-                    ffi::KRUN_LOG_STYLE_AUTO,
-                    ffi::KRUN_LOG_OPTION_NO_ENV,
+                krun::krun_init_log(
+                    KRUN_LOG_TARGET_DEFAULT,
+                    log_level.min(KRUN_LOG_LEVEL_TRACE),
+                    KRUN_LOG_STYLE_AUTO,
+                    KRUN_LOG_OPTION_NO_ENV,
                 )
             },
             "krun_init_log",
         )?;
 
-        let ctx_id = unsafe { (krun.krun_create_ctx)() };
+        let ctx_id = krun::krun_create_ctx();
         if ctx_id < 0 {
             return Err(format!("krun_create_ctx failed with error code {ctx_id}"));
         }
 
         Ok(Self {
-            krun,
             ctx_id: ctx_id.cast_unsigned(),
         })
     }
 
+    fn set_kernel(&self, kernel_image: &Path, cmdline: &str) -> Result<(), String> {
+        let kernel_c = path_to_cstring(kernel_image)?;
+        let cmdline =
+            CString::new(cmdline).map_err(|e| format!("invalid kernel command line: {e}"))?;
+        check(
+            unsafe {
+                krun::krun_set_kernel(
+                    self.ctx_id,
+                    kernel_c.as_ptr(),
+                    KRUN_KERNEL_FORMAT,
+                    ptr::null(),
+                    cmdline.as_ptr(),
+                )
+            },
+            "krun_set_kernel",
+        )
+    }
+
     fn set_vm_config(&self, vcpus: u8, mem_mib: u32) -> Result<(), String> {
         check(
-            unsafe { (self.krun.krun_set_vm_config)(self.ctx_id, vcpus, mem_mib) },
+            krun::krun_set_vm_config(self.ctx_id, vcpus, mem_mib),
             "krun_set_vm_config",
         )
     }
@@ -553,12 +590,7 @@ impl VmContext {
         let block_id_c = CString::new("root").map_err(|e| format!("invalid block id: {e}"))?;
         check(
             unsafe {
-                (self.krun.krun_add_disk)(
-                    self.ctx_id,
-                    block_id_c.as_ptr(),
-                    root_disk_c.as_ptr(),
-                    true,
-                )
+                krun::krun_add_disk(self.ctx_id, block_id_c.as_ptr(), root_disk_c.as_ptr(), true)
             },
             "krun_add_disk",
         )?;
@@ -568,7 +600,7 @@ impl VmContext {
             CString::new("overlay").map_err(|e| format!("invalid block id: {e}"))?;
         check(
             unsafe {
-                (self.krun.krun_add_disk)(
+                krun::krun_add_disk(
                     self.ctx_id,
                     overlay_block_id_c.as_ptr(),
                     overlay_disk_c.as_ptr(),
@@ -584,7 +616,7 @@ impl VmContext {
                 CString::new("image").map_err(|e| format!("invalid image block id: {e}"))?;
             check(
                 unsafe {
-                    (self.krun.krun_add_disk)(
+                    krun::krun_add_disk(
                         self.ctx_id,
                         image_block_id_c.as_ptr(),
                         image_disk_c.as_ptr(),
@@ -595,43 +627,19 @@ impl VmContext {
             )?;
         }
 
-        let device_c =
-            CString::new("/dev/vda").map_err(|e| format!("invalid root disk device: {e}"))?;
-        let fstype_c =
-            CString::new("ext4").map_err(|e| format!("invalid root disk fstype: {e}"))?;
-        let options_c =
-            CString::new("ro").map_err(|e| format!("invalid root disk options: {e}"))?;
-        check(
-            unsafe {
-                (self.krun.krun_set_root_disk_remount)(
-                    self.ctx_id,
-                    device_c.as_ptr(),
-                    fstype_c.as_ptr(),
-                    options_c.as_ptr(),
-                )
-            },
-            "krun_set_root_disk_remount",
-        )
-    }
-
-    fn set_workdir(&self, workdir: &str) -> Result<(), String> {
-        let workdir_c = CString::new(workdir).map_err(|e| format!("invalid workdir: {e}"))?;
-        check(
-            unsafe { (self.krun.krun_set_workdir)(self.ctx_id, workdir_c.as_ptr()) },
-            "krun_set_workdir",
-        )
+        Ok(())
     }
 
     fn disable_implicit_vsock(&self) -> Result<(), String> {
         check(
-            unsafe { (self.krun.krun_disable_implicit_vsock)(self.ctx_id) },
+            krun::krun_disable_implicit_vsock(self.ctx_id),
             "krun_disable_implicit_vsock",
         )
     }
 
     fn add_vsock(&self, tsi_features: u32) -> Result<(), String> {
         check(
-            unsafe { (self.krun.krun_add_vsock)(self.ctx_id, tsi_features) },
+            krun::krun_add_vsock(self.ctx_id, tsi_features),
             "krun_add_vsock",
         )
     }
@@ -640,7 +648,7 @@ impl VmContext {
         let socket_c = path_to_cstring(&port_map.host_socket)?;
         check(
             unsafe {
-                (self.krun.krun_add_vsock_port2)(
+                krun::krun_add_vsock_port2(
                     self.ctx_id,
                     port_map.guest_port,
                     socket_c.as_ptr(),
@@ -654,7 +662,7 @@ impl VmContext {
     fn set_console_output(&self, path: &Path) -> Result<(), String> {
         let console_c = path_to_cstring(path)?;
         check(
-            unsafe { (self.krun.krun_set_console_output)(self.ctx_id, console_c.as_ptr()) },
+            unsafe { krun::krun_set_console_output(self.ctx_id, console_c.as_ptr()) },
             "krun_set_console_output",
         )
     }
@@ -668,7 +676,7 @@ impl VmContext {
 
         check(
             unsafe {
-                (self.krun.krun_set_exec)(
+                krun::krun_set_exec(
                     self.ctx_id,
                     exec_c.as_ptr(),
                     argv_ptrs.as_ptr(),
@@ -687,12 +695,9 @@ impl VmContext {
         const SEMANTICS_SIMPLIFIED: u32 = 1;
         let tag_c = CString::new(tag).map_err(|e| format!("invalid virtiofs tag: {e}"))?;
         let path_c = path_to_cstring(host_path)?;
-        let add_virtiofs4 = *self.krun.krun_add_virtiofs4.as_ref().map_err(|err| {
-            format!("VM bind mounts need a libkrun runtime with virtiofs support: {err}")
-        })?;
         check(
             unsafe {
-                add_virtiofs4(
+                krun::krun_add_virtiofs4(
                     self.ctx_id,
                     tag_c.as_ptr(),
                     path_c.as_ptr(),
@@ -706,13 +711,13 @@ impl VmContext {
     }
 
     fn start_enter(&self) -> i32 {
-        unsafe { (self.krun.krun_start_enter)(self.ctx_id) }
+        krun::krun_start_enter(self.ctx_id)
     }
 }
 
 impl Drop for VmContext {
     fn drop(&mut self) {
-        let ret = unsafe { (self.krun.krun_free_ctx)(self.ctx_id) };
+        let ret = krun::krun_free_ctx(self.ctx_id);
         if ret < 0 {
             eprintln!(
                 "warning: krun_free_ctx({}) failed with code {ret}",
@@ -811,10 +816,9 @@ mod tests {
             kernel_image: None,
             vcpus: 2,
             mem_mib: 2048,
-            exec_path: "/srv/openshell-vm-sandbox-init.sh".to_string(),
-            args: Vec::new(),
+            exec_path: "/opt/openshell/bin/openshell-sandbox".to_string(),
+            args: vec!["vm-init".to_string()],
             env: vec!["OPENSHELL_ENDPOINT=http://10.0.128.1:8080".to_string()],
-            workdir: "/".to_string(),
             log_level: 0,
             console_output: PathBuf::from("/console.log"),
             backend: VmBackend::Qemu,
@@ -834,30 +838,53 @@ mod tests {
         assert!(env.contains(&"GPU_ENABLED=true".to_string()));
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
-    fn libkrun_guest_env_runs_guest_init_as_pid_one() {
-        let env = libkrun_guest_env(&qemu_config());
+    fn kernel_path_checks_gzip_at_the_declared_payload_offset() {
+        let kernel = tempfile::NamedTempFile::new().unwrap();
+        let mut image = [0u8; 2048];
+        image[0x1f1] = 1;
+        image[0x202..0x206].copy_from_slice(b"HdrS");
+        image[0x248..0x24c].copy_from_slice(&32u32.to_le_bytes());
+        image[768..771].copy_from_slice(b"\x1f\x8b\x08");
+        image[1056..1060].copy_from_slice(b"\x28\xb5\x2f\xfd");
+        std::fs::write(kernel.path(), image).unwrap();
 
-        assert!(env.contains(&"OPENSHELL_ENDPOINT=http://10.0.128.1:8080".to_string()));
-        assert!(env.contains(&KRUN_INIT_PID1_ENV.to_string()));
+        let error = validate_kernel_path(Some(kernel.path())).unwrap_err();
+        assert!(error.contains("gzip"), "{error}");
+
+        image[1056..1059].copy_from_slice(b"\x1f\x8b\x08");
+        std::fs::write(kernel.path(), image).unwrap();
+        validate_kernel_path(Some(kernel.path())).unwrap();
     }
 
     #[test]
-    fn libkrun_guest_env_overrides_caller_pid_one_setting() {
-        let mut config = qemu_config();
-        config.env.extend([
-            "KRUN_INIT_PID1=0".to_string(),
-            "KRUN_INIT_PID1=unexpected".to_string(),
-        ]);
+    fn libkrun_boots_guest_init_directly_from_the_read_only_root_disk() {
+        let config = VmLaunchConfig {
+            backend: VmBackend::Libkrun,
+            gpu_bdf: None,
+            ..qemu_config()
+        };
+        let cmdline = build_kernel_cmdline(&config);
+        let args: Vec<_> = cmdline.split_ascii_whitespace().collect();
 
-        let env = libkrun_guest_env(&config);
-        let pid_one_settings = env
-            .iter()
-            .filter(|value| value.starts_with("KRUN_INIT_PID1="))
-            .collect::<Vec<_>>();
+        for arg in [
+            "console=hvc0",
+            "root=/dev/vda",
+            "rootfstype=ext4",
+            "ro",
+            "devtmpfs.mount=1",
+            "init=/opt/openshell/bin/openshell-sandbox",
+        ] {
+            assert!(args.contains(&arg), "missing {arg} in {cmdline}");
+        }
+        assert!(!args.contains(&"--"));
+    }
 
-        assert_eq!(pid_one_settings.len(), 1);
-        assert_eq!(pid_one_settings[0], KRUN_INIT_PID1_ENV);
+    #[test]
+    fn libkrun_guest_env_preserves_explicit_environment() {
+        let config = qemu_config();
+        assert_eq!(libkrun_guest_env(&config), config.env);
     }
 
     #[test]
@@ -869,7 +896,6 @@ mod tests {
 
         assert!(env.contains(&"HOME=/root".to_string()));
         assert!(env.contains(&"TERM=xterm".to_string()));
-        assert!(env.contains(&KRUN_INIT_PID1_ENV.to_string()));
     }
 
     #[test]
@@ -881,6 +907,8 @@ mod tests {
         assert!(cmdline.contains(" ro"));
         assert!(!cmdline.contains("ip="));
         assert!(cmdline.contains("firmware_class.path=/lib/firmware"));
+        assert!(cmdline.contains("init=/opt/openshell/bin/openshell-sandbox"));
+        assert!(cmdline.ends_with(" -- vm-init"));
         assert!(!cmdline.contains("VM_NET_IP="));
         assert!(!cmdline.contains("VM_NET_GW="));
         assert!(!cmdline.contains("VM_NET_DNS="));
@@ -923,5 +951,18 @@ mod tests {
             &"file=/image-rootfs.ext4,if=none,format=raw,id=image,readonly=on".to_string()
         ));
         assert!(args.contains(&"virtio-blk-pci,drive=image".to_string()));
+    }
+
+    #[test]
+    fn non_gpu_qemu_cmdline_and_env_omit_gpu_settings() {
+        let mut config = qemu_config();
+        config.gpu_bdf = None;
+
+        let cmdline = build_kernel_cmdline(&config);
+        assert!(cmdline.contains(qemu_console_arg()));
+        assert!(!cmdline.contains("firmware_class.path="));
+
+        let env = qemu_guest_env_vars(&config);
+        assert!(!env.contains(&"GPU_ENABLED=true".to_string()));
     }
 }

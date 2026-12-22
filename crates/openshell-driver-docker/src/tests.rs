@@ -67,6 +67,7 @@ pub fn test_launch_authentication() -> Vec<u8> {
             traces_otlp_headers: None,
             ocsf_otlp_headers: None,
             agent_otlp_headers: None,
+            metrics: None,
             otlp_tls: Vec::new(),
             traces_otlp_tls: None,
             ocsf_otlp_tls: None,
@@ -368,6 +369,7 @@ pub fn runtime_config() -> DockerDriverRuntimeConfig {
         provider_spiffe_workload_api_socket: None,
         app_armor_profile: Some(AppArmorProfile::Unconfined),
         network_trust: None,
+        shared_supervisor: None,
     }
 }
 
@@ -723,11 +725,11 @@ async fn standalone_traced_client() -> (
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (shutdown, shutdown_rx) = oneshot::channel();
-    let service = ComputeDriverService::new(test_driver_with_config(runtime_config()));
+    let driver = test_driver_with_config(runtime_config());
     let server = tokio::spawn(async move {
         tonic::transport::Server::builder()
             .layer(openshell_otel::compute_driver_rpc_layer())
-            .add_service(ComputeDriverServer::new(service))
+            .add_service(ComputeDriverServer::new(driver))
             .serve_with_incoming_shutdown(
                 tokio_stream::wrappers::TcpListenerStream::new(listener),
                 async {
@@ -883,163 +885,6 @@ async fn control_failure_does_not_hide_a_terminal_container_exit() {
         .find(|condition| condition.r#type == "Ready")
         .expect("ready condition");
     assert_eq!(ready.reason, CONDITION_EXITED);
-}
-
-#[tokio::test]
-async fn tracing_in_process_service_preserves_the_driver_rpc_server_boundary() {
-    use opentelemetry_sdk::trace::{InMemorySpanExporterBuilder, SdkTracerProvider};
-    use tracing::{Instrument as _, instrument::WithSubscriber as _};
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    let _tracing_lock = openshell_otel_test_support::tracing_test_lock().await;
-    let gateway_exporter = InMemorySpanExporterBuilder::new().build();
-    let gateway_provider = SdkTracerProvider::builder()
-        .with_simple_exporter(gateway_exporter.clone())
-        .build();
-    let driver_exporter = InMemorySpanExporterBuilder::new().build();
-    let driver_provider = SdkTracerProvider::builder()
-        .with_simple_exporter(driver_exporter.clone())
-        .build();
-    let subscriber = tracing_subscriber::registry()
-        .with(openshell_otel::layer_excluding_target_prefixes(
-            &gateway_provider,
-            "gateway-test",
-            otel_tracing::TRACING.in_process_targets(),
-        ))
-        .with(otel_tracing::TRACING.in_process_layer(&driver_provider));
-    let service = ComputeDriverService::new_in_process(test_driver_with_config(runtime_config()));
-
-    async {
-        let gateway_span = tracing::info_span!(
-            target: "openshell_server::compute",
-            "driver",
-            otel.name = "openshell.compute.v1.ComputeDriver/GetCapabilities",
-            otel.kind = "client"
-        );
-        ComputeDriver::get_capabilities(
-            &service,
-            Request::new(GetCapabilitiesRequest {
-                gateway: Some(openshell_core::extension_protocol::gateway_metadata(
-                    openshell_core::extension_protocol::ExtensionFamily::Compute,
-                )),
-            }),
-        )
-        .instrument(gateway_span)
-        .await?;
-
-        let unrelated = tracing::info_span!(
-            target: "openshell_driver_kubernetes::compute",
-            "kubernetes.operation"
-        );
-        drop(unrelated.enter());
-        drop(unrelated);
-        let selected_backend = tracing::info_span!(
-            target: "openshell_driver_docker::compute",
-            "docker.operation"
-        );
-        drop(selected_backend.enter());
-        drop(selected_backend);
-        Ok::<_, Status>(())
-    }
-    .with_subscriber(subscriber)
-    .await
-    .expect("capabilities should succeed");
-    async {
-        let gateway_span = tracing::info_span!(
-            target: "openshell_server::compute",
-            "driver",
-            otel.name = "openshell.compute.v1.ComputeDriver/ValidateSandboxCreate",
-            otel.kind = "client"
-        );
-        ComputeDriver::validate_sandbox_create(
-            &service,
-            Request::new(ValidateSandboxCreateRequest { sandbox: None }),
-        )
-        .instrument(gateway_span)
-        .await
-    }
-    .with_subscriber(
-        tracing_subscriber::registry()
-            .with(openshell_otel::layer_excluding_target_prefixes(
-                &gateway_provider,
-                "gateway-test",
-                otel_tracing::TRACING.in_process_targets(),
-            ))
-            .with(otel_tracing::TRACING.in_process_layer(&driver_provider)),
-    )
-    .await
-    .expect_err("missing sandbox should fail");
-    gateway_provider.force_flush().unwrap();
-    driver_provider.force_flush().unwrap();
-
-    let gateway_spans = gateway_exporter.get_finished_spans().unwrap();
-    let driver_spans = driver_exporter.get_finished_spans().unwrap();
-    let client = gateway_spans
-        .iter()
-        .find(|span| span.name == "openshell.compute.v1.ComputeDriver/GetCapabilities")
-        .unwrap();
-    let server = driver_spans
-        .iter()
-        .find(|span| span.name == "openshell.compute.v1.ComputeDriver/GetCapabilities")
-        .expect("in-process server span");
-    assert_eq!(
-        server.span_context.trace_id(),
-        client.span_context.trace_id()
-    );
-    assert_eq!(server.parent_span_id, client.span_context.span_id());
-    assert_eq!(server.span_kind, opentelemetry::trace::SpanKind::Server);
-    assert!(server.attributes.iter().any(|attribute| {
-        attribute.key.as_str() == "rpc.method"
-            && attribute.value.to_string() == "openshell.compute.v1.ComputeDriver/GetCapabilities"
-    }));
-    assert!(
-        server
-            .attributes
-            .iter()
-            .all(|attribute| attribute.key.as_str() != "rpc.service"),
-        "the current RPC semantic conventions integrate the service into rpc.method"
-    );
-    assert!(server.attributes.iter().any(|attribute| {
-        attribute.key.as_str() == "rpc.response.status_code" && attribute.value.to_string() == "OK"
-    }));
-    assert!(
-        gateway_spans
-            .iter()
-            .any(|span| span.name == "kubernetes.operation"),
-        "unrelated driver targets must remain gateway spans"
-    );
-    assert!(
-        driver_spans
-            .iter()
-            .all(|span| span.name != "kubernetes.operation"),
-        "the Docker provider must not claim unrelated driver spans"
-    );
-    assert!(
-        gateway_spans
-            .iter()
-            .all(|span| span.name != "docker.operation"),
-        "the gateway provider must not claim the selected driver's backend spans"
-    );
-    assert!(
-        driver_spans
-            .iter()
-            .any(|span| span.name == "docker.operation"),
-        "the Docker provider must export backend spans from the selected driver"
-    );
-    let failed = driver_spans
-        .iter()
-        .find(|span| span.name == "openshell.compute.v1.ComputeDriver/ValidateSandboxCreate")
-        .expect("failed in-process server span");
-    assert!(matches!(
-        failed.status,
-        opentelemetry::trace::Status::Error { .. }
-    ));
-    assert!(failed.attributes.iter().any(|attribute| {
-        attribute.key.as_str() == "rpc.response.status_code"
-            && attribute.value.to_string() == "INVALID_ARGUMENT"
-    }));
-    gateway_provider.shutdown().unwrap();
-    driver_provider.shutdown().unwrap();
 }
 
 #[tokio::test]
@@ -1266,152 +1111,6 @@ async fn background_provisioning_does_not_extend_the_scheduling_span_lifetime() 
     task.abort();
     task.await
         .expect_err("the pending task should be cancelled");
-    provider.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn tracing_in_process_stream_span_lives_until_stream_failure() {
-    use opentelemetry_sdk::trace::{InMemorySpanExporterBuilder, SdkTracerProvider};
-    use tracing::instrument::WithSubscriber as _;
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    let _tracing_lock = openshell_otel_test_support::tracing_test_lock().await;
-    let exporter = InMemorySpanExporterBuilder::new().build();
-    let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
-    let subscriber =
-        tracing_subscriber::registry().with(otel_tracing::TRACING.in_process_layer(&provider));
-
-    async {
-        let span = tracing::info_span!(
-            target: otel_tracing::TRACING.in_process_target(),
-            "driver_rpc",
-            otel.name = "openshell.compute.v1.ComputeDriver/WatchSandboxes",
-            otel.kind = "server",
-            otel.status_code = tracing::field::Empty,
-            rpc.response.status_code = tracing::field::Empty,
-        );
-        let inner: WatchStream = Box::pin(futures::stream::iter([Err(Status::internal(
-            "watch failed",
-        ))]));
-        let mut stream = TracedWatchStream::new(inner, span);
-
-        provider.force_flush().unwrap();
-        assert!(
-            exporter.get_finished_spans().unwrap().is_empty(),
-            "server span must remain open while the response stream is alive"
-        );
-        stream
-            .next()
-            .await
-            .expect("stream item")
-            .expect_err("stream should fail");
-        drop(stream);
-    }
-    .with_subscriber(subscriber)
-    .await;
-    provider.force_flush().unwrap();
-
-    let spans = exporter.get_finished_spans().unwrap();
-    let span = spans
-        .iter()
-        .find(|span| span.name == "openshell.compute.v1.ComputeDriver/WatchSandboxes")
-        .expect("watch server span should be exported when the stream ends");
-    assert!(matches!(
-        span.status,
-        opentelemetry::trace::Status::Error { .. }
-    ));
-    provider.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn tracing_in_process_stream_records_ok_when_stream_completes() {
-    use opentelemetry_sdk::trace::{InMemorySpanExporterBuilder, SdkTracerProvider};
-    use tracing::instrument::WithSubscriber as _;
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    let _tracing_lock = openshell_otel_test_support::tracing_test_lock().await;
-    let exporter = InMemorySpanExporterBuilder::new().build();
-    let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
-    let subscriber =
-        tracing_subscriber::registry().with(otel_tracing::TRACING.in_process_layer(&provider));
-
-    async {
-        let span = tracing::info_span!(
-            target: otel_tracing::TRACING.in_process_target(),
-            "driver_rpc",
-            otel.name = "openshell.compute.v1.ComputeDriver/WatchSandboxes",
-            otel.kind = "server",
-            otel.status_code = tracing::field::Empty,
-            rpc.response.status_code = tracing::field::Empty,
-        );
-        let inner: WatchStream = Box::pin(futures::stream::empty());
-        let mut stream = TracedWatchStream::new(inner, span);
-
-        assert!(stream.next().await.is_none());
-        drop(stream);
-    }
-    .with_subscriber(subscriber)
-    .await;
-    provider.force_flush().unwrap();
-
-    let spans = exporter.get_finished_spans().unwrap();
-    let span = spans
-        .iter()
-        .find(|span| span.name == "openshell.compute.v1.ComputeDriver/WatchSandboxes")
-        .expect("watch server span should be exported when the stream completes");
-    assert!(span.attributes.iter().any(|attribute| {
-        attribute.key.as_str() == "rpc.response.status_code" && attribute.value.to_string() == "OK"
-    }));
-    provider.shutdown().unwrap();
-}
-
-#[tokio::test]
-async fn tracing_in_process_stream_leaves_status_unset_when_dropped() {
-    use opentelemetry_sdk::trace::{InMemorySpanExporterBuilder, SdkTracerProvider};
-    use tracing::instrument::WithSubscriber as _;
-    use tracing_subscriber::layer::SubscriberExt as _;
-
-    let _tracing_lock = openshell_otel_test_support::tracing_test_lock().await;
-    let exporter = InMemorySpanExporterBuilder::new().build();
-    let provider = SdkTracerProvider::builder()
-        .with_simple_exporter(exporter.clone())
-        .build();
-    let subscriber =
-        tracing_subscriber::registry().with(otel_tracing::TRACING.in_process_layer(&provider));
-
-    async {
-        let span = tracing::info_span!(
-            target: otel_tracing::TRACING.in_process_target(),
-            "driver_rpc",
-            otel.name = "openshell.compute.v1.ComputeDriver/WatchSandboxes",
-            otel.kind = "server",
-            otel.status_code = tracing::field::Empty,
-            rpc.response.status_code = tracing::field::Empty,
-        );
-        let inner: WatchStream = Box::pin(futures::stream::pending());
-        let stream = TracedWatchStream::new(inner, span);
-
-        drop(stream);
-    }
-    .with_subscriber(subscriber)
-    .await;
-    provider.force_flush().unwrap();
-
-    let spans = exporter.get_finished_spans().unwrap();
-    let span = spans
-        .iter()
-        .find(|span| span.name == "openshell.compute.v1.ComputeDriver/WatchSandboxes")
-        .expect("watch server span should be exported when the stream is dropped");
-    assert!(matches!(span.status, opentelemetry::trace::Status::Unset));
-    assert!(
-        span.attributes
-            .iter()
-            .all(|attribute| attribute.key.as_str() != "rpc.response.status_code")
-    );
     provider.shutdown().unwrap();
 }
 
@@ -2933,8 +2632,8 @@ fn validate_sandbox_rejects_unknown_driver_config_fields() {
 }
 
 #[test]
-fn sandbox_driver_config_rejects_trusted_runtime_image_overrides() {
-    for field in ["sandbox_runtime_image", "supervisor_image"] {
+fn sandbox_driver_config_rejects_trusted_runtime_overrides() {
+    for field in ["sandbox_runtime_path", "supervisor_image"] {
         let template = DriverSandboxTemplate {
             driver_config: Some(json_struct(serde_json::json!({
                 (field): "registry.example.com/openshell/runtime:untrusted"
@@ -2943,7 +2642,7 @@ fn sandbox_driver_config_rejects_trusted_runtime_image_overrides() {
         };
 
         let error = DockerSandboxDriverConfig::from_template(&template)
-            .expect_err("sandbox requests must not select trusted runtime images");
+            .expect_err("sandbox requests must not select trusted runtime binaries");
         assert!(error.contains("unknown field"), "{error}");
         assert!(error.contains(field), "{error}");
     }
@@ -4296,6 +3995,52 @@ fn docker_guest_tls_paths_allows_plain_http_without_tls_flags() {
 }
 
 #[test]
+fn the_sandbox_runtime_path_override_wins_over_the_table() {
+    let mut config = DockerComputeConfig {
+        sandbox_runtime_path: Some("/table/openshell-sandbox".into()),
+        ..Default::default()
+    };
+
+    config.override_sandbox_runtime_path(None);
+    config.override_sandbox_runtime_path(Some(PathBuf::new()));
+    assert_eq!(
+        config.sandbox_runtime_path,
+        Some("/table/openshell-sandbox".into()),
+        "an absent or empty override keeps the table's value"
+    );
+
+    config.override_sandbox_runtime_path(Some("/flag/openshell-sandbox".into()));
+    assert_eq!(
+        config.sandbox_runtime_path,
+        Some("/flag/openshell-sandbox".into())
+    );
+}
+
+#[tokio::test]
+async fn load_sandbox_binary_returns_the_bytes_of_a_linux_elf_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("openshell-sandbox");
+    fs::write(&path, b"\x7fELFsandbox").unwrap();
+
+    assert_eq!(load_sandbox_binary(&path).await.unwrap(), b"\x7fELFsandbox");
+}
+
+#[tokio::test]
+async fn load_sandbox_binary_rejects_a_missing_or_non_elf_file() {
+    let dir = TempDir::new().unwrap();
+    let script = dir.path().join("openshell-sandbox");
+    fs::write(&script, b"#!/bin/sh\n").unwrap();
+
+    let error = load_sandbox_binary(&script).await.unwrap_err().to_string();
+    assert!(error.contains("not a Linux ELF executable"), "{error}");
+    let error = load_sandbox_binary(&dir.path().join("absent"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("absent"), "{error}");
+}
+
+#[test]
 fn default_docker_supervisor_image_uses_quay_repo() {
     let image = openshell_core::config::default_supervisor_image();
     assert!(
@@ -4714,5 +4459,263 @@ fn normalize_pull_reference_appends_latest_only_when_untagged() {
     assert_eq!(
         normalize_pull_reference("registry:5000/team/app:v1"),
         "registry:5000/team/app:v1"
+    );
+}
+
+#[derive(Debug)]
+struct ProbeSharedSupervisor {
+    root: PathBuf,
+}
+
+impl SharedSupervisor for ProbeSharedSupervisor {
+    fn socket_dir(
+        &self,
+        sandbox_id: &str,
+    ) -> Result<PathBuf, openshell_container_runtime::shared_supervisor::SharedSupervisorError>
+    {
+        Ok(self.root.join(sandbox_id))
+    }
+
+    fn prepare_socket_dir(
+        &self,
+        sandbox_id: &str,
+    ) -> Result<PathBuf, openshell_container_runtime::shared_supervisor::SharedSupervisorError>
+    {
+        let dir = self.root.join(sandbox_id);
+        fs::create_dir_all(&dir).map_err(|error| {
+            openshell_container_runtime::shared_supervisor::SharedSupervisorError::Internal(
+                error.to_string(),
+            )
+        })?;
+        Ok(dir)
+    }
+
+    fn launch(
+        &self,
+        _launch: openshell_container_runtime::shared_supervisor::SharedLaunch,
+        _endpoint: openshell_container_runtime::shared_supervisor::SharedControlEndpoint,
+    ) -> openshell_container_runtime::shared_supervisor::SharedSupervisorFuture<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn withdraw(&self, _sandbox_id: &str) {}
+
+    fn forget(&self, _sandbox_id: &str) {}
+}
+
+#[test]
+fn control_transport_classification_preserves_dedicated_and_shared_workloads() {
+    let tmp = TempDir::new().unwrap();
+    let sandbox_id = "sb-1";
+    let shared_socket_dir = tmp.path().join(sandbox_id);
+
+    let mut shared_config = runtime_config();
+    shared_config.shared_supervisor = Some(Arc::new(ProbeSharedSupervisor {
+        root: tmp.path().to_path_buf(),
+    }));
+    let shared_driver = test_driver_with_config(shared_config);
+    let dedicated_driver = test_driver_with_config(runtime_config());
+
+    let expected_volume = docker_control_volume_name_by_id(sandbox_id, &shared_driver.config);
+    let dedicated_volume = bollard::models::ContainerInspectResponse {
+        mounts: Some(vec![bollard::models::MountPoint {
+            typ: Some(bollard::models::MountPointTypeEnum::VOLUME),
+            name: Some(expected_volume),
+            destination: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+            rw: Some(false),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    assert_eq!(
+        shared_driver
+            .control_transport_for_container(sandbox_id, &dedicated_volume)
+            .expect("retained dedicated workload resumes with dedicated transport"),
+        DockerControlTransport::DedicatedVolume
+    );
+
+    let shared_bind = bollard::models::ContainerInspectResponse {
+        config: Some(bollard::models::ContainerConfig {
+            labels: Some(HashMap::from([(
+                LABEL_SHARED_SUPERVISOR.to_string(),
+                "true".to_string(),
+            )])),
+            ..Default::default()
+        }),
+        mounts: Some(vec![bollard::models::MountPoint {
+            typ: Some(bollard::models::MountPointTypeEnum::BIND),
+            source: Some(shared_socket_dir.display().to_string()),
+            destination: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+            rw: Some(false),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    assert_eq!(
+        shared_driver
+            .control_transport_for_container(sandbox_id, &shared_bind)
+            .expect("shared workload resumes with shared transport"),
+        DockerControlTransport::SharedBind
+    );
+
+    let err = dedicated_driver
+        .control_transport_for_container(sandbox_id, &shared_bind)
+        .expect_err("retained shared workload must fail cleanly in dedicated mode");
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    assert!(err.message().contains("shared supervision"));
+
+    let writable_bind = bollard::models::ContainerInspectResponse {
+        mounts: Some(vec![bollard::models::MountPoint {
+            typ: Some(bollard::models::MountPointTypeEnum::BIND),
+            source: Some(shared_socket_dir.display().to_string()),
+            destination: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+            rw: Some(true),
+            ..Default::default()
+        }]),
+        ..Default::default()
+    };
+    let err = shared_driver
+        .control_transport_for_container(sandbox_id, &writable_bind)
+        .expect_err("writable bind mount at control path must be rejected");
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+}
+
+#[tokio::test]
+async fn verify_shared_control_dir_access_requires_matching_probe_contents() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    async fn spawn_mock_docker_archive(return_real_probe: bool) -> SocketAddr {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut bound_source: Option<PathBuf> = None;
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut raw = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let header_end = loop {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(pos + 4);
+                    }
+                };
+                let Some(header_end) = header_end else {
+                    continue;
+                };
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let content_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                while raw.len() < header_end + content_len {
+                    let n = stream.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk[..n]);
+                }
+                let first_line = headers.lines().next().unwrap_or("");
+                if first_line.starts_with("POST ") && first_line.contains("/containers/create") {
+                    if let Ok(parsed) =
+                        serde_json::from_slice::<serde_json::Value>(&raw[header_end..])
+                        && let Some(source) = parsed
+                            .pointer("/HostConfig/Mounts/0/Source")
+                            .and_then(serde_json::Value::as_str)
+                    {
+                        bound_source = Some(PathBuf::from(source));
+                    }
+                    let resp = "{\"Id\":\"probe-container-1\",\"Warnings\":[]}";
+                    let header = format!(
+                        "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        resp.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if first_line.starts_with("GET ") && first_line.contains("/archive") {
+                    let payload = if return_real_probe {
+                        bound_source
+                            .as_ref()
+                            .and_then(|dir| fs::read(dir.join("probe")).ok())
+                            .unwrap_or_default()
+                    } else {
+                        b"wrong-namespace".to_vec()
+                    };
+                    let mut tar_bytes = Vec::new();
+                    {
+                        let mut builder = tar::Builder::new(&mut tar_bytes);
+                        let mut header = tar::Header::new_gnu();
+                        header.set_size(payload.len() as u64);
+                        header.set_mode(0o444);
+                        header.set_cksum();
+                        builder
+                            .append_data(&mut header, "probe", payload.as_slice())
+                            .unwrap();
+                        builder.finish().unwrap();
+                    }
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        tar_bytes.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&tar_bytes).await;
+                } else if first_line.starts_with("DELETE ") {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            }
+        });
+        addr
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let shared = ProbeSharedSupervisor {
+        root: tmp.path().to_path_buf(),
+    };
+
+    let reachable_addr = spawn_mock_docker_archive(true).await;
+    let reachable_docker = Docker::connect_with_http(
+        &format!("http://{reachable_addr}"),
+        5,
+        bollard::API_DEFAULT_VERSION,
+    )
+    .unwrap();
+    assert!(
+        verify_docker_shared_control_dir_access(
+            &reachable_docker,
+            "probe:latest",
+            "openshell",
+            &shared,
+        )
+        .await,
+        "matching probe file should pass daemon control dir verification"
+    );
+
+    let isolated_addr = spawn_mock_docker_archive(false).await;
+    let isolated_docker = Docker::connect_with_http(
+        &format!("http://{isolated_addr}"),
+        5,
+        bollard::API_DEFAULT_VERSION,
+    )
+    .unwrap();
+    assert!(
+        !verify_docker_shared_control_dir_access(
+            &isolated_docker,
+            "probe:latest",
+            "openshell",
+            &shared,
+        )
+        .await,
+        "mismatched probe contents must trigger dedicated fallback"
     );
 }

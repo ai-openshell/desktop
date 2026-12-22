@@ -15,7 +15,7 @@ use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_driver_podman::config::settings_from_table;
 use openshell_driver_podman::driver::check_backend;
-use openshell_driver_podman::{ComputeDriverService, PodmanComputeConfig, PodmanComputeDriver};
+use openshell_driver_podman::{PodmanComputeConfig, PodmanComputeDriver};
 use openshell_driver_sdk::launch::{ConfigureRequest, Deferred, Launch, LaunchInfo};
 use openshell_driver_sdk::{GatewayContext, StartResult};
 use tonic::Status;
@@ -111,8 +111,8 @@ async fn run(
     let shutdown = launch.shutdown();
     #[cfg(unix)]
     openshell_driver_sdk::watch_parent(args.expected_peer_pid, shutdown.clone());
-    let deferred = Deferred::new(launch.configured(), |service: &ComputeDriverService| {
-        ComputeDriverServer::new(service.clone())
+    let deferred = Deferred::new(launch.configured(), |driver: &PodmanComputeDriver| {
+        ComputeDriverServer::new(driver.clone())
     });
 
     info!(socket = %args.bind_socket.display(), "Starting Podman compute driver");
@@ -138,7 +138,7 @@ async fn apply_configure(
     settings: PodmanComputeConfig,
     tracing: &openshell_otel::DeferredDriverTracing,
     request: ConfigureRequest,
-) -> Result<ComputeDriverService, Status> {
+) -> Result<PodmanComputeDriver, Status> {
     let gateway = GatewayContext::try_from(&request.gateway.clone().unwrap_or_default())?;
     if let Some(export) = openshell_driver_sdk::deferred_export_config(
         request.telemetry.as_ref(),
@@ -160,16 +160,14 @@ async fn apply_configure(
     )?;
     config.allow_driver_config = admission.allow_driver_config;
     config.resource_admission = admission.resource_admission;
-    let driver = PodmanComputeDriver::new(config, network_trust)
+    PodmanComputeDriver::new(config, network_trust)
         .await
-        .map_err(|error| Status::internal(error.to_string()))?;
-    Ok(ComputeDriverService::new(driver))
+        .map_err(|error| Status::internal(error.to_string()))
 }
 
 /// The driver configuration for `settings` and the gateway's metadata. The
 /// gateway supplies the port and the CA, which the table cannot set. The
-/// image overrides win, as the environment did when the gateway built the
-/// configuration itself.
+/// supervisor image override wins over the table.
 fn driver_config(
     mut settings: PodmanComputeConfig,
     gateway: &GatewayContext,
@@ -187,13 +185,8 @@ fn driver_config(
             "grpc_endpoint uses https:// but the gateway supplied no CA path",
         ));
     }
-    if let Some(images) = images {
-        if let Some(image) = &images.sandbox_runtime_image {
-            settings.sandbox_runtime_image.clone_from(image);
-        }
-        if let Some(image) = &images.supervisor_image {
-            settings.supervisor_image.clone_from(image);
-        }
+    if let Some(image) = images.and_then(|images| images.supervisor_image.as_ref()) {
+        settings.supervisor_image.clone_from(image);
     }
     settings.supervisor_otlp = supervisor_otlp;
     settings
@@ -255,17 +248,13 @@ mod tests {
     }
 
     #[test]
-    fn image_overrides_win_over_the_table_as_the_environment_did() {
-        let table = settings_from_table(
-            "sandbox_runtime_image = \"table-runtime\"\nsupervisor_image = \"table-supervisor\"",
-        )
-        .unwrap();
+    fn the_supervisor_image_override_wins_over_the_table() {
+        let table = settings_from_table("supervisor_image = \"table-supervisor\"").unwrap();
         let overrides = ImageOverrides {
-            sandbox_runtime_image: Some("env-runtime".to_string()),
-            supervisor_image: None,
+            supervisor_image: Some("env-supervisor".to_string()),
+            ..Default::default()
         };
         let built = build(table, &gateway(None, None), Some(&overrides)).unwrap();
-        assert_eq!(built.sandbox_runtime_image, "env-runtime");
-        assert_eq!(built.supervisor_image, "table-supervisor");
+        assert_eq!(built.supervisor_image, "env-supervisor");
     }
 }

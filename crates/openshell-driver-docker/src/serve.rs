@@ -16,7 +16,7 @@ use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_configuration_updates_server::ComputeDriverConfigurationUpdatesServer;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_driver_docker::launch::{check_backend, settings_from_table};
-use openshell_driver_docker::{ComputeDriverService, DockerComputeConfig, DockerComputeDriver};
+use openshell_driver_docker::{DockerComputeConfig, DockerComputeDriver};
 use openshell_driver_sdk::launch::{ConfigureRequest, Deferred, Launch, LaunchInfo};
 use openshell_driver_sdk::{GatewayContext, StartResult};
 use tonic::Status;
@@ -109,13 +109,13 @@ async fn run(
     let shutdown = launch.shutdown();
     #[cfg(unix)]
     openshell_driver_sdk::watch_parent(args.expected_peer_pid, shutdown.clone());
-    // One configured service backs both gRPC services.
-    let compute = Deferred::new(launch.configured(), |service: &ComputeDriverService| {
-        ComputeDriverServer::new(service.clone())
+    // One configured driver backs both gRPC services.
+    let compute = Deferred::new(launch.configured(), |driver: &DockerComputeDriver| {
+        ComputeDriverServer::new(driver.clone())
     });
     let configuration_updates =
-        Deferred::new(launch.configured(), |service: &ComputeDriverService| {
-            ComputeDriverConfigurationUpdatesServer::new(service.clone())
+        Deferred::new(launch.configured(), |driver: &DockerComputeDriver| {
+            ComputeDriverConfigurationUpdatesServer::new(driver.clone())
         });
 
     info!(socket = %args.bind_socket.display(), "Starting Docker compute driver");
@@ -143,7 +143,7 @@ async fn apply_configure(
     log_level: &str,
     tracing: &openshell_otel::DeferredDriverTracing,
     request: ConfigureRequest,
-) -> Result<ComputeDriverService, Status> {
+) -> Result<DockerComputeDriver, Status> {
     let gateway = GatewayContext::try_from(&request.gateway.clone().unwrap_or_default())?;
     if let Some(export) = openshell_driver_sdk::deferred_export_config(
         request.telemetry.as_ref(),
@@ -164,16 +164,14 @@ async fn apply_configure(
         supervisor_otlp,
         &admission,
     )?;
-    let driver = DockerComputeDriver::new(bind_address, log_level, &config, network_trust)
+    DockerComputeDriver::new(bind_address, log_level, &config, network_trust)
         .await
-        .map_err(|error| Status::internal(error.to_string()))?;
-    Ok(ComputeDriverService::new(driver))
+        .map_err(|error| Status::internal(error.to_string()))
 }
 
 /// The driver configuration for `settings` and the gateway's metadata, and
 /// the gateway's listener. The gateway supplies the CA and the admission
-/// policy, which the table cannot set. Image overrides win over the table, as
-/// the environment did when the gateway built the configuration itself.
+/// policy, which the table cannot set. The supervisor image override wins over the table.
 fn driver_config(
     mut settings: DockerComputeConfig,
     gateway: &GatewayContext,
@@ -194,13 +192,8 @@ fn driver_config(
     }
     settings.allow_driver_config = admission.allow_driver_config;
     settings.resource_admission = admission.resource_admission.clone();
-    if let Some(images) = images {
-        if let Some(image) = &images.sandbox_runtime_image {
-            settings.sandbox_runtime_image = Some(image.clone());
-        }
-        if let Some(image) = &images.supervisor_image {
-            settings.supervisor_image = Some(image.clone());
-        }
+    if let Some(image) = images.and_then(|images| images.supervisor_image.as_ref()) {
+        settings.supervisor_image = Some(image.clone());
     }
     settings.supervisor_otlp = supervisor_otlp;
     settings
@@ -293,14 +286,11 @@ mod tests {
     }
 
     #[test]
-    fn image_overrides_win_over_the_table_as_the_environment_did() {
-        let table = settings_from_table(
-            "sandbox_runtime_image = \"table-runtime\"\nsupervisor_image = \"table-supervisor\"",
-        )
-        .unwrap();
+    fn the_supervisor_image_override_wins_over_the_table() {
+        let table = settings_from_table("supervisor_image = \"table-supervisor\"").unwrap();
         let overrides = ImageOverrides {
-            sandbox_runtime_image: Some("env-runtime".to_string()),
-            supervisor_image: None,
+            supervisor_image: Some("env-supervisor".to_string()),
+            ..Default::default()
         };
         let (config, _) = build(
             table,
@@ -309,7 +299,6 @@ mod tests {
             &DriverAdmissionConfig::default(),
         )
         .unwrap();
-        assert_eq!(config.sandbox_runtime_image.as_deref(), Some("env-runtime"));
-        assert_eq!(config.supervisor_image.as_deref(), Some("table-supervisor"));
+        assert_eq!(config.supervisor_image.as_deref(), Some("env-supervisor"));
     }
 }

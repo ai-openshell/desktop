@@ -451,6 +451,7 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
                     openshell_ocsf::OcsfJsonSettings {
                         enabled: ocsf_enabled,
                     },
+                    PathBuf::from(openshell_core::sandbox_env::DEFAULT_LOG_DIR),
                 );
                 let result = Box::pin(openshell_supervisor::run_sandbox_with_backend(
                     backend_setup.as_ref(),
@@ -746,7 +747,8 @@ fn target(
             .tls
             .map(OtlpTlsMaterial::otlp_tls)
             .transpose()?
-            .unwrap_or_default(),
+            .unwrap_or_default()
+            .into(),
     };
     Ok(openshell_otel::OtlpTarget::new(config)?.with_transport(&transport))
 }

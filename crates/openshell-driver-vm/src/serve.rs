@@ -94,6 +94,10 @@ async fn run(
     tracing: openshell_otel::DeferredDriverTracing,
 ) -> Result<(), StartResult> {
     let settings = read_settings()?;
+    // This process has no supervisor of its own, so refuse to start rather than
+    // fail the first sandbox launch.
+    let host_supervisor = openshell_driver_vm::driver::require_host_supervisor_from_env()
+        .map_err(StartResult::invalid_config)?;
     // The VM driver has no backend to reach before construction, which
     // `Configure` triggers: libkrun and image preparation are used per sandbox.
 
@@ -121,7 +125,11 @@ async fn run(
             let log_level = log_level.clone();
             let tracing = tracing.clone();
             let gpu = (args.gpu, args.gpu_mem_mib, args.gpu_vcpus);
-            async move { apply_configure(settings, &log_level, gpu, &tracing, request).await }
+            let host_supervisor = host_supervisor.clone();
+            async move {
+                let driver = apply_configure(settings, &log_level, gpu, &tracing, request).await?;
+                Ok(driver.with_host_supervisor_command(host_supervisor, Vec::new()))
+            }
         },
     );
     let shutdown = launch.shutdown();
@@ -214,6 +222,7 @@ fn driver_config(
         ));
     }
     Ok(VmDriverConfig {
+        shared_supervisor: None,
         allow_driver_config: admission.allow_driver_config,
         resource_admission: admission.resource_admission,
         grpc_endpoint,
@@ -223,6 +232,8 @@ fn driver_config(
         launcher_bin: None,
         default_image: settings.default_image,
         bootstrap_image: settings.bootstrap_image,
+        kernel_path: settings.kernel_path,
+        sandbox_runtime_path: settings.sandbox_runtime_path,
         bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
         log_level: log_level.to_string(),
         krun_log_level: settings.krun_log_level,
@@ -277,6 +288,37 @@ mod tests {
             "info",
             (false, 8192, 4),
         )
+    }
+
+    #[test]
+    fn kernel_path_reaches_the_image_preparation_worker_config() {
+        let gateway = GatewayContext {
+            gateway_port: Some(8080),
+            ..Default::default()
+        };
+        let built = config(r#"kernel_path = "/guest/bzImage""#, &gateway, None).unwrap();
+        assert_eq!(
+            serde_json::to_value(built).unwrap()["kernel_path"],
+            "/guest/bzImage"
+        );
+    }
+
+    #[test]
+    fn the_sandbox_runtime_path_reaches_the_driver_config() {
+        let gateway = GatewayContext {
+            gateway_port: Some(8080),
+            ..Default::default()
+        };
+        let built = config(
+            "sandbox_runtime_path = \"/opt/openshell-sandbox\"",
+            &gateway,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            built.sandbox_runtime_path,
+            Some("/opt/openshell-sandbox".into())
+        );
     }
 
     #[test]

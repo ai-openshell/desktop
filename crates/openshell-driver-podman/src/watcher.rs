@@ -372,6 +372,13 @@ pub async fn inspect_workload(
     let Some(sandbox_id) = workload.config.labels.get(LABEL_SANDBOX_ID) else {
         return Ok(workload);
     };
+    if workload
+        .config
+        .labels
+        .contains_key(crate::isolation::LABEL_SHARED_SUPERVISOR)
+    {
+        return Ok(workload);
+    }
     let supervisor = client
         .inspect_container(&crate::isolation::supervisor_name(sandbox_id))
         .await;

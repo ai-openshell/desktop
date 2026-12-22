@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::{NonZeroI64, NonZeroU64};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use openshell_core::{AppArmorProfile, ImagePullPolicy};
 
@@ -72,10 +72,13 @@ pub struct PodmanComputeConfig {
     pub host_gateway_ip: String,
     /// Container stop timeout in seconds (SIGTERM → SIGKILL).
     pub stop_timeout_secs: u32,
-    /// OCI image containing the statically linked `openshell-sandbox` binary.
-    /// The driver extracts the binary from this image into a verified host
-    /// cache and mounts it read-only into each sandbox container.
-    pub sandbox_runtime_image: String,
+    /// Required host path to the static Linux `openshell-sandbox` binary.
+    pub sandbox_runtime_path: Option<PathBuf>,
+
+    /// Removed. This image no longer supplies the sandbox binary; use
+    /// `sandbox_runtime_path`. The key stays accepted so an existing table gets
+    /// a message that says so instead of an unknown-field error.
+    pub sandbox_runtime_image: Option<String>,
     /// OCI image containing the dynamically linked `openshell-supervisor` binary.
     pub supervisor_image: String,
     /// Host path to the CA certificate for sandbox-to-gateway TLS.
@@ -227,6 +230,12 @@ pub struct PodmanComputeConfig {
     /// Each entry is `"container_id:host_id:size"`.
     #[serde(default)]
     pub gidmap: Vec<String>,
+    /// Shared supervisor that replaces the per-sandbox supervisor container.
+    /// Set by the hosting process, never by configuration.
+    #[serde(skip)]
+    pub shared_supervisor: Option<
+        std::sync::Arc<dyn openshell_container_runtime::shared_supervisor::SharedSupervisor>,
+    >,
 }
 
 /// Parse a single `"container_id:host_id:size"` mapping entry.
@@ -316,6 +325,15 @@ impl PodmanComputeConfig {
             .validate()
             .map_err(crate::client::PodmanApiError::InvalidInput)?;
         self.validate_app_armor_profile()?;
+        if self
+            .sandbox_runtime_path
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(crate::client::PodmanApiError::InvalidInput(
+                "sandbox_runtime_path must not be empty when set".to_string(),
+            ));
+        }
         if let Some(socket) = self.provider_spiffe_workload_api_socket.as_deref() {
             let raw = socket.to_str().ok_or_else(|| {
                 crate::client::PodmanApiError::InvalidInput(
@@ -331,6 +349,33 @@ impl PodmanComputeConfig {
         }
         self.canonicalize_userns()?;
         self.validate_userns_mappings()
+    }
+
+    /// Resolve the required sandbox binary before driver startup.
+    pub fn required_sandbox_runtime_path(&self) -> Result<&Path, String> {
+        let removed_image_is_set =
+            openshell_container_runtime::removed_settings::sandbox_runtime_image_is_set(
+                self.sandbox_runtime_image.as_deref(),
+            );
+        if let Some(path) = self.sandbox_runtime_path.as_deref() {
+            if removed_image_is_set {
+                tracing::warn!(
+                    "{}",
+                    openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED
+                );
+            }
+            return Ok(path);
+        }
+        let mut message = "sandbox_runtime_path is required: set it in \
+             [openshell.drivers.podman] or pass --sandbox-runtime-path"
+            .to_string();
+        if removed_image_is_set {
+            message.push_str(". ");
+            message.push_str(
+                openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED,
+            );
+        }
+        Err(message)
     }
 
     /// Supervisor IPv6 egress settings in their shared form.
@@ -606,7 +651,8 @@ impl Default for PodmanComputeConfig {
             network_name: DEFAULT_NETWORK_NAME.to_string(),
             host_gateway_ip: Self::default_host_gateway_ip(),
             stop_timeout_secs: DEFAULT_PODMAN_STOP_TIMEOUT_SECS,
-            sandbox_runtime_image: openshell_core::config::default_sandbox_runtime_image(),
+            sandbox_runtime_path: None,
+            sandbox_runtime_image: None,
             supervisor_image: openshell_core::config::default_supervisor_image(),
             guest_tls_ca: None,
             guest_tls_cert: None,
@@ -628,6 +674,7 @@ impl Default for PodmanComputeConfig {
             userns: None,
             uidmap: Vec::new(),
             gidmap: Vec::new(),
+            shared_supervisor: None,
         }
     }
 }
@@ -644,6 +691,7 @@ impl std::fmt::Debug for PodmanComputeConfig {
             .field("network_name", &self.network_name)
             .field("host_gateway_ip", &self.host_gateway_ip)
             .field("stop_timeout_secs", &self.stop_timeout_secs)
+            .field("sandbox_runtime_path", &self.sandbox_runtime_path)
             .field("sandbox_runtime_image", &self.sandbox_runtime_image)
             .field("supervisor_image", &self.supervisor_image)
             .field("guest_tls_ca", &self.guest_tls_ca)
@@ -719,6 +767,42 @@ mod tests {
         ] {
             assert_eq!(podman_image_pull_policy(policy), expected);
         }
+    }
+
+    #[test]
+    fn the_removed_sandbox_runtime_image_is_accepted_and_named_in_the_error() {
+        let config = settings_from_table("sandbox_runtime_image = \"quay.io/example/sandbox:1\"")
+            .expect("an existing table must still parse");
+        let error = config.required_sandbox_runtime_path().unwrap_err();
+        assert!(
+            error.contains("sandbox_runtime_path is required"),
+            "{error}"
+        );
+        assert!(error.contains("sandbox_runtime_image"), "{error}");
+
+        let with_path = settings_from_table(
+            "sandbox_runtime_image = \"quay.io/example/sandbox:1\"\n\
+             sandbox_runtime_path = \"/opt/openshell-sandbox\"",
+        )
+        .unwrap();
+        assert_eq!(
+            with_path.required_sandbox_runtime_path().unwrap(),
+            Path::new("/opt/openshell-sandbox")
+        );
+    }
+
+    #[test]
+    fn sandbox_runtime_path_is_an_operator_key_and_must_not_be_empty() {
+        let config =
+            settings_from_table("sandbox_runtime_path = \"/opt/openshell-sandbox\"").unwrap();
+        assert_eq!(
+            config.sandbox_runtime_path,
+            Some("/opt/openshell-sandbox".into())
+        );
+        assert_eq!(settings_from_table("").unwrap().sandbox_runtime_path, None);
+
+        let error = settings_from_table("sandbox_runtime_path = \"\"").unwrap_err();
+        assert!(error.contains("sandbox_runtime_path"), "{error}");
     }
 
     #[test]

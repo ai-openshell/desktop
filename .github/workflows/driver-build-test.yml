@@ -2,8 +2,8 @@
 
 # Builds openshelld, the gateway with the Docker, Podman and VM drivers linked in, as OpenShell
 # builds its release binaries, and runs OpenShell's conformance suite and this repository's driver
-# suites (tests/suites/drivers) against it on its tmachine, and the conformance suite against the
-# VM driver on the runner.
+# and feature suites (tests/suites/drivers, tests/suites/features) against it on its tmachine, and
+# the conformance suite against the VM driver on the runner.
 # Format, lint, tests and the license headers are in ci.yml.
 
 name: Driver Build and Test
@@ -13,11 +13,6 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      openshell-rev:
-        description: ai-openshell/openshell commit that provides tmachine, the gateway, the conformance suite and the test runner, and whose published test-inputs bundle (ghcr) the lanes reuse (the driver suites and the openshelld builds keep the pinned commit)
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -30,88 +25,28 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # The OpenShell commit the lanes test against is the one the drivers build against: the `rev` of
-  # the OpenShell git dependencies in Cargo.toml, which hack/openshell-rev.sh reads (and ci.yml
-  # checks is the same in every workspace and lockfile). A manual run can override the commit that
-  # provides tmachine, the gateway and the conformance suite, and whose published test-inputs
-  # bundle (ghcr.io/ai-openshell/openshell/test-inputs:<sha>) is reused. The bundle holds
-  # tmachine inputs, the gateway binary and the prebuilt openshell-conformance; it is published
-  # for OpenShell's Release Dev runs on main and for Branch E2E runs, and does not expire.
-  # The script checks the pins before it prints one, so this job fails on a disagreement even
-  # though ci.yml checks it too: the lanes below must never start from an inconsistent pin.
-  pin:
-    name: OpenShell pin
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      rev: ${{ steps.pin.outputs.rev }}
-      pinned: ${{ steps.pin.outputs.pinned }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Read the pinned OpenShell commit
-        id: pin
-        env:
-          REV_OVERRIDE: ${{ inputs.openshell-rev }}
-        run: |
-          set -euo pipefail
-          pinned=$(./hack/openshell-rev.sh)
-          # One commit for the checkout, the gateway, the test program and the bundle: the
-          # conformance exclusions and the nextest profile must come from the commit the bundle was
-          # built at.
-          effective="${REV_OVERRIDE:-$pinned}"
-          # The binaries openshelld embeds are built against the pinned crates, so they always come
-          # from the pinned commit, whatever the overrides say: the guest and the host supervisor
-          # in openshelld must be the same version.
-          {
-            echo "pinned=${pinned}"
-            echo "rev=${effective}"
-          } >> "$GITHUB_OUTPUT"
-
-  # The VM guest init, embedded in the VM driver; separate so the builds below can start from it.
-  build-vm-init:
-    name: Build VM init
-    permissions:
-      contents: read
-    uses: ./.github/workflows/build-vm-init.yml
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
   # openshelld, built as OpenShell builds its release binaries (build-binaries-linux.yml): one
-  # binary with the Docker, Podman and VM drivers linked in. The guest suites, the VM conformance
-  # job and the release use this same binary. The VM runtime it embeds is the flake's hash-pinned
-  # vm-runtime release, the guest init above, and openshell-sandbox and openshell-supervisor from
-  # OpenShell's published test-inputs bundle, which does not expire.
+  # binary with the Docker, Podman and VM drivers linked in, for the guest. The guest suites and
+  # the VM conformance job use this same binary. It embeds umoci from the flake's hash-pinned
+  # vm-runtime release; openshell-sandbox is not embedded, the lanes supply it as
+  # sandbox_runtime_path.
   build-binaries-linux:
     name: Build Linux binaries
-    needs: [pin, build-vm-init]
     permissions:
       contents: read
-      packages: read
     uses: ./.github/workflows/build-binaries-linux.yml
-    with:
-      openshell-rev: ${{ needs.pin.outputs.pinned }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
-  # openshelld for a macOS host, with the same drivers.
+  # openshelld for a macOS host, with the Docker and Podman drivers: the VM driver is not built
+  # for macOS in CI.
   build-binaries-macos:
     name: Build macOS binaries
-    needs: [pin, build-vm-init]
     permissions:
       contents: read
-      packages: read
     uses: ./.github/workflows/build-binaries-macos.yml
-    with:
-      openshell-rev: ${{ needs.pin.outputs.pinned }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
 
   # Stages the inputs the way OpenShell's prepare-integration job does: its CLI,
   # runtime images and test workload image, its prebuilt openshell-conformance, with openshelld
@@ -119,7 +54,7 @@ jobs:
   # built here; the inputs come from its published test-inputs bundle.
   prepare-inputs:
     name: Prepare integration inputs
-    needs: [pin, build-binaries-linux]
+    needs: [build-binaries-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -130,12 +65,25 @@ jobs:
         with:
           persist-credentials: false
 
+      # The test-inputs bundle published for the OpenShell commit flake.lock pins, the commit
+      # tmachine, the test runner and the openshell crates also come from.
+      - name: Read the pinned OpenShell commit
+        id: pin
+        run: |
+          set -euo pipefail
+          pinned=$(jq -er '.nodes[.nodes[.root].inputs.openshell].locked.rev' flake.lock)
+          if [[ ! $pinned =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Invalid OpenShell revision in flake.lock" >&2
+            exit 1
+          fi
+          echo "rev=${pinned}" >> "$GITHUB_OUTPUT"
+
       # The bundle is a package of ai-openshell/openshell; a token that can read it is needed
       # (OPENSHELL_ARTIFACTS_TOKEN needs read:packages, or the package grants this repository access).
       - name: Download OpenShell's test inputs
         uses: ./.github/actions/pull-test-inputs
         with:
-          test-inputs: ${{ needs.pin.outputs.rev }}
+          test-inputs: ${{ steps.pin.outputs.rev }}
           token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
           directory: ${{ runner.temp }}/openshell-test-inputs
 
@@ -145,11 +93,15 @@ jobs:
           bundle="${RUNNER_TEMP}/openshell-test-inputs"
           mkdir -p artifacts/prebuilt-conformance
           cp -a "$bundle/tmachine-inputs/." artifacts/
+          target=x86_64-unknown-linux-musl
+          install -D -m 0755 "$bundle/runtime/openshell-sandbox-${target}/openshell-sandbox" \
+            "artifacts/binaries/${target}/openshell-sandbox"
           cp "$bundle"/conformance/openshell-conformance-x86_64-unknown-linux-musl/* artifacts/prebuilt-conformance/
 
       # The suites run on tmachine's `binaries` installer, which installs the gateway from
-      # artifacts/binaries/<target>/openshell-gateway. openshelld takes its place: it is the
-      # gateway with its drivers linked in.
+      # artifacts/binaries/<target>/openshell-gateway and the sandbox binary staged above.
+      # openshelld takes the gateway's place: it is the gateway with the Docker, Podman and VM
+      # drivers built in, so the installer stages no driver.
       - name: Download openshelld
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -163,17 +115,9 @@ jobs:
           set -euo pipefail
           target=x86_64-unknown-linux-gnu
           install -D -m 0755 "$OPENSHELLD" "artifacts/binaries/${target}/openshell-gateway"
-          # The installer's driver role still requires a file at artifacts/drivers/<target>/
-          # openshell-driver-<driver> and copies it beside the gateway. openshelld runs the drivers
-          # in-process, so empty files meet the check; the gateway fails to launch one, which
-          # shows if it ever uses them. Drop this once the installer stops asking for the files.
-          mkdir -p "artifacts/drivers/${target}"
-          for driver in docker podman; do
-            install -m 0755 /dev/null "artifacts/drivers/${target}/openshell-driver-${driver}"
-          done
 
       - name: Upload the integration inputs
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: tmachine-inputs
           path: artifacts
@@ -181,13 +125,12 @@ jobs:
           retention-days: 2
           if-no-files-found: error
 
-  # The test bundles of the driver suites in tests/suites/drivers, built once per run for the
-  # guest (x86_64 musl) with OpenShell's openshell-test-runner, as OpenShell's build-e2e-bundles
-  # job builds its own. The runner comes from OpenShell at the pinned commit and builds the suites of
-  # the repository it runs in, this one; tests/testkit here gives it testkit-ready.
+  # The test bundles of the driver and feature suites in tests/suites/drivers and
+  # tests/suites/features, built once per run for the guest (x86_64 musl) with this repository's
+  # openshell-test-runner (nix/tmachine.nix), as OpenShell's build-e2e-bundles job builds its own.
+  # tests/testkit here gives it testkit-ready.
   build-suite-bundles:
-    name: Driver suite bundles (x86_64-unknown-linux-musl)
-    needs: pin
+    name: Suite bundles (x86_64-unknown-linux-musl)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -195,13 +138,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ai-openshell/openshell
-          ref: ${{ needs.pin.outputs.rev }}
-          path: .openshell
           persist-credentials: false
 
       - uses: ./.github/actions/setup-nix
@@ -216,66 +152,70 @@ jobs:
         run: |
           set -euo pipefail
           # Retry dependency preparation, then build once.
-          nix build --no-link ./.openshell#openshell-test-runner || nix build --no-link ./.openshell#openshell-test-runner
-          for suite in tests/suites/drivers/*/; do
+          nix build --no-link .#openshell-test-runner || nix build --no-link .#openshell-test-runner
+          for suite in tests/suites/drivers/*/ tests/suites/features/; do
             family="${suite#tests/suites/}"
             family="${family%/}"
-            nix run ./.openshell#openshell-test-runner -- build \
+            nix run .#openshell-test-runner -- build \
               --family "$family" --out "artifacts/suite-bundles/${family//\//-}"
           done
 
       # One artifact holds every suite's bundle, in a folder named after its family
-      # (drivers-docker, drivers-podman, ...), so a new suite needs no step here.
-      - name: Upload the driver suite bundles
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      # (drivers-docker, drivers-podman, features), so a new driver suite needs no step here.
+      - name: Upload the suite bundles
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: driver-suite-bundles-x86_64-unknown-linux-musl
+          name: suite-bundles-x86_64-unknown-linux-musl
           path: artifacts/suite-bundles
           retention-days: 2
           if-no-files-found: error
 
   # The suites, by family, as in OpenShell's branch-e2e.yml. Adding a family is a row in
-  # tests/suites/ci-matrix.yaml and a call here.
+  # tests/suites/ci-matrix.yaml and a call here; a family outside tests/suites/drivers also goes
+  # in the workspace lists of build-suite-bundles above, ci.yml and mise.toml.
   conformance-integration:
     name: Conformance
-    needs: [pin, prepare-inputs]
+    needs: [prepare-inputs]
     permissions:
       contents: read
     uses: ./.github/workflows/e2e-suites.yml
     with:
       family: conformance
-      openshell-rev: ${{ needs.pin.outputs.rev }}
 
   # This repository's driver suites (tests/suites/drivers), from the bundles built above.
   driver-specific-integration:
     name: Driver suites
-    needs: [pin, prepare-inputs, build-suite-bundles]
+    needs: [prepare-inputs, build-suite-bundles]
     permissions:
       contents: read
     uses: ./.github/workflows/e2e-suites.yml
     with:
       family: drivers
-      openshell-rev: ${{ needs.pin.outputs.rev }}
 
-  # Conformance and the VM driver suite use the openshelld built above on the
-  # KVM runner and take the CLI from OpenShell's bundle.
-  conformance-vm:
-    name: VM suites
-    needs: [pin, build-binaries-linux, build-suite-bundles]
+  # The feature suites that need a Docker or Podman gateway (tests/suites/features), moved from
+  # OpenShell's tests/suites/features, from the bundles built above.
+  feature-integration:
+    name: Feature suites
+    needs: [prepare-inputs, build-suite-bundles]
     permissions:
       contents: read
-      packages: read
-    uses: ./.github/workflows/conformance-vm.yml
+    uses: ./.github/workflows/e2e-suites.yml
     with:
-      openshell-rev: ${{ needs.pin.outputs.rev }}
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      OPENSHELL_ARTIFACTS_TOKEN: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN }}
+      family: features
+
+  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
+  # runs the openshelld built above, with the CLI and the conformance program from the integration inputs.
+  conformance-vm:
+    name: VM conformance
+    needs: [prepare-inputs]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/conformance-vm.yml
 
   required:
     name: Required checks
     if: always()
-    needs: [pin, build-vm-init, build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration]
+    needs: [build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration, feature-integration]
     runs-on: ubuntu-24.04
     steps:
       - name: Fail unless every job succeeded

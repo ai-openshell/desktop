@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
+# The frozen vm-runtime release. The VM driver links libkrun through Cargo and boots a separate
+# guest kernel (the vm-kernel package), so only umoci is taken from the archive.
 {
   fetchurl,
   lib,
@@ -13,29 +15,12 @@ let
       x86_64-linux = {
         platform = "linux-x86_64";
         hash = "sha256-mZwSUhs9IZ0pPLxzVs4AbRLdYWkUlHwP4lmfsbeiUGw=";
-        artifacts = [
-          "libkrun.so"
-          "libkrunfw.so.5"
-          "umoci"
-        ];
+        artifacts = [ "umoci" ];
       };
       aarch64-linux = {
         platform = "linux-aarch64";
         hash = "sha256-Yk5Rxn6JWxMu82Vkyx3eSAxh5/mnfUwcNDNeDIQJz4c=";
-        artifacts = [
-          "libkrun.so"
-          "libkrunfw.so.5"
-          "umoci"
-        ];
-      };
-      aarch64-darwin = {
-        platform = "darwin-aarch64";
-        hash = "sha256-Sm0zwSkctPETKd46zqOqDO02jLapQ3ST1hafqIVkVjU=";
-        artifacts = [
-          "libkrun.dylib"
-          "libkrunfw.5.dylib"
-          "umoci"
-        ];
+        artifacts = [ "umoci" ];
       };
     }
     .${stdenv.hostPlatform.system};

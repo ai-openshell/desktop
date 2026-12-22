@@ -6,8 +6,6 @@ use miette::{IntoDiagnostic, Result};
 use openshell_core::VERSION;
 use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::sandbox_env::SupervisorOtlpArgs;
-#[cfg(target_os = "macos")]
-use openshell_driver_vm::internal_worker;
 use openshell_driver_vm::{
     VmBackend, VmDriver, VmDriverConfig, VmLaunchConfig, VsockPortMap, procguard, run_vm,
 };
@@ -56,8 +54,8 @@ struct Args {
     #[arg(long, hide = true)]
     vm_exec: Option<String>,
 
-    #[arg(long, hide = true, default_value = "/")]
-    vm_workdir: String,
+    #[arg(long = "vm-arg", hide = true)]
+    vm_arg: Vec<String>,
 
     #[arg(long, hide = true)]
     vm_env: Vec<String>,
@@ -114,6 +112,13 @@ struct Args {
 
     #[arg(long, env = "OPENSHELL_VM_BOOTSTRAP_IMAGE", default_value = "")]
     bootstrap_image: String,
+
+    #[arg(long)]
+    kernel_path: Option<PathBuf>,
+    /// Host path to the static Linux `openshell-sandbox` binary installed in
+    /// every guest. Required to run the driver.
+    #[arg(long)]
+    sandbox_runtime_path: Option<PathBuf>,
 
     #[arg(long, env = "OPENSHELL_VM_BOOTSTRAP_EXTRACTION_MAX_BYTES")]
     bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
@@ -306,9 +311,6 @@ async fn main() -> Result<()> {
         return Ok(());
     }
     if args.internal_run_vm {
-        // The VM launcher arms procguard after resolving its runtime so its
-        // libkrun worker cannot outlive the launcher.
-        maybe_reexec_internal_vm_with_runtime_env()?;
         let config = build_vm_launch_config(&args).map_err(|err| miette::miette!("{err}"))?;
         run_vm(&config).map_err(|err| miette::miette!("{err}"))?;
         return Ok(());
@@ -322,6 +324,7 @@ async fn main() -> Result<()> {
             ca_file: args.otlp.ca_file.as_deref(),
             cert_file: args.otlp.cert_file.as_deref(),
             key_file: args.otlp.key_file.as_deref(),
+            tls_reload_interval: args.otlp.tls_reload_interval(),
             gateway_name: args.gateway_name.as_deref(),
             service_version: VERSION,
             log_level: &args.log_level,
@@ -344,8 +347,14 @@ async fn main() -> Result<()> {
         );
     }
 
+    // The standalone driver has no supervisor of its own, so refuse to start
+    // rather than fail the first sandbox launch.
+    let host_supervisor = openshell_driver_vm::driver::require_host_supervisor_from_env()
+        .map_err(|err| miette::miette!("{err}"))?;
+
     let supervisor_otlp = args.otlp.supervisor_otlp();
     let driver = VmDriver::new(VmDriverConfig {
+        shared_supervisor: None,
         allow_driver_config: args.admission_config_json.allow_driver_config,
         resource_admission: args.admission_config_json.resource_admission.clone(),
         grpc_endpoint: args
@@ -357,6 +366,11 @@ async fn main() -> Result<()> {
         launcher_bin: None,
         default_image: args.default_image.clone(),
         bootstrap_image: args.bootstrap_image.clone(),
+        kernel_path: args.kernel_path,
+        sandbox_runtime_path: args
+            .sandbox_runtime_path
+            .clone()
+            .filter(|path| !path.as_os_str().is_empty()),
         bootstrap_extraction_max_bytes: args.bootstrap_extraction_max_bytes,
         log_level: args.log_level.clone(),
         krun_log_level: args.krun_log_level,
@@ -396,7 +410,8 @@ async fn main() -> Result<()> {
         enable_bind_mounts: args.enable_bind_mounts,
     })
     .await
-    .map_err(|err| miette::miette!("{err}"))?;
+    .map_err(|err| miette::miette!("{err}"))?
+    .with_host_supervisor_command(host_supervisor, Vec::new());
 
     let socket_cleanup = driver.clone();
     let result = match listen_mode {
@@ -511,9 +526,8 @@ fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, St
         vcpus: args.vm_vcpus,
         mem_mib: args.vm_mem_mib,
         exec_path,
-        args: Vec::new(),
+        args: args.vm_arg.clone(),
         env: args.vm_env.clone(),
-        workdir: args.vm_workdir.clone(),
         log_level: args.vm_krun_log_level,
         console_output,
         backend,
@@ -538,19 +552,6 @@ fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, St
         },
         mounts,
     })
-}
-
-#[allow(clippy::unnecessary_wraps)]
-fn maybe_reexec_internal_vm_with_runtime_env() -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        internal_worker::maybe_reexec_internal_vm_with_runtime_env()
-            .map_err(|err| miette::miette!("{err}"))
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Ok(())
-    }
 }
 
 #[cfg(test)]

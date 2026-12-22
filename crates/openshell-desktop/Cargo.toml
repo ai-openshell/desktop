@@ -16,14 +16,26 @@ path = "src/main.rs"
 
 [dependencies]
 async-trait = "0.1"
+http = { workspace = true }
+hyper-util = { workspace = true }
 miette = { workspace = true }
 openshell-bootstrap = { workspace = true }
+openshell-container-runtime = { workspace = true }
 openshell-core = { workspace = true, default-features = false, features = ["jwt", "trace-context"] }
 openshell-driver-sdk = { workspace = true }
+openshell-otel = { workspace = true }
 openshell-server = { workspace = true, default-features = false }
+opentelemetry = { workspace = true }
+opentelemetry_sdk = { workspace = true }
 tokio = { workspace = true }
+tokio-stream = { workspace = true }
 toml = { workspace = true }
+tonic = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
 tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+x509-parser = "0.18"
 
 # Desktop compute drivers linked in-process.
 openshell-driver-docker = { workspace = true, optional = true }
@@ -35,14 +47,17 @@ clap = { workspace = true, optional = true }
 openshell-crypto = { workspace = true, optional = true }
 openshell-isolation-interface = { workspace = true, optional = true }
 openshell-ocsf = { workspace = true, optional = true }
-openshell-otel = { workspace = true, optional = true }
 openshell-sandbox-backend = { workspace = true, optional = true }
 openshell-supervisor = { workspace = true, default-features = false, features = ["bundled-ca-roots"], optional = true }
 openshell-supervisor-network = { workspace = true, default-features = false, features = ["bundled-ca-roots"], optional = true }
 openshell-supervisor-process = { workspace = true, optional = true }
-opentelemetry = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
+
+libc = { version = "0.2", optional = true }
+openshell-supervisor-control = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+socket2 = { version = "0.6", optional = true }
 
 [features]
 default = [
@@ -60,14 +75,16 @@ supervisor = [
     "dep:openshell-crypto",
     "dep:openshell-isolation-interface",
     "dep:openshell-ocsf",
-    "dep:openshell-otel",
     "dep:openshell-sandbox-backend",
     "dep:openshell-supervisor",
     "dep:openshell-supervisor-network",
     "dep:openshell-supervisor-process",
-    "dep:opentelemetry",
     "dep:serde_json",
     "dep:tracing-subscriber",
+    "dep:libc",
+    "dep:openshell-supervisor-control",
+    "dep:serde",
+    "dep:socket2",
 ]
 telemetry = [
     "openshell-core/telemetry",
@@ -83,9 +100,12 @@ defaults-without-telemetry = [
 ]
 
 [dev-dependencies]
-base64 = { workspace = true }
+openshell-otel-test-support = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
+rcgen = { workspace = true, features = ["aws_lc_rs"] }
 temp-env = "0.3"
 tempfile = "3"
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true

@@ -42,6 +42,11 @@ pub struct VmSettings {
     pub grpc_endpoint: String,
     /// Bootstrap image used to boot and prepare VM sandbox target images.
     pub bootstrap_image: String,
+    pub kernel_path: Option<PathBuf>,
+    /// Host path to the static Linux `openshell-sandbox` binary installed in
+    /// every guest. The driver needs it to start, but the table parses
+    /// without it so the gateway can report the driver as unavailable.
+    pub sandbox_runtime_path: Option<PathBuf>,
     /// Per-image byte limit for host extraction of registry bootstrap layers.
     pub bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
     /// libkrun log level used by the VM driver helper.
@@ -125,6 +130,15 @@ impl VmSettings {
                 "rootfs_tar_staging_dir must not be empty when set".to_string(),
             ));
         }
+        if self
+            .sandbox_runtime_path
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(ConfigError(
+                "sandbox_runtime_path must not be empty when set".to_string(),
+            ));
+        }
         if self.rootfs_tar_max_bytes == Some(0) {
             return Err(ConfigError(
                 "rootfs_tar_max_bytes must be greater than zero when set".to_string(),
@@ -165,6 +179,8 @@ impl Default for VmSettings {
             default_image: openshell_core::image::default_sandbox_image(),
             grpc_endpoint: String::new(),
             bootstrap_image: String::new(),
+            kernel_path: None,
+            sandbox_runtime_path: None,
             bootstrap_extraction_max_bytes: None,
             krun_log_level: 1,
             vcpus: 2,
@@ -486,6 +502,20 @@ mod tests {
             settings.upstream_proxy.https_proxy.as_deref(),
             Some("http://table.test:1")
         );
+    }
+
+    #[test]
+    fn sandbox_runtime_path_is_an_operator_key_and_must_not_be_empty() {
+        let settings =
+            settings_from_table("sandbox_runtime_path = \"/opt/openshell-sandbox\"").unwrap();
+        assert_eq!(
+            settings.sandbox_runtime_path,
+            Some("/opt/openshell-sandbox".into())
+        );
+        assert_eq!(settings_from_table("").unwrap().sandbox_runtime_path, None);
+
+        let error = settings_from_table("sandbox_runtime_path = \"\"").unwrap_err();
+        assert!(error.0.contains("sandbox_runtime_path"), "{error}");
     }
 
     #[test]

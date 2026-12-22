@@ -1,51 +1,30 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs conformance and the VM driver suite on the KVM runner against the
-# openshelld built here, with the VM driver linked in. The OpenShell CLI and
-# conformance program come from OpenShell's published test-inputs bundle.
+# Runs OpenShell's conformance suite against the VM driver built in this run, on the runner itself
+# (it has KVM): tasks/scripts/vm/conformance.sh runs the openshelld built here (the gateway with the
+# VM driver linked in) and runs the prebuilt openshell-conformance program against it. Nothing from
+# OpenShell is built here: the CLI and the program come from the integration inputs that the
+# prepare-inputs job stages from OpenShell's test-inputs bundle, as for the suites in tmachine.
 #
 # Interim: the other drivers run their suites in a tmachine guest (e2e-suites.yml). The VM driver
 # needs KVM itself, so it runs on the host until tmachine can describe the machine it runs on.
 
-name: VM Suites
+name: VM Conformance
 
 on:
   workflow_call:
-    inputs:
-      openshell-rev:
-        description: ai-openshell/openshell commit that provides the conformance helpers, nextest profile and corporate-proxy fixture, and whose published test-inputs bundle provides the CLI and conformance program
-        required: true
-        type: string
-    secrets:
-      CACHIX_AUTH_TOKEN:
-        required: false
-      OPENSHELL_ARTIFACTS_TOKEN:
-        required: false
 
 permissions:
   contents: read
-  packages: read
 
 jobs:
   conformance:
-    name: VM driver suites (${{ matrix.variant }})
+    name: VM driver conformance
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        variant: [standard, corporate-proxy]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-
-      # The conformance helpers and the nextest profile, from the commit the inputs were built at.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ai-openshell/openshell
-          ref: ${{ inputs.openshell-rev }}
-          path: openshell
           persist-credentials: false
 
       - name: Enable KVM access
@@ -62,53 +41,53 @@ jobs:
       - name: Install host tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends openssh-client openssl python3 socat
-          # tasks/scripts/suite-unsupported.sh needs mikefarah yq, which the runner image has.
+          sudo apt-get install -y --no-install-recommends openssh-client socat
+          # tasks/scripts/vm/conformance.sh reads tests/unsupported.yaml with mikefarah yq, which the
+          # runner image has.
           yq --version | grep -q mikefarah
 
-      - uses: ./.github/actions/setup-nix
-        with:
-          prepare-shell: "true"
-          cachix-auth-token: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
-      - name: Download OpenShell's test inputs
-        uses: ./.github/actions/pull-test-inputs
-        with:
-          test-inputs: ${{ inputs.openshell-rev }}
-          token: ${{ secrets.OPENSHELL_ARTIFACTS_TOKEN || github.token }}
-          directory: ${{ runner.temp }}/openshell-test-inputs
-
-      - name: Download openshelld
+      # The CLI, the conformance program and openshelld (installed as the gateway), as the
+      # prepare-inputs job staged them.
+      - name: Download the integration inputs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          name: openshelld-x86_64-unknown-linux-gnu
-          path: ${{ runner.temp }}/openshelld
+          name: tmachine-inputs
+          path: ${{ runner.temp }}/inputs
 
-      - name: Download the driver suite bundle
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          name: driver-suite-bundles-x86_64-unknown-linux-musl
-          path: ${{ runner.temp }}/suite-bundles
-
-      - name: Start openshelld and run the VM suites
+      # The VM driver boots the kernel file that kernel_path names and embeds none. This is the image
+      # of the flake's vm-kernel package (linux-lts 6.18.67), by digest: that package is not in a
+      # binary cache, and building it would compile a Linux kernel here. The driver's kernel_image
+      # setting (#109) will fetch it itself and make this step unnecessary.
+      - name: Fetch the guest kernel
         shell: bash
         env:
-          BUNDLE: ${{ runner.temp }}/openshell-test-inputs
-          OPENSHELLD_BIN: ${{ runner.temp }}/openshelld/openshelld
-          OPENSHELL_DIR: ${{ github.workspace }}/openshell
-          RESULTS_DIR: ${{ github.workspace }}/results
-          VM_SUITE_VARIANT: ${{ matrix.variant }}
-          VM_SUITE_ARCHIVE: ${{ runner.temp }}/suite-bundles/drivers-vm/tests.tar.zst
+          KERNEL_IMAGE: quay.io/ai-openshell/sandbox-kernel@sha256:a82e2cdb6a3b3a2b75a4404a0020099405d989250456019bad494c7f619eeec8
         run: |
           set -euo pipefail
-          # The script changes the machine, and cargo-nextest comes from the Nix development shell.
-          nix develop "${GITHUB_WORKSPACE}" -c tasks/scripts/vm/conformance.sh
+          container="$(docker create --platform linux/amd64 "$KERNEL_IMAGE" /bzImage)"
+          docker cp "${container}:/bzImage" "${RUNNER_TEMP}/bzImage"
+          docker rm "$container" > /dev/null
+          test -s "${RUNNER_TEMP}/bzImage"
+
+      - name: Install OpenShell and run the conformance suite
+        shell: bash
+        env:
+          OPENSHELLD_BIN: ${{ runner.temp }}/inputs/binaries/x86_64-unknown-linux-gnu/openshell-gateway
+          OPENSHELL_CLI_BIN: ${{ runner.temp }}/inputs/binaries/x86_64-unknown-linux-musl/openshell
+          OPENSHELL_CONFORMANCE_BIN: ${{ runner.temp }}/inputs/prebuilt-conformance/openshell-conformance
+          OPENSHELL_SANDBOX_BIN: ${{ runner.temp }}/inputs/binaries/x86_64-unknown-linux-musl/openshell-sandbox
+          OPENSHELL_VM_KERNEL: ${{ runner.temp }}/bzImage
+          RESULTS_DIR: ${{ github.workspace }}/results
+        run: |
+          set -euo pipefail
+          # The script changes the machine: this is a throwaway runner.
+          tasks/scripts/vm/conformance.sh
 
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: e2e-results-vm-${{ matrix.variant }}
+          name: e2e-results-vm-conformance
           path: results
           if-no-files-found: ignore
           retention-days: 7

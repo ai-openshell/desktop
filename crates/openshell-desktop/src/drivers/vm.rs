@@ -3,18 +3,22 @@
 
 //! In-process microVM compute driver factory for `openshelld`.
 
-use std::sync::Arc;
-
+use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
+#[cfg(not(feature = "supervisor"))]
+use openshell_driver_vm::driver::require_host_supervisor_from_env;
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
-use openshell_driver_vm::{VmDriver, VmDriverConfig, configured_runtime_dir, validate_runtime_dir};
+use openshell_driver_vm::{
+    VmDriver, VmDriverConfig, validate_kernel_path, validate_sandbox_runtime_path,
+};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
     ComputeDriverInstance, ComputeDriverRegistration, ComputeDriverRegistry, DriverDetection,
     DriverDetectionContext,
 };
+use tonic::service::Routes;
 
 pub fn register(registry: &mut ComputeDriverRegistry) {
     let registration = ComputeDriverRegistration::new("vm", 400, None, VmFactory)
@@ -37,8 +41,32 @@ fn parse_table(table: &toml::map::Map<String, toml::Value>) -> Result<VmSettings
 }
 
 fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
-    if let Err(error) = parse_table(context.table) {
-        return DriverDetection::InvalidConfig(error.to_string());
+    let settings = match parse_table(context.table) {
+        Ok(settings) => settings,
+        Err(error) => return DriverDetection::InvalidConfig(error.to_string()),
+    };
+    check_availability(
+        settings.kernel_path.as_deref(),
+        settings.sandbox_runtime_path.as_deref(),
+    )
+}
+
+fn check_availability(
+    kernel_path: Option<&std::path::Path>,
+    sandbox_runtime_path: Option<&std::path::Path>,
+) -> DriverDetection {
+    if let Err(reason) = validate_kernel_path(kernel_path) {
+        return DriverDetection::Unavailable(reason);
+    }
+    check_sandbox_runtime(sandbox_runtime_path)
+}
+
+/// The sandbox binary and host checks that follow the kernel check. The kernel
+/// format check depends on the host architecture, so tests exercise this part
+/// without a kernel.
+fn check_sandbox_runtime(sandbox_runtime_path: Option<&std::path::Path>) -> DriverDetection {
+    if let Err(reason) = validate_sandbox_runtime_path(sandbox_runtime_path) {
+        return DriverDetection::Unavailable(reason);
     }
 
     #[cfg(target_os = "linux")]
@@ -46,10 +74,7 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         return DriverDetection::Unavailable(format!("KVM is not accessible at /dev/kvm: {error}"));
     }
 
-    match configured_runtime_dir().and_then(|dir| validate_runtime_dir(&dir)) {
-        Ok(()) => DriverDetection::Available(None),
-        Err(reason) => DriverDetection::Unavailable(reason),
-    }
+    DriverDetection::Available(None)
 }
 
 fn gpu_settings_from_env() -> Result<(bool, u32, u8)> {
@@ -74,6 +99,12 @@ fn gpu_settings_from_env() -> Result<(bool, u32, u8)> {
     Ok((enabled, mem_mib, vcpus))
 }
 
+fn requires_dedicated_supervisor(settings: &VmSettings) -> bool {
+    settings.upstream_proxy.https_proxy.is_some()
+        || settings.proxy_ca_bundle.is_some()
+        || settings.provider_spiffe_workload_api_tcp_endpoint.is_some()
+}
+
 #[derive(Clone, Copy)]
 struct VmFactory;
 
@@ -96,6 +127,14 @@ impl ComputeDriverFactory for VmFactory {
         true
     }
 
+    fn uses_shared_supervision(&self, context: ComputeDriverConfigContext<'_>) -> Result<bool> {
+        let settings = parse_table(&context.driver_table()?)?;
+        Ok(crate::drivers::shared_supervisor_eligible(
+            &context,
+            requires_dedicated_supervisor(&settings),
+        ))
+    }
+
     fn validate_config(&self, context: ComputeDriverConfigContext<'_>) -> Result<()> {
         self.admission_policy(context)?;
         let _ = parse_table(&context.driver_table()?)?;
@@ -104,9 +143,55 @@ impl ComputeDriverFactory for VmFactory {
     }
 
     async fn build(&self, context: ComputeDriverBuildContext<'_>) -> Result<ComputeDriverInstance> {
-        crate::drivers::require_guest_tls_for_local_driver(&context, "vm")?;
-        let admission = self.admission_policy(context.config_context())?;
         let settings = parse_table(&context.config_context().driver_table()?)?;
+        let driver = self.build_driver(&context, settings, None).await?;
+        Ok(serve_grpc(driver))
+    }
+
+    async fn build_with_configuration_updates(
+        &self,
+        context: ComputeDriverBuildContext<'_>,
+    ) -> Result<(
+        ComputeDriverInstance,
+        Option<openshell_server::SharedComputeDriverConfigurationUpdates>,
+    )> {
+        let settings = parse_table(&context.config_context().driver_table()?)?;
+        let shared = crate::drivers::start_shared_supervisor(
+            &context,
+            requires_dedicated_supervisor(&settings),
+            settings.ipv6_egress.clone(),
+        )
+        .await?;
+        let use_in_process = shared.is_some();
+        let driver = self.build_driver(&context, settings, shared).await?;
+        Ok(crate::drivers::finish_driver_instance(
+            driver,
+            use_in_process,
+            false,
+            serve_grpc,
+        ))
+    }
+}
+
+fn serve_grpc(driver: VmDriver) -> ComputeDriverInstance {
+    let cleanup_driver = driver.clone();
+    let routes = Routes::new(ComputeDriverServer::new(driver));
+    super::in_process::serve_in_process_grpc("vm", routes, move || {
+        cleanup_driver.remove_socket_root();
+    })
+}
+
+impl VmFactory {
+    async fn build_driver(
+        &self,
+        context: &ComputeDriverBuildContext<'_>,
+        settings: VmSettings,
+        shared_supervisor: Option<
+            std::sync::Arc<dyn openshell_container_runtime::shared_supervisor::SharedSupervisor>,
+        >,
+    ) -> Result<VmDriver> {
+        crate::drivers::require_guest_tls_for_local_driver(context, "vm")?;
+        let admission = self.admission_policy(context.config_context())?;
         let (gpu_enabled, gpu_mem_mib, gpu_vcpus) = gpu_settings_from_env()?;
 
         let tls_enabled = context.guest_tls_ca().is_some();
@@ -126,6 +211,7 @@ impl ComputeDriverFactory for VmFactory {
             .map_err(|error| Error::execution(format!("resolve openshelld path: {error}")))?;
         let trust = context.network_trust_bundle();
         let config = VmDriverConfig {
+            shared_supervisor,
             allow_driver_config: admission.allow_driver_config,
             resource_admission: admission.resource_admission,
             grpc_endpoint,
@@ -138,6 +224,8 @@ impl ComputeDriverFactory for VmFactory {
             launcher_bin: Some(current_exe.clone()),
             default_image: settings.default_image,
             bootstrap_image: settings.bootstrap_image,
+            kernel_path: settings.kernel_path,
+            sandbox_runtime_path: settings.sandbox_runtime_path,
             bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
             log_level: context.gateway_log_level().to_string(),
             krun_log_level: settings.krun_log_level,
@@ -169,11 +257,65 @@ impl ComputeDriverFactory for VmFactory {
         };
 
         let driver = VmDriver::new(config).await.map_err(Error::execution)?;
+        // A build with the supervisor runs it and ignores OPENSHELL_VM_SUPERVISOR_BIN,
+        // which belongs to the standalone driver.
         #[cfg(feature = "supervisor")]
         let driver = driver.with_host_supervisor_command(
             current_exe,
             vec![crate::SUPERVISOR_SUBCOMMAND.to_string()],
         );
-        Ok(ComputeDriverInstance::InProcess(Arc::new(driver)))
+        // A build without it has no supervisor of its own, so like the standalone
+        // driver it requires one from the environment.
+        #[cfg(not(feature = "supervisor"))]
+        let driver = driver.with_host_supervisor_command(
+            require_host_supervisor_from_env().map_err(Error::config)?,
+            Vec::new(),
+        );
+        Ok(driver)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detection_requires_a_kernel_file_in_the_vm_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut table = toml::Table::new();
+        for path in [
+            None,
+            Some(dir.path()),
+            Some(dir.path().join("missing").as_path()),
+        ] {
+            if let Some(path) = path {
+                table.insert(
+                    "kernel_path".into(),
+                    toml::Value::String(path.display().to_string()),
+                );
+            }
+            let result = detect(&DriverDetectionContext {
+                table: &table,
+                driver_dir: None,
+                gateway_log_level: "info",
+            });
+            let DriverDetection::Unavailable(reason) = result else {
+                panic!("expected the VM driver to be unavailable");
+            };
+            assert!(reason.contains("kernel_path"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn the_driver_is_unavailable_when_the_sandbox_binary_is_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("openshell-sandbox");
+        std::fs::write(&script, b"#!/bin/sh\n").unwrap();
+
+        let DriverDetection::Unavailable(reason) = check_sandbox_runtime(Some(&script)) else {
+            panic!("a non-ELF sandbox binary must make the driver unavailable");
+        };
+        assert!(reason.contains("sandbox_runtime_path"), "{reason}");
+        assert!(reason.contains("not a Linux ELF executable"), "{reason}");
     }
 }

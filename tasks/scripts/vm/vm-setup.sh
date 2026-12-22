@@ -2,13 +2,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# One-time setup for the openshell-driver-vm runtime.
+# Stage the legacy VM runtime archives. Only umoci is used by the direct
+# kernel build. See crates/openshell-driver-vm/runtime/README.md.
 #
 # Downloads pre-built runtime artifacts (libkrun, libkrunfw, umoci)
 # from the vm-runtime GitHub Release, or builds them from source when
 # --from-source is set.
-# After obtaining the runtime, compresses the artifacts for embedding into the
-# openshell-driver-vm binary.
 #
 # Usage:
 #   ./vm-setup.sh                   # download pre-built (default, ~30s)
@@ -22,7 +21,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/_lib.sh"
 ROOT="$(vm_lib_root)"
-CLI_BIN="${ROOT}/scripts/bin/openshell"
 
 FROM_SOURCE="${FROM_SOURCE:-0}"
 
@@ -35,7 +33,7 @@ while [[ $# -gt 0 ]]; do
         --help|-h)
             echo "Usage: $0 [--from-source]"
             echo ""
-            echo "Set up the openshell-driver-vm runtime (libkrun, libkrunfw, umoci)."
+            echo "Stage the legacy runtime (libkrun, libkrunfw, umoci)."
             echo ""
             echo "Options:"
             echo "  --from-source   Build runtime from source instead of downloading (~15-45min)"
@@ -53,7 +51,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 PLATFORM="$(detect_platform)"
-echo "==> openshell-driver-vm setup"
+echo "==> Legacy VM runtime setup"
 echo "    Platform: ${PLATFORM}"
 echo "    Mode:     $([ "$FROM_SOURCE" = "1" ] && echo "build from source" || echo "download pre-built")"
 echo ""
@@ -74,7 +72,7 @@ if [ "$FROM_SOURCE" = "1" ]; then
                 echo "" >&2
                 echo "On macOS, the Linux kernel must be cross-compiled on a Linux host first." >&2
                 echo "Either:" >&2
-                echo "  1. Download pre-built runtime (default): mise run vm:setup" >&2
+                echo "  1. Download the pre-built runtime with tasks/scripts/vm/download-kernel-runtime.sh" >&2
                 echo "  2. Build kernel.c on Linux, copy to ${KERNEL_DIR}/, then re-run." >&2
                 exit 1
             fi
@@ -86,7 +84,7 @@ if [ "$FROM_SOURCE" = "1" ]; then
             ;;
     esac
     echo ""
-    echo "==> Compressing runtime artifacts for embedding..."
+    echo "==> Compressing runtime artifacts..."
     "${ROOT}/tasks/scripts/vm/compress-vm-runtime.sh"
 else
     echo "==> Downloading pre-built runtime..."
@@ -127,7 +125,4 @@ fi
 echo ""
 echo "==> Setup complete!"
 echo "    Compressed artifacts in: ${OUTPUT_DIR}"
-echo ""
-echo "After starting the gateway:"
-echo "  ${CLI_BIN} status"
-echo "  ${CLI_BIN} sandbox create --name vm-test --from ubuntu:24.04"
+echo "For the remaining VM build inputs, see crates/openshell-driver-vm/runtime/README.md."

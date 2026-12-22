@@ -2,84 +2,83 @@
 
 > Status: Experimental. VM support is under active development and may change.
 
-This directory owns the pinned runtime inputs for `openshell-driver-vm`:
+## Build inputs
 
-```text
-runtime/
-  pins.env
-  kernel/
-    openshell.kconfig
-```
+The VM driver links libkrun through Cargo. For a runnable build, set
+`OPENSHELL_VM_RUNTIME_COMPRESSED_DIR` to a directory containing these
+individually zstd-compressed executables before running Cargo.
 
-`openshell-driver-vm` embeds libkrun, libkrunfw, umoci for guest-side OCI image
-unpacking, and the portable capability-free `openshell-sandbox` role.
-VMs do not attach a guest NIC. The boundary carries control, mediated network,
-and DNS streams over the authenticated vsock channel.
+| File | Target |
+|---|---|
+| `umoci.zst` | Linux guest |
 
-## Why
+Without this directory, a clean build uses empty resources for development
+and tests.
 
-The stock `libkrunfw` kernel does not include every cgroup, seccomp, and
-Landlock feature the sandbox needs inside each microVM.
-`kernel/openshell.kconfig` extends the libkrunfw kernel so VM sandboxes retain
-guest-local process, network-syscall, and filesystem enforcement while the
-supervisor runs on the host.
+The guest sandbox is not embedded. Configure `sandbox_runtime_path` with the host
+path to a static Linux `openshell-sandbox` built for the guest architecture from
+the same OpenShell release or commit as the gateway and supervisor.
 
-## Build Scripts
+The guest kernel mounts the read-only ext4 disk at `/dev/vda` and runs
+`/opt/openshell/bin/openshell-sandbox vm-init` as PID 1.
+The sandbox binary handles guest initialization and brings up loopback.
 
-| Script | Platform | Purpose |
+## Guest kernel
+
+Set `kernel_path` in [`[openshell.drivers.vm]`](../README.md#building-and-starting-the-vm-driver)
+or pass `--kernel-path` when running the standalone driver directly. Both
+image preparation and sandbox launch use this local file for libkrun.
+Use a Linux kernel with
+the [sandbox kernel options](https://github.com/ai-openshell/sandbox-kernels)
+for the guest architecture.
+
+| Architecture | File | Required format |
 |---|---|---|
-| `tasks/scripts/vm/build-libkrun.sh` | Linux | Builds libkrunfw and libkrun from source with the custom kernel config |
-| `tasks/scripts/vm/build-libkrun-macos.sh` | macOS | Builds portable libkrunfw and libkrun from a prebuilt `kernel.c` |
-| `tasks/scripts/vm/package-vm-runtime.sh` | Any | Packages `vm-runtime-<platform>.tar.zst` with libraries, umoci, and provenance |
-| `tasks/scripts/vm/download-kernel-runtime.sh` | Any | Downloads runtime tarballs from the `vm-runtime` release and stages compressed files |
+| x86_64 | `bzImage` | gzip-compressed ELF payload (`CONFIG_KERNEL_GZIP=y`) |
+| aarch64 | `Image` | Uncompressed arm64 kernel |
 
-## Local Flow
+The VM driver opens the kernel at startup and records its SHA-256 digest.
+Before each libkrun boot, including image preparation and sandbox restarts,
+it checks the contents of the open file. An in-place change blocks the boot.
+
+To upgrade, write the new kernel alongside the old one and atomically rename
+it over `kernel_path`. The running driver keeps using the original file.
+Restart the gateway or standalone driver to adopt the new kernel. This also
+applies to existing sandboxes the next time they boot.
+
+### Debian and macOS packaging
+
+The current Debian and macOS release binaries omit the VM driver. For a
+VM-enabled build, the Debian packaging or Homebrew formula should fetch the
+[upstream kernel artifact](https://github.com/ai-openshell/sandbox-kernels)
+for the guest architecture and install the file listed above. For example,
+`quay.io/ai-openshell/sandbox-kernel:linux-lts-6.18.67` contains `/bzImage`
+on `linux/amd64` and `/Image` on `linux/arm64` (including Apple silicon guests).
+Set `kernel_path` to the installed file. The driver never pulls the artifact.
+
+### QEMU
+
+QEMU uses the kernel selected by the launch plan or, by default,
+`$OPENSHELL_VM_RUNTIME_DIR/vmlinux`.
+
+## Legacy runtime archives
+
+The scripts under `tasks/scripts/vm/` and the on-demand
+`release-vm-kernel.yml` workflow still package libkrun and libkrunfw with
+umoci. Their `pins.env` and `kernel/openshell.kconfig` apply to those archives.
+The direct boot path uses neither shared library. The archives provide umoci
+but omit the standalone kernel image.
+
+`package-vm-runtime.sh` records the archive's build inputs in `provenance.json`.
+For archives from the `ai-openshell/openshell` repository, verify the release
+attestation with the matching repository name.
 
 ```shell
-# Download the current pre-built runtime and stage compressed artifacts
-mise run vm:setup
-
-# Build the portable Linux guest sandbox and static guest-init helper
-mise run vm:supervisor
-
-# Build the gateway, native host supervisor, and VM driver
-OPENSHELL_VM_RUNTIME_COMPRESSED_DIR=$PWD/target/vm-runtime-compressed \
-  cargo build -p openshell-gateway -p openshell-supervisor -p openshell-driver-vm
-```
-
-Use `FROM_SOURCE=1 mise run vm:setup` to build the runtime from source instead
-of downloading `vm-runtime-<platform>.tar.zst`.
-
-## CI Ownership
-
-`release-vm-kernel.yml` is the on-demand producer for:
-
-- `vm-runtime-linux-aarch64.tar.zst`
-- `vm-runtime-linux-x86_64.tar.zst`
-- `vm-runtime-darwin-aarch64.tar.zst`
-
-Those artifacts stay on the rolling `vm-runtime` release. Normal `dev` and `v*`
-release workflows download them, embed them into `openshell-driver-vm`, and
-publish the driver binary next to `openshell-gateway`.
-
-## Provenance
-
-`package-vm-runtime.sh` writes `provenance.json` into each runtime tarball with
-the platform, libkrunfw commit, kernel version, final kernel config SHA-256,
-umoci version, GitHub SHA, and build time. The driver logs this metadata when it
-extracts and loads a runtime bundle.
-
-The release workflow also publishes GitHub artifact attestations for each
-runtime tarball. Verify a downloaded runtime with:
-
-```bash
 gh attestation verify vm-runtime-linux-x86_64.tar.zst -R ai-openshell/openshell
 ```
 
-Runtimes built before the repository moved from `NVIDIA/OpenShell` are attested
-under the NVIDIA account, and GitHub no longer finds those attestations through
-the repository. Verify them by the old owner:
+For archives produced before the repository moved, use the original owner.
 
-```bash
+```shell
 gh attestation verify vm-runtime-linux-x86_64.tar.zst --owner NVIDIA --signer-repo NVIDIA/OpenShell
 ```

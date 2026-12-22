@@ -508,12 +508,6 @@ impl PodmanClient {
 
     // ── Container operations ─────────────────────────────────────────────
 
-    /// Create a container from a JSON spec.
-    pub async fn create_container(&self, spec: &Value) -> Result<Value, PodmanApiError> {
-        self.request_json(hyper::Method::POST, "/libpod/containers/create", Some(spec))
-            .await
-    }
-
     pub(crate) async fn create_typed_container(
         &self,
         spec: &(impl serde::Serialize + Sync),

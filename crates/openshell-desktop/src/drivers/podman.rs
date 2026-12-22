@@ -3,19 +3,19 @@
 
 //! In-process Podman compute driver factory for `openshelld`.
 
-use std::sync::Arc;
-
+use openshell_core::proto::compute::v1::compute_driver_server::ComputeDriverServer;
 use openshell_core::telemetry::TelemetryComputeDriver;
 use openshell_core::{Error, Result};
 use openshell_driver_podman::config::settings_from_table;
 use openshell_driver_podman::driver::detect_socket;
-use openshell_driver_podman::{ComputeDriverService, PodmanComputeConfig, PodmanComputeDriver};
+use openshell_driver_podman::{PodmanComputeConfig, PodmanComputeDriver};
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
     ComputeDriverBuildContext, ComputeDriverConfigContext, ComputeDriverFactory,
     ComputeDriverInstance, ComputeDriverRegistration, ComputeDriverRegistry, DriverDetection,
     DriverDetectionContext,
 };
+use tonic::service::Routes;
 
 pub fn register(registry: &mut ComputeDriverRegistry) {
     let registration = ComputeDriverRegistration::new("podman", 200, None, PodmanFactory)
@@ -52,6 +52,12 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
         Ok(config) => config,
         Err(error) => return DriverDetection::InvalidConfig(error.to_string()),
     };
+    if let Err(reason) = config
+        .required_sandbox_runtime_path()
+        .and_then(openshell_core::driver_utils::validate_linux_elf_binary)
+    {
+        return DriverDetection::Unavailable(reason);
+    }
     let responsive = config.socket_path.map_or_else(detect_socket, |socket| {
         openshell_core::local_api_socket::first_responsive_socket(&[socket], |response| {
             openshell_core::local_api_socket::http_response_is_success(response)
@@ -71,6 +77,13 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
     }
 }
 
+fn requires_dedicated_supervisor(config: &PodmanComputeConfig) -> bool {
+    config.https_proxy.is_some()
+        || config.proxy_ca_bundle.is_some()
+        || config.additional_ca_bundle.is_some()
+        || config.provider_spiffe_workload_api_socket.is_some()
+}
+
 #[derive(Clone, Copy)]
 struct PodmanFactory;
 
@@ -84,6 +97,14 @@ impl ComputeDriverFactory for PodmanFactory {
         true
     }
 
+    fn uses_shared_supervision(&self, context: ComputeDriverConfigContext<'_>) -> Result<bool> {
+        let config = parse_table(&context.driver_table()?)?;
+        Ok(crate::drivers::shared_supervisor_eligible(
+            &context,
+            requires_dedicated_supervisor(&config),
+        ))
+    }
+
     fn validate_config(&self, context: ComputeDriverConfigContext<'_>) -> Result<()> {
         self.admission_policy(context)?;
         let _ = parse_table(&context.driver_table()?)?;
@@ -91,9 +112,52 @@ impl ComputeDriverFactory for PodmanFactory {
     }
 
     async fn build(&self, context: ComputeDriverBuildContext<'_>) -> Result<ComputeDriverInstance> {
-        crate::drivers::require_guest_tls_for_local_driver(&context, "podman")?;
+        let config = parse_table(&context.config_context().driver_table()?)?;
+        let driver = self.build_driver(&context, config, None).await?;
+        Ok(serve_grpc(driver))
+    }
+
+    async fn build_with_configuration_updates(
+        &self,
+        context: ComputeDriverBuildContext<'_>,
+    ) -> Result<(
+        ComputeDriverInstance,
+        Option<openshell_server::SharedComputeDriverConfigurationUpdates>,
+    )> {
+        let config = parse_table(&context.config_context().driver_table()?)?;
+        let shared = crate::drivers::start_shared_supervisor(
+            &context,
+            requires_dedicated_supervisor(&config),
+            config.ipv6_egress_config(),
+        )
+        .await?;
+        let use_in_process = shared.is_some();
+        let driver = self.build_driver(&context, config, shared).await?;
+        Ok(crate::drivers::finish_driver_instance(
+            driver,
+            use_in_process,
+            false,
+            serve_grpc,
+        ))
+    }
+}
+
+fn serve_grpc(driver: PodmanComputeDriver) -> ComputeDriverInstance {
+    let routes = Routes::new(ComputeDriverServer::new(driver));
+    super::in_process::serve_in_process_grpc("podman", routes, || {})
+}
+
+impl PodmanFactory {
+    async fn build_driver(
+        &self,
+        context: &ComputeDriverBuildContext<'_>,
+        mut config: PodmanComputeConfig,
+        shared_supervisor: Option<
+            std::sync::Arc<dyn openshell_container_runtime::shared_supervisor::SharedSupervisor>,
+        >,
+    ) -> Result<PodmanComputeDriver> {
+        crate::drivers::require_guest_tls_for_local_driver(context, "podman")?;
         let admission = self.admission_policy(context.config_context())?;
-        let mut config = parse_table(&context.config_context().driver_table()?)?;
 
         config.gateway_port = context.gateway_port();
         config.guest_tls_ca = context.guest_tls_ca().map(std::path::Path::to_path_buf);
@@ -106,11 +170,6 @@ impl ComputeDriverFactory for PodmanFactory {
         }
         config.allow_driver_config = admission.allow_driver_config;
         config.resource_admission = admission.resource_admission;
-        if let Ok(image) = std::env::var(openshell_core::config::SANDBOX_RUNTIME_IMAGE_ENV)
-            && !image.trim().is_empty()
-        {
-            config.sandbox_runtime_image = image;
-        }
         if let Ok(image) = std::env::var(openshell_core::config::SUPERVISOR_IMAGE_ENV)
             && !image.trim().is_empty()
         {
@@ -121,11 +180,10 @@ impl ComputeDriverFactory for PodmanFactory {
             .map(OtlpConfig::supervisor_otlp)
             .unwrap_or_default();
         config.supervisor_gateway_name = Some(context.gateway_name().to_string());
+        config.shared_supervisor = shared_supervisor;
 
-        let driver = PodmanComputeDriver::new(config, context.network_trust_bundle().cloned())
+        PodmanComputeDriver::new(config, context.network_trust_bundle().cloned())
             .await
-            .map_err(|error| Error::execution(error.to_string()))?;
-        let service = Arc::new(ComputeDriverService::new_in_process(driver));
-        Ok(ComputeDriverInstance::InProcess(service))
+            .map_err(|error| Error::execution(error.to_string()))
     }
 }
