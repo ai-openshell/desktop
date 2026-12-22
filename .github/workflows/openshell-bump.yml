@@ -67,8 +67,13 @@ jobs:
             fi
           fi
 
+          # Scheduled runs never reopen a closed bump; manual dispatch can retry one.
+          state=open
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            state=all
+          fi
           branch="openshell-pin/$REV"
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$branch&state=all" \
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$branch&state=$state" \
             --jq '.[0].html_url // empty')
           if [[ -n "$existing" ]]; then
             echo "Already proposed in $existing"
@@ -165,9 +170,11 @@ jobs:
           title="build(deps): bump OpenShell to $TAG"
           git commit --signoff -m "$title" -- flake.lock '*Cargo.lock'
           if ! git -c credential.helper='!gh auth git-credential' push origin "HEAD:refs/heads/$BRANCH"; then
-            # A previous run may have pushed the same tree before PR creation failed.
+            # A previous run may have pushed the same lockfiles before PR creation failed,
+            # or the bump was closed and is being retried. main may have moved since then,
+            # so compare only the lockfiles.
             git -c credential.helper='!gh auth git-credential' fetch --depth=1 origin "refs/heads/$BRANCH"
-            git diff --exit-code --stat HEAD FETCH_HEAD
+            git diff --exit-code --stat HEAD FETCH_HEAD -- flake.lock '*Cargo.lock'
           fi
           gh pr create --base main --head "$BRANCH" --title "$title" \
             --body "Update the OpenShell pin and Cargo lockfiles to [$TAG](https://github.com/ai-openshell/openshell/commit/$REV)."
