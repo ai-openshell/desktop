@@ -154,11 +154,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798101919,
-        "narHash": "sha256-rEtGuwhURDHJp6aNaU54HI4eeJMj5aiuLLDu5N5krAE=",
+        "lastModified": 1798184487,
+        "narHash": "sha256-Mf6o1+CO8SYds9qbnKnBZnxjeboafWOPUO9iRu+G5qE=",
         "owner": "ai-openshell",
         "repo": "openshell",
-        "rev": "e2b29f11fdd89bcf21f6846ac4feb4303701417b",
+        "rev": "f43e07019faaf3c22d90b8bc7719358c64be8669",
         "type": "github"
       },
       "original": {
