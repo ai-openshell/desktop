@@ -9,6 +9,8 @@
 name: Driver Build and Test
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
   push:
     branches: [main]
@@ -212,11 +214,14 @@ jobs:
       contents: read
     uses: ./.github/workflows/conformance-vm.yml
 
+  # The status check the main ruleset requires (ai-openshell/infra, github/rulesets.tf). Add new
+  # jobs to `needs` rather than to the ruleset. Renaming it breaks the ruleset.
   required:
-    name: Required checks
+    name: OpenShell / Driver Build and Test
     if: always()
     needs: [build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration, feature-integration]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Fail unless every job succeeded
         env:

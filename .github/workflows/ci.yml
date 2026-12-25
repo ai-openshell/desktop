@@ -3,6 +3,8 @@
 name: Checks
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
   push:
     branches: [main]
@@ -103,3 +105,20 @@ jobs:
 
       - name: Lint workflows
         run: mise run workflows:check
+
+  # The status check the main ruleset requires (ai-openshell/infra, github/rulesets.tf). Add new
+  # jobs to `needs` rather than to the ruleset. Renaming it breaks the ruleset.
+  required:
+    name: OpenShell / Checks
+    if: always()
+    needs: [license-headers, openshell-pins, rust, workflow-lint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "a required job finished with: $r" >&2; exit 1; }
+          done
