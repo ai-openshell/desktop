@@ -246,6 +246,7 @@ fn driver_config(
         bootstrap_image: settings.bootstrap_image,
         sandbox_runtime_path: settings.sandbox_runtime_path,
         kernel_path: settings.kernel_path,
+        kernel_image: settings.kernel_image,
         sandbox_runtime_image: settings.sandbox_runtime_image,
         bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
         log_level: log_level.to_string(),

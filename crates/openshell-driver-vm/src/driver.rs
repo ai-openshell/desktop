@@ -360,6 +360,11 @@ pub struct VmDriverConfig {
     pub default_image: String,
     pub bootstrap_image: String,
     pub kernel_path: Option<PathBuf>,
+    /// OCI image holding the guest kernel. Used only when `kernel_path` is
+    /// unset: the driver fetches it at startup and records the cached file as
+    /// `kernel_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_image: Option<String>,
     /// Host path to the static Linux `openshell-sandbox` binary installed in
     /// every guest. Required: the driver embeds no sandbox binary. Image
     /// preparation workers read it, so the path is part of their request.
@@ -457,6 +462,7 @@ impl std::fmt::Debug for VmDriverConfig {
             .field("bootstrap_image", &self.bootstrap_image)
             .field("sandbox_runtime_path", &self.sandbox_runtime_path)
             .field("kernel_path", &self.kernel_path)
+            .field("kernel_image", &self.kernel_image)
             .field("sandbox_runtime_image", &self.sandbox_runtime_image)
             .field(
                 "bootstrap_extraction_max_bytes",
@@ -538,6 +544,7 @@ impl Default for VmDriverConfig {
             bootstrap_image: String::new(),
             sandbox_runtime_path: None,
             kernel_path: None,
+            kernel_image: None,
             sandbox_runtime_image: None,
             bootstrap_extraction_max_bytes: None,
             log_level: "info".to_string(),
@@ -1270,6 +1277,14 @@ impl VmDriver {
             )
             .await?;
             config.sandbox_runtime_path = Some(fetched);
+        }
+        // Fetched once and cached by layer digest. Nothing downloads when the
+        // driver is only being detected.
+        if config.kernel_path.is_none()
+            && let Some(image) = config.kernel_image.as_deref()
+        {
+            config.kernel_path =
+                Some(crate::kernel_image::fetch_kernel_image(image, &config.state_dir).await?);
         }
         let kernel = if let Some(path) = config.kernel_path.clone() {
             Some(
@@ -8801,6 +8816,61 @@ mod tests {
         };
         assert!(error.contains("failed to fetch manifest"), "{error}");
         assert!(error.contains("127.0.0.1"), "{error}");
+    }
+
+    /// A config that gets past the sandbox binary check with a Linux ELF stub.
+    fn kernel_test_config(state: &Path, elf: &Path) -> VmDriverConfig {
+        std::fs::write(elf, b"\x7fELFstub").unwrap();
+        VmDriverConfig {
+            grpc_endpoint: "http://127.0.0.1:8080".to_string(),
+            bootstrap_image: "bootstrap:latest".to_string(),
+            state_dir: state.to_path_buf(),
+            sandbox_runtime_path: Some(elf.to_path_buf()),
+            ..Default::default()
+        }
+    }
+
+    fn unreachable_image(name: &str) -> String {
+        // A loopback port nothing listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        format!("127.0.0.1:{port}/{name}:test")
+    }
+
+    #[tokio::test]
+    async fn startup_fails_when_the_kernel_image_cannot_be_fetched() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = kernel_test_config(dir.path(), &dir.path().join("sandbox"));
+        config.kernel_image = Some(unreachable_image("kernel"));
+
+        let Err(error) = VmDriver::new(config).await else {
+            panic!("startup must not succeed without the kernel");
+        };
+        assert!(error.contains("kernel_image"), "{error}");
+        assert!(error.contains("failed to fetch manifest"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_bad_kernel_path_does_not_fall_back_to_the_kernel_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = kernel_test_config(dir.path(), &dir.path().join("sandbox"));
+        let bad_kernel = dir.path().join("kernel");
+        std::fs::write(&bad_kernel, vec![0u8; 4096]).unwrap();
+        config.kernel_path = Some(bad_kernel);
+        config.kernel_image = Some(unreachable_image("kernel"));
+
+        let Err(error) = VmDriver::new(config).await else {
+            panic!("a bad kernel_path must fail startup");
+        };
+        assert!(error.contains("kernel"), "{error}");
+        assert!(
+            !error.contains("failed to fetch manifest"),
+            "the image must not be contacted: {error}"
+        );
+        assert!(!dir.path().join("guest-kernel").exists());
     }
 
     #[test]

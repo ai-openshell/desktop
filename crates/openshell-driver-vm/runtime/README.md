@@ -19,6 +19,25 @@ The guest sandbox is not embedded. Configure `sandbox_runtime_path` with the hos
 path to a static Linux `openshell-sandbox` built for the guest architecture from
 the same OpenShell release or commit as the gateway and supervisor.
 
+## Guest kernel source
+
+`kernel_path` names a host kernel file. Alternatively `kernel_image` names an
+OCI image the driver fetches the kernel from when it starts, for example
+`quay.io/ai-openshell/sandbox-kernel@sha256:a82e2cdb6a3b3a2b75a4404a0020099405d989250456019bad494c7f619eeec8`
+(tag `linux-lts-6.18.67`). It is an image index with linux/amd64 and linux/arm64
+manifests. Each has one gzip layer holding `bzImage` (amd64) or `Image` (arm64)
+next to `vmlinux` and `vmlinux.config`; the driver selects the kernel by its
+member name (`bzImage` or `Image`) and never uses `vmlinux`. It
+verifies the layer digest, caps the compressed and decompressed size at 128 MiB,
+checks the kernel header and caches the file by layer digest under its state
+directory next to a file recording its SHA-256. A cached kernel that is not a
+regular file within the size limit, no longer matches that hash or fails the
+header check is downloaded again. Registry credentials work as for the sandbox
+binary (`OPENSHELL_REGISTRY_TOKEN` for a registry listed in
+`OPENSHELL_REGISTRY_HOSTS`). The cached file
+then serves as `kernel_path`, so it is pinned and
+verified like any other kernel. A `kernel_path` takes precedence over the image.
+
 The guest kernel mounts the read-only ext4 disk at `/dev/vda` and runs
 `/opt/openshell/bin/openshell-sandbox vm-init` as PID 1.
 The sandbox binary handles guest initialization and brings up loopback.

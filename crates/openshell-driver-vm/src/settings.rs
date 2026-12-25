@@ -43,6 +43,10 @@ pub struct VmSettings {
     /// Bootstrap image used to boot and prepare VM sandbox target images.
     pub bootstrap_image: String,
     pub kernel_path: Option<PathBuf>,
+    /// OCI image holding the libkrun guest kernel (`bzImage` on `x86_64`,
+    /// `Image` on aarch64), fetched when the driver starts and cached by layer
+    /// digest. Pin it by digest. A `kernel_path` takes precedence.
+    pub kernel_image: Option<String>,
     /// Host path to the static Linux `openshell-sandbox` binary installed in
     /// every guest. The driver needs it to start, but the table parses
     /// without it so the gateway can report the driver as unavailable.
@@ -184,6 +188,7 @@ impl Default for VmSettings {
             bootstrap_image: String::new(),
             sandbox_runtime_path: None,
             kernel_path: None,
+            kernel_image: None,
             sandbox_runtime_image: None,
             bootstrap_extraction_max_bytes: None,
             krun_log_level: 1,
@@ -520,6 +525,16 @@ mod tests {
 
         let error = settings_from_table("sandbox_runtime_path = \"\"").unwrap_err();
         assert!(error.0.contains("sandbox_runtime_path"), "{error}");
+    }
+
+    #[test]
+    fn kernel_image_comes_from_the_table() {
+        assert_eq!(settings_from_table("").unwrap().kernel_image, None);
+        let table = "kernel_image = \"quay.io/example/kernel:1\"";
+        assert_eq!(
+            settings_from_table(table).unwrap().kernel_image.as_deref(),
+            Some("quay.io/example/kernel:1")
+        );
     }
 
     #[test]

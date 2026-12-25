@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-//! Fetch the static `openshell-sandbox` binary from an OCI image without a
-//! container runtime.
+//! Fetch a file from the single layer of an OCI image without a container
+//! runtime.
 //!
-//! The sandbox image has one layer holding only the binary. The function
-//! resolves the manifest for the host's Linux platform, downloads that layer,
-//! verifies its digest, extracts the single file and caches it by layer digest.
+//! The sandbox image has one layer holding only the `openshell-sandbox`
+//! binary; the guest kernel image has one layer holding the kernel next to
+//! other build outputs. The functions resolve the manifest for the host's Linux
+//! platform, download that layer, verify its digest, extract the file the
+//! caller selects, let the caller validate it, and cache it by layer digest.
 
 use std::future::Future;
 use std::io::Read;
@@ -21,14 +23,18 @@ use oci_client::errors::OciDistributionError;
 use oci_client::manifest::{ImageIndexEntry, OciDescriptor};
 use oci_client::secrets::RegistryAuth;
 use openshell_core::driver_utils::{
-    extract_first_tar_entry, supervisor_cache_path_with_base, validate_linux_elf_binary,
-    write_cache_binary_atomic,
+    extract_first_tar_entry, read_regular_file_bounded, supervisor_cache_path_with_base,
 };
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWrite;
 
 /// Upper bound for the compressed layer and for the decompressed archive.
 pub const DEFAULT_MAX_SANDBOX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Upper bound for a guest kernel image layer and its decompressed archive.
+/// The layer also holds the uncompressed `vmlinux` and the build config, so
+/// this is well above the size of the kernel itself.
+pub const DEFAULT_MAX_KERNEL_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Time allowed to open a connection to the registry.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -93,6 +99,54 @@ fn linux_platform_resolver(manifests: &[ImageIndexEntry], architecture: &str) ->
     })
 }
 
+/// Which file of the layer's archive to take.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry<'a> {
+    /// The first entry, for an image whose layer holds one file.
+    First,
+    /// The regular file with this path in the archive (a leading `./` is
+    /// ignored), for a layer that holds several files.
+    Named(&'a str),
+}
+
+/// What to take out of an image layer and how to check it.
+pub struct FileSpec<'a> {
+    /// What the image is, for error messages ("sandbox image").
+    pub what: &'a str,
+    /// The file to take from the layer.
+    pub entry: Entry<'a>,
+    /// Limit for the compressed layer and for the decompressed archive.
+    pub max_bytes: u64,
+    /// Unix mode of the cached file.
+    pub mode: u32,
+    /// Where to cache the file, given the layer digest. The digest has been
+    /// checked to be `sha256:` and 64 lowercase hex digits, so it is safe in a
+    /// path.
+    pub cache_path: &'a (dyn Fn(&str) -> PathBuf + Sync),
+    /// Checks the file's content. It runs before the file is cached and again
+    /// whenever a cached file is reused.
+    pub validate: &'a (dyn Fn(&[u8]) -> Result<(), String> + Sync),
+}
+
+/// A file fetched from an image layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchedFile {
+    /// The cached file.
+    pub path: PathBuf,
+    /// Digest of the layer the file came from (`sha256:<hex>`).
+    pub layer_digest: String,
+    /// Lowercase hex SHA-256 of the file's content.
+    pub sha256: String,
+}
+
+fn validate_elf(bytes: &[u8]) -> Result<(), String> {
+    if bytes.starts_with(b"\x7fELF") {
+        Ok(())
+    } else {
+        Err("layer does not contain a Linux ELF executable".to_string())
+    }
+}
+
 /// Download, verify and cache the sandbox binary from `reference`.
 ///
 /// The binary is stored under `cache_base` keyed by its layer digest, so a
@@ -138,34 +192,82 @@ pub async fn fetch_sandbox_binary_with(
     max_bytes: u64,
     policy: &FetchPolicy,
 ) -> Result<PathBuf, String> {
-    let fetch = fetch_inner(
+    let cache_path =
+        |digest: &str| supervisor_cache_path_with_base(cache_base, driver_subdir, digest);
+    let fetched = fetch_layer_file_with(
         client,
         reference,
         auth,
-        cache_base,
-        driver_subdir,
-        max_bytes,
+        &FileSpec {
+            what: "sandbox image",
+            entry: Entry::First,
+            max_bytes,
+            mode: 0o755,
+            cache_path: &cache_path,
+            validate: &validate_elf,
+        },
         policy,
-    );
-    tokio::time::timeout(policy.total_timeout, fetch)
-        .await
-        .unwrap_or_else(|_| {
-            Err(format!(
-                "fetching sandbox image '{reference}' timed out after {:?}",
-                policy.total_timeout
-            ))
-        })
+    )
+    .await?;
+    Ok(fetched.path)
+}
+
+/// Download, verify and cache the file `spec` selects from the one layer of
+/// the image at `reference`.
+///
+/// The file is stored where `spec.cache_path` says, keyed by layer digest, so
+/// a repeated call for the same image reuses a cached file that still passes
+/// `spec.validate`. Requests use [`FetchPolicy::default`].
+///
+/// # Errors
+///
+/// Fails when the manifest does not have exactly one layer, the layer digest is
+/// malformed, the layer exceeds `spec.max_bytes`, its digest does not match, the
+/// archive lacks the file, the file fails validation, or the registry stays
+/// unavailable.
+pub async fn fetch_layer_file(
+    client: &Client,
+    reference: &Reference,
+    auth: &RegistryAuth,
+    spec: &FileSpec<'_>,
+) -> Result<FetchedFile, String> {
+    fetch_layer_file_with(client, reference, auth, spec, &FetchPolicy::default()).await
+}
+
+/// [`fetch_layer_file`] with explicit timeouts and retries.
+///
+/// # Errors
+///
+/// As [`fetch_layer_file`]; it also fails when `policy.total_timeout` passes.
+pub async fn fetch_layer_file_with(
+    client: &Client,
+    reference: &Reference,
+    auth: &RegistryAuth,
+    spec: &FileSpec<'_>,
+    policy: &FetchPolicy,
+) -> Result<FetchedFile, String> {
+    tokio::time::timeout(
+        policy.total_timeout,
+        fetch_inner(client, reference, auth, spec, policy),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(format!(
+            "fetching {} '{reference}' timed out after {:?}",
+            spec.what, policy.total_timeout
+        ))
+    })
 }
 
 async fn fetch_inner(
     client: &Client,
     reference: &Reference,
     auth: &RegistryAuth,
-    cache_base: &Path,
-    driver_subdir: &str,
-    max_bytes: u64,
+    spec: &FileSpec<'_>,
     policy: &FetchPolicy,
-) -> Result<PathBuf, String> {
+) -> Result<FetchedFile, String> {
+    let what = spec.what;
+    let max_bytes = spec.max_bytes;
     let manifest_what = format!("fetch manifest for '{reference}'");
     let (manifest, _) = retrying(policy, &manifest_what, || async {
         client
@@ -176,13 +278,13 @@ async fn fetch_inner(
     .await?;
     let [layer] = manifest.layers.as_slice() else {
         return Err(format!(
-            "sandbox image '{reference}' must have exactly one layer, found {}",
+            "{what} '{reference}' must have exactly one layer, found {}",
             manifest.layers.len()
         ));
     };
     if layer.size < 0 || layer.size.unsigned_abs() > max_bytes {
         return Err(format!(
-            "sandbox image '{reference}' layer is {} bytes, over the {max_bytes} byte limit",
+            "{what} '{reference}' layer is {} bytes, over the {max_bytes} byte limit",
             layer.size
         ));
     }
@@ -191,9 +293,29 @@ async fn fetch_inner(
     // is built from it.
     validate_layer_digest(&layer.digest)?;
 
-    let cached = supervisor_cache_path_with_base(cache_base, driver_subdir, &layer.digest);
-    if cached.is_file() && validate_linux_elf_binary(&cached).is_ok() {
-        return Ok(cached);
+    let cached = (spec.cache_path)(&layer.digest);
+    let fetched = |bytes: &[u8]| FetchedFile {
+        path: cached.clone(),
+        layer_digest: layer.digest.clone(),
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+    };
+    // A cached file is reused only when it still matches the hash recorded
+    // when it was written and still passes the caller's check, so a truncated
+    // or altered file is fetched again. Both reads are bounded and refuse
+    // anything but a regular file, so a damaged cache (an oversized file, a
+    // FIFO) is a miss and cannot exhaust memory or stall startup.
+    let sidecar = hash_sidecar(&cached);
+    let cache_hit = tokio::task::spawn_blocking({
+        let (cached, sidecar) = (cached.clone(), sidecar.clone());
+        move || read_cached(&cached, &sidecar, max_bytes)
+    })
+    .await
+    .ok()
+    .flatten();
+    if let Some(bytes) = cache_hit
+        && (spec.validate)(&bytes).is_ok()
+    {
+        return Ok(fetched(&bytes));
     }
 
     // A registry that declares a size and streams more must not fill memory.
@@ -208,11 +330,37 @@ async fn fetch_inner(
             .map_err(|error| classify(&error))
     })
     .await?;
-    let binary = decode_layer(layer, &blob, max_bytes)?;
+    let archive = decompress_layer(layer, &blob, max_bytes)?;
+    let bytes = match spec.entry {
+        Entry::First => extract_sole_tar_entry(&archive)?,
+        Entry::Named(name) => extract_named_tar_entry(&archive, name)?,
+    };
+    (spec.validate)(&bytes)?;
 
-    write_cache_binary_atomic(&cached, &binary)?;
-    validate_linux_elf_binary(&cached)?;
-    Ok(cached)
+    // The file lands first and its hash second, so a crash in between only
+    // costs a second download.
+    write_atomic(&cached, &bytes, spec.mode)?;
+    write_atomic(&sidecar, fetched(&bytes).sha256.as_bytes(), 0o644)?;
+    Ok(fetched(&bytes))
+}
+
+/// Longest recorded hash accepted: 64 hex digits and a newline, with room.
+const MAX_SIDECAR_BYTES: u64 = 128;
+
+/// The cached file if it is a regular file within `max_bytes` whose content
+/// matches the hash recorded next to it, else `None`.
+fn read_cached(cached: &Path, sidecar: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    let bytes = read_regular_file_bounded(cached, max_bytes).ok()?;
+    let recorded = read_regular_file_bounded(sidecar, MAX_SIDECAR_BYTES).ok()?;
+    let recorded = std::str::from_utf8(&recorded).ok()?;
+    (recorded.trim() == format!("{:x}", Sha256::digest(&bytes))).then_some(bytes)
+}
+
+/// Where the content hash of a cached file is recorded.
+fn hash_sidecar(cached: &Path) -> PathBuf {
+    let mut name = cached.as_os_str().to_os_string();
+    name.push(".sha256");
+    PathBuf::from(name)
 }
 
 enum Failure {
@@ -461,8 +609,8 @@ pub async fn resolve_sandbox_bin(
     .await
 }
 
-/// Verify `blob` against the descriptor and return the single file it holds.
-fn decode_layer(layer: &OciDescriptor, blob: &[u8], max_bytes: u64) -> Result<Vec<u8>, String> {
+/// Verify `blob` against the descriptor and return the decompressed archive.
+fn decompress_layer(layer: &OciDescriptor, blob: &[u8], max_bytes: u64) -> Result<Vec<u8>, String> {
     verify_sha256(&layer.digest, blob)?;
     let mut archive = Vec::new();
     let limit = max_bytes.saturating_add(1);
@@ -485,20 +633,76 @@ fn decode_layer(layer: &OciDescriptor, blob: &[u8], max_bytes: u64) -> Result<Ve
     if archive.len() as u64 > max_bytes {
         return Err(format!("layer expands past the {max_bytes} byte limit"));
     }
-    // The contract is a layer holding only the binary; the shared extractor
-    // would silently ignore anything after the first entry.
-    if has_more_than_one_entry(&archive)? {
-        return Err(
-            "layer must hold exactly one file, the openshell-sandbox binary, but has more \
-             than one entry"
-                .to_string(),
-        );
+    Ok(archive)
+}
+
+/// The content of the regular file `name` in a tar archive.
+fn extract_named_tar_entry(archive: &[u8], name: &str) -> Result<Vec<u8>, String> {
+    let mut tar = tar::Archive::new(archive);
+    let entries = tar
+        .entries()
+        .map_err(|error| format!("read tar archive: {error}"))?;
+    for entry in entries {
+        let mut entry = entry.map_err(|error| format!("read tar entry: {error}"))?;
+        let path = entry
+            .path()
+            .map_err(|error| format!("read tar entry path: {error}"))?;
+        let path = path.to_string_lossy();
+        if path.strip_prefix("./").unwrap_or(&path) != name {
+            continue;
+        }
+        if !entry.header().entry_type().is_file() {
+            return Err(format!("'{name}' in the layer is not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("read '{name}' from the layer: {error}"))?;
+        if bytes.is_empty() {
+            return Err(format!("'{name}' in the layer is empty"));
+        }
+        return Ok(bytes);
     }
-    let binary = extract_first_tar_entry(&archive)?;
-    if !binary.starts_with(b"\x7fELF") {
-        return Err("layer does not contain a Linux ELF executable".to_string());
+    Err(format!("the layer does not contain '{name}'"))
+}
+
+/// Atomically write `bytes` to `path` through a sibling temp file, creating
+/// parent directories and setting `mode` on Unix.
+fn write_atomic(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    use std::io::Write as _;
+
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("cache path '{}' has no parent", path.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|error| format!("failed to create cache dir '{}': {error}", dir.display()))?;
+    let mut temp = tempfile::Builder::new()
+        .prefix(".openshell-fetch-")
+        .tempfile_in(dir)
+        .map_err(|error| format!("failed to create temp file in '{}': {error}", dir.display()))?;
+    temp.write_all(bytes)
+        .and_then(|()| temp.as_file().sync_all())
+        .map_err(|error| format!("failed to write '{}': {error}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(mode))
+            .map_err(|error| format!("failed to set mode on '{}': {error}", path.display()))?;
     }
-    Ok(binary)
+    #[cfg(not(unix))]
+    let _ = mode;
+    temp.persist(path)
+        .map_err(|error| format!("failed to persist '{}': {}", path.display(), error.error))?;
+    Ok(())
+}
+
+/// The content of the one file in an archive that must hold only that file.
+/// The shared extractor would silently ignore anything after the first entry.
+fn extract_sole_tar_entry(archive: &[u8]) -> Result<Vec<u8>, String> {
+    if has_more_than_one_entry(archive)? {
+        return Err("layer must hold exactly one file but has more than one entry".to_string());
+    }
+    extract_first_tar_entry(archive)
 }
 
 fn has_more_than_one_entry(archive: &[u8]) -> Result<bool, String> {
@@ -536,19 +740,75 @@ mod tests {
 
     const ELF: &[u8] = b"\x7fELFsandbox";
 
+    /// The decoded archive's first file, as the sandbox image is read.
+    fn decode_first(layer: &OciDescriptor, blob: &[u8], max_bytes: u64) -> Result<Vec<u8>, String> {
+        let archive = decompress_layer(layer, blob, max_bytes)?;
+        let bytes = extract_sole_tar_entry(&archive)?;
+        validate_elf(&bytes)?;
+        Ok(bytes)
+    }
+
     fn tar_of(name: &str, bytes: &[u8]) -> Vec<u8> {
+        tar_of_many(&[(name, bytes)])
+    }
+
+    fn tar_of_many(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut archive = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut archive);
+            for (name, bytes) in files {
+                let mut header = tar::Header::new_gnu();
+                header.set_path(name).unwrap();
+                header.set_size(bytes.len() as u64);
+                header.set_mode(0o755);
+                header.set_cksum();
+                builder.append(&header, *bytes).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        archive
+    }
+
+    #[test]
+    fn the_named_file_is_chosen_from_a_multi_file_layer() {
+        let archive = tar_of_many(&[
+            ("vmlinux", b"the uncompressed kernel"),
+            ("./Image", b"the boot image"),
+            ("vmlinux.config", b"CONFIG_X=y"),
+        ]);
+        assert_eq!(
+            extract_named_tar_entry(&archive, "Image").unwrap(),
+            b"the boot image"
+        );
+        assert_eq!(
+            extract_named_tar_entry(&archive, "vmlinux").unwrap(),
+            b"the uncompressed kernel"
+        );
+        let error = extract_named_tar_entry(&archive, "bzImage").unwrap_err();
+        assert!(error.contains("bzImage"), "{error}");
+        // A name must match whole: a suffix or prefix of another file is not it.
+        assert!(extract_named_tar_entry(&archive, "config").is_err());
+        assert!(extract_named_tar_entry(&archive, "vmlinux.conf").is_err());
+    }
+
+    #[test]
+    fn a_named_file_that_is_empty_or_not_a_regular_file_is_rejected() {
+        let archive = tar_of_many(&[("Image", b"")]);
+        assert!(extract_named_tar_entry(&archive, "Image").is_err());
+
         let mut archive = Vec::new();
         {
             let mut builder = tar::Builder::new(&mut archive);
             let mut header = tar::Header::new_gnu();
-            header.set_path(name).unwrap();
-            header.set_size(bytes.len() as u64);
-            header.set_mode(0o755);
+            header.set_path("Image").unwrap();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_size(0);
             header.set_cksum();
-            builder.append(&header, bytes).unwrap();
+            builder.append(&header, std::io::empty()).unwrap();
             builder.finish().unwrap();
         }
-        archive
+        let error = extract_named_tar_entry(&archive, "Image").unwrap_err();
+        assert!(error.contains("regular file"), "{error}");
     }
 
     fn gzip(bytes: &[u8]) -> Vec<u8> {
@@ -570,7 +830,7 @@ mod tests {
     fn a_gzip_layer_yields_its_single_file() {
         let blob = gzip(&tar_of("openshell-sandbox", ELF));
         let layer = descriptor("application/vnd.oci.image.layer.v1.tar+gzip", &blob);
-        assert_eq!(decode_layer(&layer, &blob, 1 << 20).unwrap(), ELF);
+        assert_eq!(decode_first(&layer, &blob, 1 << 20).unwrap(), ELF);
     }
 
     #[test]
@@ -578,9 +838,9 @@ mod tests {
         let archive = tar_of("openshell-sandbox", ELF);
         let zst = zstd::encode_all(archive.as_slice(), 1).unwrap();
         let layer = descriptor("application/vnd.oci.image.layer.v1.tar+zstd", &zst);
-        assert_eq!(decode_layer(&layer, &zst, 1 << 20).unwrap(), ELF);
+        assert_eq!(decode_first(&layer, &zst, 1 << 20).unwrap(), ELF);
         let layer = descriptor("application/vnd.oci.image.layer.v1.tar", &archive);
-        assert_eq!(decode_layer(&layer, &archive, 1 << 20).unwrap(), ELF);
+        assert_eq!(decode_first(&layer, &archive, 1 << 20).unwrap(), ELF);
     }
 
     #[test]
@@ -588,7 +848,7 @@ mod tests {
         let blob = gzip(&tar_of("openshell-sandbox", ELF));
         let mut layer = descriptor("application/vnd.oci.image.layer.v1.tar+gzip", &blob);
         layer.digest = format!("sha256:{}", "0".repeat(64));
-        let error = decode_layer(&layer, &blob, 1 << 20).unwrap_err();
+        let error = decode_first(&layer, &blob, 1 << 20).unwrap_err();
         assert!(error.contains("digest mismatch"), "{error}");
     }
 
@@ -596,7 +856,7 @@ mod tests {
     fn a_non_elf_file_is_rejected() {
         let blob = gzip(&tar_of("openshell-sandbox", b"#!/bin/sh\n"));
         let layer = descriptor("application/vnd.oci.image.layer.v1.tar+gzip", &blob);
-        let error = decode_layer(&layer, &blob, 1 << 20).unwrap_err();
+        let error = decode_first(&layer, &blob, 1 << 20).unwrap_err();
         assert!(error.contains("ELF"), "{error}");
     }
 
@@ -604,14 +864,14 @@ mod tests {
     fn an_archive_that_expands_past_the_limit_is_rejected() {
         let blob = gzip(&tar_of("openshell-sandbox", &vec![b'x'; 64 * 1024]));
         let layer = descriptor("application/vnd.oci.image.layer.v1.tar+gzip", &blob);
-        let error = decode_layer(&layer, &blob, 1024).unwrap_err();
+        let error = decode_first(&layer, &blob, 1024).unwrap_err();
         assert!(error.contains("limit"), "{error}");
     }
 
     #[test]
     fn an_unsupported_media_type_is_rejected() {
         let layer = descriptor("application/octet-stream", b"x");
-        assert!(decode_layer(&layer, b"x", 1024).is_err());
+        assert!(decode_first(&layer, b"x", 1024).is_err());
     }
 
     /// A loopback registry serving one manifest and its blobs. It counts the
@@ -914,6 +1174,150 @@ mod tests {
     }
 
     const GZIP: &str = "application/vnd.oci.image.layer.v1.tar+gzip";
+
+    #[tokio::test]
+    async fn a_named_file_is_fetched_validated_cached_and_hashed() {
+        let layer = gzip(&tar_of_many(&[
+            ("vmlinux", &[7u8; 4096]),
+            ("Image", b"KERNEL-IMAGE"),
+            ("vmlinux.config", b"CONFIG_X=y"),
+        ]));
+        let registry = registry(&[(GZIP, layer)]).await;
+        let cache = tempfile::tempdir().unwrap();
+        let cache_path = |digest: &str| cache.path().join(digest.replace(':', "-")).join("Image");
+        let validate = |bytes: &[u8]| {
+            if bytes.starts_with(b"KERNEL") {
+                Ok(())
+            } else {
+                Err("not a kernel".to_string())
+            }
+        };
+        let spec = FileSpec {
+            what: "kernel image",
+            entry: Entry::Named("Image"),
+            max_bytes: 1 << 20,
+            mode: 0o644,
+            cache_path: &cache_path,
+            validate: &validate,
+        };
+        let fetch = || async {
+            fetch_layer_file(
+                &http_client(),
+                &reference(&registry),
+                &RegistryAuth::Anonymous,
+                &spec,
+            )
+            .await
+        };
+        let downloads = || {
+            registry
+                .blob_requests
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+
+        let first = fetch().await.unwrap();
+        assert_eq!(std::fs::read(&first.path).unwrap(), b"KERNEL-IMAGE");
+        assert_eq!(
+            first.sha256,
+            format!("{:x}", Sha256::digest(b"KERNEL-IMAGE"))
+        );
+        assert!(first.layer_digest.starts_with("sha256:"));
+        assert_eq!(fetch().await.unwrap(), first);
+        assert_eq!(downloads(), 1, "the second fetch must reuse the cache");
+
+        // A cached file that no longer validates is fetched again.
+        std::fs::write(&first.path, b"corrupt").unwrap();
+        assert_eq!(fetch().await.unwrap(), first);
+        assert_eq!(std::fs::read(&first.path).unwrap(), b"KERNEL-IMAGE");
+        assert_eq!(downloads(), 2);
+
+        // So is one that still passes the check but no longer matches the
+        // hash recorded when it was cached, and one with no recorded hash.
+        std::fs::write(&first.path, b"KERNEL-IMAGE-DAMAGED").unwrap();
+        assert_eq!(fetch().await.unwrap(), first);
+        assert_eq!(std::fs::read(&first.path).unwrap(), b"KERNEL-IMAGE");
+        assert_eq!(downloads(), 3);
+        std::fs::remove_file(hash_sidecar(&first.path)).unwrap();
+        assert_eq!(fetch().await.unwrap(), first);
+        assert_eq!(downloads(), 4);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_cached_file_or_checksum_is_a_miss_that_recovers() {
+        let registry = registry(&[(GZIP, gzip(&tar_of("Image", b"KERNEL-IMAGE")))]).await;
+        let cache = tempfile::tempdir().unwrap();
+        let cache_path = |digest: &str| cache.path().join(digest.replace(':', "-")).join("Image");
+        let cap = 4096u64;
+        let spec = FileSpec {
+            what: "kernel image",
+            entry: Entry::Named("Image"),
+            max_bytes: cap,
+            mode: 0o644,
+            cache_path: &cache_path,
+            validate: &|bytes| {
+                if bytes.starts_with(b"KERNEL") {
+                    Ok(())
+                } else {
+                    Err("not a kernel".to_string())
+                }
+            },
+        };
+        let fetch = || async {
+            fetch_layer_file(
+                &http_client(),
+                &reference(&registry),
+                &RegistryAuth::Anonymous,
+                &spec,
+            )
+            .await
+            .unwrap()
+        };
+        let downloads = || {
+            registry
+                .blob_requests
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let first = fetch().await;
+        assert_eq!(downloads(), 1);
+        let sidecar = hash_sidecar(&first.path);
+
+        // One byte over the cap, with a checksum that matches it.
+        let oversized = vec![b'K'; usize::try_from(cap).unwrap() + 1];
+        std::fs::write(&first.path, &oversized).unwrap();
+        std::fs::write(&sidecar, format!("{:x}", Sha256::digest(&oversized))).unwrap();
+        assert_eq!(fetch().await, first);
+        assert_eq!(downloads(), 2, "an oversized artifact is not reused");
+        assert_eq!(std::fs::read(&first.path).unwrap(), b"KERNEL-IMAGE");
+
+        // An oversized checksum next to a good artifact.
+        std::fs::write(&sidecar, vec![b'0'; 1000]).unwrap();
+        assert_eq!(fetch().await, first);
+        assert_eq!(downloads(), 3, "an oversized checksum is not reused");
+    }
+
+    #[tokio::test]
+    async fn a_file_the_validator_rejects_is_not_cached() {
+        let registry = registry(&[(GZIP, gzip(&tar_of("Image", b"WRONG")))]).await;
+        let cache = tempfile::tempdir().unwrap();
+        let cache_path = |digest: &str| cache.path().join(digest.replace(':', "-")).join("Image");
+        let error = fetch_layer_file(
+            &http_client(),
+            &reference(&registry),
+            &RegistryAuth::Anonymous,
+            &FileSpec {
+                what: "kernel image",
+                entry: Entry::Named("Image"),
+                max_bytes: 1 << 20,
+                mode: 0o644,
+                cache_path: &cache_path,
+                validate: &|_| Err("wrong format".to_string()),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("wrong format"), "{error}");
+        assert_eq!(std::fs::read_dir(cache.path()).unwrap().count(), 0);
+    }
 
     #[tokio::test]
     async fn the_binary_is_fetched_cached_and_not_downloaded_twice() {
@@ -1537,7 +1941,7 @@ mod tests {
         let blob = gzip(&archive);
         let layer = descriptor(GZIP, &blob);
 
-        let error = decode_layer(&layer, &blob, 1 << 20).unwrap_err();
+        let error = decode_first(&layer, &blob, 1 << 20).unwrap_err();
 
         assert!(error.contains("exactly one file"), "{error}");
     }

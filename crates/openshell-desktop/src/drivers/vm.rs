@@ -10,7 +10,7 @@ use openshell_core::{Error, Result};
 use openshell_driver_vm::driver::require_host_supervisor_from_env;
 use openshell_driver_vm::settings::{VmSettings, settings_with_environment};
 use openshell_driver_vm::{
-    VmDriver, VmDriverConfig, validate_kernel_path, validate_sandbox_source,
+    VmDriver, VmDriverConfig, validate_kernel_source, validate_sandbox_source,
 };
 use openshell_server::config_file::OtlpConfig;
 use openshell_server::{
@@ -47,6 +47,7 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
     };
     check_availability(
         settings.kernel_path.as_deref(),
+        settings.kernel_image.as_deref(),
         settings.sandbox_runtime_path.as_deref(),
         settings.sandbox_runtime_image.as_deref(),
     )
@@ -54,10 +55,11 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
 
 fn check_availability(
     kernel_path: Option<&std::path::Path>,
+    kernel_image: Option<&str>,
     sandbox_runtime_path: Option<&std::path::Path>,
     sandbox_runtime_image: Option<&str>,
 ) -> DriverDetection {
-    if let Err(reason) = validate_kernel_path(kernel_path) {
+    if let Err(reason) = validate_kernel_source(kernel_path, kernel_image) {
         return DriverDetection::Unavailable(reason);
     }
     check_sandbox_runtime(sandbox_runtime_path, sandbox_runtime_image)
@@ -231,6 +233,7 @@ impl VmFactory {
             bootstrap_image: settings.bootstrap_image,
             sandbox_runtime_path: settings.sandbox_runtime_path,
             kernel_path: settings.kernel_path,
+            kernel_image: settings.kernel_image,
             sandbox_runtime_image: settings.sandbox_runtime_image,
             bootstrap_extraction_max_bytes: settings.bootstrap_extraction_max_bytes,
             log_level: context.gateway_log_level().to_string(),
