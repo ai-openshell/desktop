@@ -1006,19 +1006,17 @@ impl DockerComputeDriver {
         validate_docker_app_armor_profile(docker_config.app_armor_profile.as_ref(), &info)?;
         let gateway_port = gateway_bind_address.port();
         let supervisor_endpoint_explicit = !docker_config.grpc_endpoint.trim().is_empty();
-        let bridge_default_endpoint = default_docker_bridge_endpoint(
-            gateway_bind_address,
-            docker_guest_tls_configured(docker_config),
-            info.operating_system
-                .as_deref()
-                .is_some_and(|os| os.to_ascii_lowercase().contains("docker desktop")),
-        );
+        let desktop = info
+            .operating_system
+            .as_deref()
+            .is_some_and(|os| os.to_ascii_lowercase().contains("docker desktop"));
+        let tls = docker_guest_tls_configured(docker_config);
+        let bridge_default_endpoint =
+            default_docker_bridge_endpoint(gateway_bind_address, tls, desktop);
         let mut docker_config = docker_config.clone();
-        if docker_config.grpc_endpoint.trim().is_empty() {
-            docker_config.grpc_endpoint = default_docker_supervisor_grpc_endpoint(
-                gateway_port,
-                docker_guest_tls_configured(&docker_config),
-            );
+        if !supervisor_endpoint_explicit {
+            docker_config.grpc_endpoint =
+                default_docker_supervisor_grpc_endpoint(gateway_port, tls, desktop);
         }
         Url::parse(&docker_config.grpc_endpoint).map_err(|error| {
             Error::config(format!(
@@ -7386,9 +7384,14 @@ fn docker_guest_tls_configured(docker_config: &DockerComputeConfig) -> bool {
     docker_config.guest_tls_ca.is_some()
 }
 
-fn default_docker_supervisor_grpc_endpoint(gateway_port: u16, tls: bool) -> String {
+fn default_docker_supervisor_grpc_endpoint(gateway_port: u16, tls: bool, desktop: bool) -> String {
     let scheme = if tls { "https" } else { "http" };
-    format!("{scheme}://127.0.0.1:{gateway_port}")
+    let host = if desktop {
+        HOST_DOCKER_INTERNAL
+    } else {
+        "127.0.0.1"
+    };
+    format!("{scheme}://{host}:{gateway_port}")
 }
 
 fn default_docker_bridge_endpoint(
