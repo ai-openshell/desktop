@@ -192,8 +192,13 @@ fn driver_config(
     }
     settings.allow_driver_config = admission.allow_driver_config;
     settings.resource_admission = admission.resource_admission.clone();
-    if let Some(image) = images.and_then(|images| images.supervisor_image.as_ref()) {
-        settings.supervisor_image = Some(image.clone());
+    if let Some(images) = images {
+        if let Some(image) = &images.sandbox_runtime_image {
+            settings.sandbox_runtime_image = Some(image.clone());
+        }
+        if let Some(image) = &images.supervisor_image {
+            settings.supervisor_image = Some(image.clone());
+        }
     }
     settings.supervisor_otlp = supervisor_otlp;
     settings

@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::num::{NonZeroI64, NonZeroU64};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use openshell_core::{AppArmorProfile, ImagePullPolicy};
 
@@ -74,10 +74,9 @@ pub struct PodmanComputeConfig {
     pub stop_timeout_secs: u32,
     /// Required host path to the static Linux `openshell-sandbox` binary.
     pub sandbox_runtime_path: Option<PathBuf>,
-
-    /// Removed. This image no longer supplies the sandbox binary; use
-    /// `sandbox_runtime_path`. The key stays accepted so an existing table gets
-    /// a message that says so instead of an unknown-field error.
+    /// OCI image whose single layer holds the static `openshell-sandbox`
+    /// binary. Used only when `sandbox_runtime_path` is unset: the driver fetches
+    /// the layer from the registry, with no container runtime involved.
     pub sandbox_runtime_image: Option<String>,
     /// OCI image containing the dynamically linked `openshell-supervisor` binary.
     pub supervisor_image: String,
@@ -351,31 +350,29 @@ impl PodmanComputeConfig {
         self.validate_userns_mappings()
     }
 
-    /// Resolve the required sandbox binary before driver startup.
-    pub fn required_sandbox_runtime_path(&self) -> Result<&Path, String> {
-        let removed_image_is_set =
-            openshell_container_runtime::removed_settings::sandbox_runtime_image_is_set(
-                self.sandbox_runtime_image.as_deref(),
-            );
-        if let Some(path) = self.sandbox_runtime_path.as_deref() {
-            if removed_image_is_set {
-                tracing::warn!(
-                    "{}",
-                    openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED
-                );
+    /// Check that a sandbox binary source is configured, without fetching.
+    ///
+    /// A path must name a Linux ELF file and wins over an image. An image is
+    /// only fetched when the driver starts, so here it only has to parse.
+    pub fn validate_sandbox_source(&self) -> Result<(), String> {
+        match (&self.sandbox_runtime_path, &self.sandbox_runtime_image) {
+            (Some(path), _) => openshell_core::driver_utils::validate_linux_elf_binary(path),
+            (None, Some(image)) => {
+                openshell_container_runtime::oci_binary::parse_sandbox_image(image).map(|_| ())
             }
-            return Ok(path);
+            (None, None) => Err(
+                "sandbox_runtime_path is required unless sandbox_runtime_image is set: set it in \
+                 [openshell.drivers.podman], or pass --sandbox-runtime-path"
+                    .to_string(),
+            ),
         }
-        let mut message = "sandbox_runtime_path is required: set it in \
-             [openshell.drivers.podman] or pass --sandbox-runtime-path"
-            .to_string();
-        if removed_image_is_set {
-            message.push_str(". ");
-            message.push_str(
-                openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED,
-            );
+    }
+
+    /// Apply the standalone driver flag over the table.
+    pub fn override_sandbox_runtime_path(&mut self, value: Option<PathBuf>) {
+        if let Some(path) = value.filter(|path| !path.as_os_str().is_empty()) {
+            self.sandbox_runtime_path = Some(path);
         }
-        Err(message)
     }
 
     /// Supervisor IPv6 egress settings in their shared form.
@@ -770,24 +767,80 @@ mod tests {
     }
 
     #[test]
-    fn the_removed_sandbox_runtime_image_is_accepted_and_named_in_the_error() {
-        let config = settings_from_table("sandbox_runtime_image = \"quay.io/example/sandbox:1\"")
-            .expect("an existing table must still parse");
-        let error = config.required_sandbox_runtime_path().unwrap_err();
+    fn an_image_or_a_path_satisfies_the_sandbox_source() {
+        let error = PodmanComputeConfig::default()
+            .validate_sandbox_source()
+            .unwrap_err();
         assert!(
             error.contains("sandbox_runtime_path is required"),
             "{error}"
         );
         assert!(error.contains("sandbox_runtime_image"), "{error}");
 
-        let with_path = settings_from_table(
-            "sandbox_runtime_image = \"quay.io/example/sandbox:1\"\n\
-             sandbox_runtime_path = \"/opt/openshell-sandbox\"",
-        )
-        .unwrap();
+        let config =
+            settings_from_table("sandbox_runtime_image = \"quay.io/example/sandbox:1\"").unwrap();
         assert_eq!(
-            with_path.required_sandbox_runtime_path().unwrap(),
-            Path::new("/opt/openshell-sandbox")
+            config.sandbox_runtime_image.as_deref(),
+            Some("quay.io/example/sandbox:1")
+        );
+        config.validate_sandbox_source().unwrap();
+
+        let missing = PodmanComputeConfig {
+            sandbox_runtime_path: Some("/nonexistent/openshell-sandbox".into()),
+            sandbox_runtime_image: Some("quay.io/example/sandbox:1".into()),
+            ..Default::default()
+        };
+        assert!(
+            missing.validate_sandbox_source().is_err(),
+            "an explicit path is validated even when an image is also set"
+        );
+    }
+
+    #[test]
+    fn a_blank_or_malformed_image_is_rejected_unless_a_path_is_set() {
+        for bad in [
+            "",
+            "   ",
+            "not a reference",
+            "quay.io/x@sha256:abc",
+            "quay.io/x:",
+        ] {
+            let config = PodmanComputeConfig {
+                sandbox_runtime_image: Some(bad.into()),
+                ..Default::default()
+            };
+            let error = config.validate_sandbox_source().unwrap_err();
+            assert!(error.contains("sandbox_runtime_image"), "{bad:?}: {error}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("openshell-sandbox");
+        std::fs::write(&binary, b"\x7fELFsandbox").unwrap();
+        let config = PodmanComputeConfig {
+            sandbox_runtime_path: Some(binary),
+            sandbox_runtime_image: Some("not a reference".into()),
+            ..Default::default()
+        };
+        config.validate_sandbox_source().unwrap();
+    }
+
+    #[test]
+    fn the_sandbox_runtime_path_override_wins_over_the_table() {
+        let mut config = PodmanComputeConfig {
+            sandbox_runtime_path: Some("/table/openshell-sandbox".into()),
+            ..Default::default()
+        };
+
+        config.override_sandbox_runtime_path(None);
+        config.override_sandbox_runtime_path(Some(PathBuf::new()));
+        assert_eq!(
+            config.sandbox_runtime_path,
+            Some("/table/openshell-sandbox".into())
+        );
+        config.override_sandbox_runtime_path(Some("/flag/openshell-sandbox".into()));
+        assert_eq!(
+            config.sandbox_runtime_path,
+            Some("/flag/openshell-sandbox".into())
         );
     }
 

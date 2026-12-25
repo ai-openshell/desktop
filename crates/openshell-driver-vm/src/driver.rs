@@ -29,7 +29,7 @@ use crate::rootfs::{
     sandbox_guest_user_ids_from_overlay_image, set_rootfs_image_file_mode, write_rootfs_image_file,
 };
 use crate::runtime::VmBackend;
-use crate::sandbox_binary::{load_sandbox_binary, validate_sandbox_runtime_path};
+use crate::sandbox_binary::{load_sandbox_binary, validate_sandbox_source};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use bollard::Docker;
 use bollard::errors::Error as BollardError;
@@ -365,6 +365,11 @@ pub struct VmDriverConfig {
     /// preparation workers read it, so the path is part of their request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_runtime_path: Option<PathBuf>,
+    /// OCI image whose single layer holds the static `openshell-sandbox`
+    /// binary. Used only when `sandbox_runtime_path` is unset: the driver fetches
+    /// the layer at startup and records the cached file as `sandbox_runtime_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_runtime_image: Option<String>,
     /// Per-image byte limit for host extraction of registry bootstrap layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bootstrap_extraction_max_bytes: Option<std::num::NonZeroU64>,
@@ -450,8 +455,9 @@ impl std::fmt::Debug for VmDriverConfig {
             .field("launcher_bin", &self.launcher_bin)
             .field("default_image", &self.default_image)
             .field("bootstrap_image", &self.bootstrap_image)
-            .field("kernel_path", &self.kernel_path)
             .field("sandbox_runtime_path", &self.sandbox_runtime_path)
+            .field("kernel_path", &self.kernel_path)
+            .field("sandbox_runtime_image", &self.sandbox_runtime_image)
             .field(
                 "bootstrap_extraction_max_bytes",
                 &self.bootstrap_extraction_max_bytes,
@@ -530,8 +536,9 @@ impl Default for VmDriverConfig {
             launcher_bin: None,
             default_image: String::new(),
             bootstrap_image: String::new(),
-            kernel_path: None,
             sandbox_runtime_path: None,
+            kernel_path: None,
+            sandbox_runtime_image: None,
             bootstrap_extraction_max_bytes: None,
             log_level: "info".to_string(),
             krun_log_level: 1,
@@ -1245,8 +1252,25 @@ impl VmDriver {
         validate_openshell_endpoint(&config.grpc_endpoint)?;
         let _ = config.tls_paths()?;
         initialize_additional_ca_snapshot(&mut config)?;
-        validate_sandbox_runtime_path(config.sandbox_runtime_path.as_deref())?;
+        validate_sandbox_source(
+            config.sandbox_runtime_path.as_deref(),
+            config.sandbox_runtime_image.as_deref(),
+        )?;
         config.state_dir = absolute_state_dir(&config.state_dir)?;
+        if config.sandbox_runtime_path.is_none()
+            && let Some(image) = config.sandbox_runtime_image.as_deref()
+        {
+            // Fetched once; the cached file then serves as `sandbox_runtime_path`
+            // for every later read, including the image preparation workers.
+            let fetched = openshell_container_runtime::oci_binary::resolve_sandbox_bin(
+                None,
+                Some(image),
+                || Ok(config.state_dir.join("sandbox-binary")),
+                "vm-sandbox",
+            )
+            .await?;
+            config.sandbox_runtime_path = Some(fetched);
+        }
         let kernel = if let Some(path) = config.kernel_path.clone() {
             Some(
                 tokio::task::spawn_blocking(move || PinnedKernel::open(&path))
@@ -8751,6 +8775,32 @@ mod tests {
             .err()
             .expect("driver initialization must reject caller-provided snapshot state");
         assert!(error.contains("driver-owned"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn startup_fails_when_the_sandbox_runtime_image_cannot_be_fetched() {
+        // A loopback port nothing listens on.
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let state = tempfile::tempdir().unwrap();
+
+        let Err(error) = VmDriver::new(VmDriverConfig {
+            grpc_endpoint: "http://127.0.0.1:8080".to_string(),
+            bootstrap_image: "bootstrap:latest".to_string(),
+            state_dir: state.path().to_path_buf(),
+            sandbox_runtime_path: None,
+            sandbox_runtime_image: Some(format!("127.0.0.1:{port}/sandbox:test")),
+            ..Default::default()
+        })
+        .await
+        else {
+            panic!("startup must not succeed without the sandbox binary");
+        };
+        assert!(error.contains("failed to fetch manifest"), "{error}");
+        assert!(error.contains("127.0.0.1"), "{error}");
     }
 
     #[test]

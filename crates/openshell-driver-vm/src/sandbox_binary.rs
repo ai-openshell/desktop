@@ -9,15 +9,28 @@ use openshell_core::driver_utils::validate_linux_elf_binary;
 
 fn required(path: Option<&Path>) -> Result<&Path, String> {
     path.ok_or_else(|| {
-        "sandbox_runtime_path is required when using the vm compute driver: set it in \
-         [openshell.drivers.vm] or pass --sandbox-runtime-path pointing \
-         to the static Linux openshell-sandbox binary"
+        "sandbox_runtime_path is required when using the vm compute driver unless \
+         sandbox_runtime_image is set: set it in [openshell.drivers.vm], or pass \
+         --sandbox-runtime-path pointing to the static Linux openshell-sandbox binary"
             .to_string()
     })
 }
 
 fn validate(path: &Path) -> Result<(), String> {
     validate_linux_elf_binary(path).map_err(|error| format!("sandbox_runtime_path: {error}"))
+}
+
+/// Check that a sandbox binary source is configured, without fetching.
+///
+/// A path must name a Linux ELF file and wins over an image. An image is
+/// fetched only when the driver starts, so here it only has to parse.
+pub fn validate_sandbox_source(path: Option<&Path>, image: Option<&str>) -> Result<(), String> {
+    match (path, image) {
+        (None, Some(image)) => {
+            openshell_container_runtime::oci_binary::parse_sandbox_image(image).map(|_| ())
+        }
+        _ => validate_sandbox_runtime_path(path),
+    }
 }
 
 /// Check that `sandbox_runtime_path` is set and names a Linux ELF file.
@@ -53,6 +66,36 @@ mod tests {
             );
             assert!(error.contains("--sandbox-runtime-path"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_blank_or_malformed_image_is_rejected_unless_a_path_is_set() {
+        for bad in [
+            "",
+            "   ",
+            "not a reference",
+            "quay.io/x@sha256:abc",
+            "quay.io/x:",
+        ] {
+            let error = validate_sandbox_source(None, Some(bad)).unwrap_err();
+            assert!(error.contains("sandbox_runtime_image"), "{bad:?}: {error}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("openshell-sandbox");
+        std::fs::write(&binary, b"\x7fELFsandbox").unwrap();
+        validate_sandbox_source(Some(&binary), Some("not a reference")).unwrap();
+    }
+
+    #[test]
+    fn an_image_satisfies_the_source_only_when_no_path_is_set() {
+        validate_sandbox_source(None, Some("quay.io/example/sandbox:1")).unwrap();
+        assert!(validate_sandbox_source(None, None).is_err());
+        let absent = Path::new("/nonexistent/openshell-sandbox");
+        assert!(
+            validate_sandbox_source(Some(absent), Some("quay.io/example/sandbox:1")).is_err(),
+            "an explicit path is validated even when an image is also set"
+        );
     }
 
     #[test]
