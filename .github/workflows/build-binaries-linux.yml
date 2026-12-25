@@ -70,6 +70,4 @@ jobs:
           package: ${{ matrix.package }}
           binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
-          # openshelld's version output is the gateway's, not "openshelld <version>".
-          run-check: "false"
           cargo-version: ${{ inputs.cargo-version }}

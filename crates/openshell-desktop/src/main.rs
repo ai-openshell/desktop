@@ -62,6 +62,10 @@ fn main() -> Result<()> {
 
     openshell_desktop::bootstrap::ensure_local_pki_if_needed(&raw_args)?;
 
+    // Let clap print help, version and errors as openshelld before the gateway
+    // parses valid arguments again under its own name.
+    openshell_desktop::command().get_matches();
+
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
