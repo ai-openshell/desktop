@@ -209,8 +209,19 @@ impl VmFactory {
 
         let current_exe = std::env::current_exe()
             .map_err(|error| Error::execution(format!("resolve openshelld path: {error}")))?;
+        #[cfg(feature = "supervisor")]
+        let host_supervisor_command = (
+            current_exe.clone(),
+            vec![crate::SUPERVISOR_SUBCOMMAND.to_string()],
+        );
+        #[cfg(not(feature = "supervisor"))]
+        let host_supervisor_command = (
+            require_host_supervisor_from_env().map_err(Error::config)?,
+            Vec::new(),
+        );
         let trust = context.network_trust_bundle();
         let config = VmDriverConfig {
+            host_supervisor_command: Some(host_supervisor_command),
             shared_supervisor,
             allow_driver_config: admission.allow_driver_config,
             resource_admission: admission.resource_admission,
@@ -221,7 +232,7 @@ impl VmFactory {
                 .unwrap_or_default(),
             supervisor_gateway_name: Some(context.gateway_name().to_string()),
             state_dir: settings.state_dir,
-            launcher_bin: Some(current_exe.clone()),
+            launcher_bin: Some(current_exe),
             default_image: settings.default_image,
             bootstrap_image: settings.bootstrap_image,
             kernel_path: settings.kernel_path,
@@ -256,22 +267,7 @@ impl VmFactory {
             enable_bind_mounts: settings.enable_bind_mounts,
         };
 
-        let driver = VmDriver::new(config).await.map_err(Error::execution)?;
-        // A build with the supervisor runs it and ignores OPENSHELL_VM_SUPERVISOR_BIN,
-        // which belongs to the standalone driver.
-        #[cfg(feature = "supervisor")]
-        let driver = driver.with_host_supervisor_command(
-            current_exe,
-            vec![crate::SUPERVISOR_SUBCOMMAND.to_string()],
-        );
-        // A build without it has no supervisor of its own, so like the standalone
-        // driver it requires one from the environment.
-        #[cfg(not(feature = "supervisor"))]
-        let driver = driver.with_host_supervisor_command(
-            require_host_supervisor_from_env().map_err(Error::config)?,
-            Vec::new(),
-        );
-        Ok(driver)
+        VmDriver::new(config).await.map_err(Error::execution)
     }
 }
 
