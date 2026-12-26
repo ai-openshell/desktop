@@ -25,6 +25,19 @@ use std::sync::Arc;
 use tempfile::TempDir;
 
 #[test]
+fn runtime_dir_socket_skips_empty_and_unset_values() {
+    assert_eq!(runtime_dir_socket_from(None), None);
+    assert_eq!(
+        runtime_dir_socket_from(Some(std::ffi::OsStr::new(""))),
+        None
+    );
+    assert_eq!(
+        runtime_dir_socket_from(Some(std::ffi::OsStr::new("/run/user/1000"))),
+        Some(std::path::PathBuf::from("/run/user/1000/docker.sock"))
+    );
+}
+
+#[test]
 fn startup_error_log_tails_fit_grpc_header_budget() {
     // Multibyte text exercises both the UTF-8 cut and worst-case gRPC message
     // percent encoding. Preserve the supervisor's final diagnostic.
