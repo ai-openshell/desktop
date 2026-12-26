@@ -9547,16 +9547,29 @@ mod tests {
                 .spawn()
                 .unwrap()
         };
-        for (component, child) in [
-            ("VM", spawn_exited_child()),
-            ("host supervisor", running_child()),
-        ] {
+        for component in ["VM", "host supervisor"] {
+            let mut exited = spawn_exited_child();
+            // The monitor polls both children; only the intended process
+            // should have exited when that polling begins.
+            exited.wait().await.unwrap();
+            let (child, supervisor) = if component == "VM" {
+                (exited, running_child())
+            } else {
+                (running_child(), exited)
+            };
             let temp = tempfile::tempdir().unwrap();
             std::fs::write(temp.path().join("rootfs-console.log"), "agent output\n").unwrap();
             std::fs::write(temp.path().join("supervisor.err.log"), "supervisor error\n").unwrap();
             let driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
             let mut events = driver.events.subscribe();
-            insert_test_record(&driver, "sb-exit", temp.path().to_path_buf(), child).await;
+            insert_test_record(
+                &driver,
+                "sb-exit",
+                temp.path().to_path_buf(),
+                child,
+                supervisor,
+            )
+            .await;
 
             driver.monitor_sandbox("sb-exit".to_string()).await;
 
@@ -12904,6 +12917,7 @@ mod tests {
             "sandbox-123",
             state_file.clone(),
             spawn_exited_child(),
+            spawn_exited_child(),
         )
         .await;
 
@@ -13797,6 +13811,7 @@ while :; do sleep 0.05; done"#,
         sandbox_id: &str,
         state_dir: PathBuf,
         child: Child,
+        supervisor: Child,
     ) {
         let sandbox = Sandbox {
             id: sandbox_id.to_string(),
@@ -13806,7 +13821,7 @@ while :; do sleep 0.05; done"#,
         let process = Arc::new(Mutex::new(VmProcess {
             child,
             supervision: crate::shared::SandboxSupervision::Dedicated {
-                child: spawn_exited_child(),
+                child: supervisor,
                 liveness: None,
             },
             deleting: false,
