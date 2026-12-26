@@ -72,9 +72,11 @@ impl Registry {
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{digest_header}Content-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
-                stream.write_all(response.as_bytes()).await.unwrap();
-                stream.write_all(body).await.unwrap();
-                stream.shutdown().await.unwrap();
+                // The client may close the connection early, for example
+                // when a body is over its limit.
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+                let _ = stream.shutdown().await;
             }
         });
         Self {
@@ -121,15 +123,23 @@ impl Drop for Registry {
     }
 }
 
+/// The driver's client, built by [`registry_client_with`] as in production,
+/// for the plain-HTTP loopback registries of these tests.
 fn client() -> OciClient {
-    OciClient::new(ClientConfig {
+    registry_client_with(ClientConfig {
         protocol: ClientProtocol::Http,
-        platform_resolver: Some(Box::new(linux_platform_resolver)),
-        no_proxy: Some("*".to_string()),
+        // An explicit proxy stops reqwest from using the proxy environment
+        // variables, and `no_proxy` sends loopback requests around it, so the
+        // registries are reached directly on any machine. (`*` would not do:
+        // it matches host names, not addresses.)
+        http_proxy: Some("http://127.0.0.1:9".to_string()),
+        https_proxy: Some("http://127.0.0.1:9".to_string()),
+        no_proxy: Some("127.0.0.0/8".to_string()),
         read_timeout: Some(Duration::from_secs(5)),
         connect_timeout: Some(Duration::from_secs(5)),
         ..Default::default()
     })
+    .unwrap()
 }
 
 fn sha256(body: &[u8]) -> String {
@@ -686,4 +696,174 @@ async fn bootstrap_extraction_limit_spans_layers_and_cleans_failed_build() {
         0o555
     );
     fs::set_permissions(rootfs.join("readonly"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn an_oversized_manifest_fails_once_without_a_retry() {
+    let limit = usize::try_from(oci_transport::DEFAULT_MAX_METADATA_BYTES).unwrap();
+    let oversized = vec![b' '; limit + 1];
+    let registry = Registry::start(
+        sha256(&oversized),
+        HashMap::from([("latest".to_string(), oversized)]),
+        None,
+        false,
+    )
+    .await;
+    let image = registry.reference(None);
+    let state = tempfile::tempdir().unwrap();
+    let scratch = state.path().join("stage");
+
+    let error = driver(state.path())
+        .pull_registry_image_rootfs(
+            "test",
+            &client(),
+            &parse_registry_reference(&image).unwrap(),
+            &RegistryAuth::Anonymous,
+            &image,
+            &scratch,
+            &scratch.join("rootfs"),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(error.message().contains("4194304 byte limit"), "{error}");
+    let manifest_gets = registry
+        .requests()
+        .iter()
+        .filter(|request| *request == "GET /v2/test/image/manifests/latest")
+        .count();
+    assert_eq!(manifest_gets, 1, "{:?}", registry.requests());
+}
+
+#[tokio::test]
+async fn a_layer_larger_than_the_metadata_limit_is_downloaded() {
+    let limit = usize::try_from(oci_transport::DEFAULT_MAX_METADATA_BYTES).unwrap();
+    let contents = vec![7u8; limit + limit / 4];
+    let registry = Registry::with_layers(vec![(
+        "application/vnd.oci.image.layer.v1.tar",
+        tests::tar_bytes_with_file("large", &contents),
+    )])
+    .await;
+    let image = registry.reference(None);
+    let state = tempfile::tempdir().unwrap();
+    let staging = state.path().join("stage");
+    let rootfs = staging.join("rootfs");
+
+    driver(state.path())
+        .pull_registry_image_rootfs(
+            "test",
+            &client(),
+            &parse_registry_reference(&image).unwrap(),
+            &RegistryAuth::Anonymous,
+            &image,
+            &staging,
+            &rootfs,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(fs::read(rootfs.join("large")).unwrap(), contents);
+}
+
+#[tokio::test]
+async fn a_blob_error_with_an_endless_body_keeps_its_status_and_is_retried() {
+    // GATOR-7bb99f66-01: two 503 responses whose bodies do not end, then the
+    // blob. Each error body is cut at its limit, the 503 is still reported,
+    // and the pull is retried.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt as _;
+
+    // The server gives up on an error body after this many bytes, so that a
+    // client that does not cut it fails the test instead of reading forever.
+    const SERVED: usize = 64 * 1024 * 1024;
+    // A client that cuts the body at 64 KiB closes the connection while the
+    // server has written that much and what the socket buffers hold.
+    const READ: usize = 16 * 1024 * 1024;
+
+    let blob = b"layer bytes".to_vec();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let blob_requests = Arc::new(AtomicUsize::new(0));
+    let most_served = Arc::new(AtomicUsize::new(0));
+    let (requests, largest, body) = (blob_requests.clone(), most_served.clone(), blob.clone());
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let (requests, largest, body) = (requests.clone(), largest.clone(), body.clone());
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    let Ok(byte) = stream.read_u8().await else {
+                        return;
+                    };
+                    head.push(byte);
+                }
+                if requests.fetch_add(1, Ordering::SeqCst) < 2 {
+                    let _ = stream
+                        .write_all(
+                            b"HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\
+                              Connection: close\r\n\r\n",
+                        )
+                        .await;
+                    let chunk = [b"4000\r\n".as_slice(), &[b'x'; 0x4000], b"\r\n"].concat();
+                    let mut written = 0;
+                    while written < SERVED && stream.write_all(&chunk).await.is_ok() {
+                        written += chunk.len();
+                    }
+                    largest.fetch_max(written, Ordering::SeqCst);
+                } else {
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let _ = stream.write_all(&body).await;
+                }
+            });
+        }
+    });
+    let reference = parse_registry_reference(&format!("{address}/test/image:latest")).unwrap();
+    let descriptor = OciDescriptor {
+        media_type: "application/vnd.oci.image.layer.v1.tar".to_string(),
+        digest: sha256(&blob),
+        size: i64::try_from(blob.len()).unwrap(),
+        ..Default::default()
+    };
+    let state = tempfile::tempdir().unwrap();
+    let path = state.path().join("blob");
+
+    let result = tokio::time::timeout(
+        Duration::from_mins(1),
+        pull_registry_blob_file("test", &client(), &reference, &descriptor, &path),
+    )
+    .await;
+    server.abort();
+
+    let largest = most_served.load(Ordering::SeqCst);
+    assert!(
+        largest < READ,
+        "the client read {largest} bytes of an error body instead of cutting it"
+    );
+    assert!(result.expect("the pull did not finish").is_ok());
+    assert_eq!(fs::read(&path).unwrap(), blob);
+    assert_eq!(blob_requests.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_size_error_is_not_retried() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let error =
+        || OciDistributionError::TransportError(Box::new(oci_transport::ResponseTooLarge::new(1)));
+    assert!(!registry_error_is_retryable(&error()));
+    let calls = AtomicUsize::new(0);
+
+    let result: Result<(), _> = retry_registry_request("test", || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        async { Err(error()) }
+    })
+    .await;
+
+    assert!(oci_transport::response_too_large(&result.unwrap_err()).is_some());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
