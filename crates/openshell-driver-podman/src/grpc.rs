@@ -62,7 +62,11 @@ impl ComputeDriver for PodmanComputeDriver {
         self.validate_sandbox_create(&sandbox)
             .await
             .map_err(Status::from)?;
-        Ok(Response::new(ValidateSandboxCreateResponse {}))
+        Ok(Response::new(ValidateSandboxCreateResponse {
+            ingress_admission: Some(
+                openshell_core::proto::SandboxIngressAdmission::ALL_ISOLATED_LOOPBACK_PORTS,
+            ),
+        }))
     }
 
     async fn get_sandbox(
@@ -422,5 +426,40 @@ mod tests {
             api_path(&format!("/libpod/volumes/{volume_name}"))
         )));
         let _ = std::fs::remove_file(socket_path);
+    }
+
+    // The gateway refuses forwards for a driver that advertises ingress
+    // admission and saves no decision with the sandbox, so the capability and
+    // the decision must come together.
+    #[tokio::test]
+    async fn validate_sandbox_create_reports_ingress_admission() {
+        let driver = PodmanComputeDriver::for_tests(PodmanComputeConfig::default());
+        assert!(
+            driver
+                .capabilities()
+                .unwrap()
+                .extension
+                .unwrap()
+                .supported_capabilities
+                .iter()
+                .any(|capability| {
+                    capability == openshell_core::extension_protocol::COMPUTE_INGRESS_ADMISSION
+                })
+        );
+
+        let response = ComputeDriver::validate_sandbox_create(
+            &ComputeDriverService::new(driver),
+            Request::new(ValidateSandboxCreateRequest {
+                sandbox: Some(openshell_core::proto::compute::v1::DriverSandbox::default()),
+            }),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+
+        assert_eq!(
+            response.ingress_admission,
+            Some(openshell_core::proto::SandboxIngressAdmission::ALL_ISOLATED_LOOPBACK_PORTS)
+        );
     }
 }

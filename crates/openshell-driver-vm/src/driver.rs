@@ -1597,7 +1597,7 @@ impl VmDriver {
             openshell_core::extension_protocol::ExtensionFamily::Compute,
             "openshell/vm",
             openshell_core::VERSION,
-            [],
+            [openshell_core::extension_protocol::COMPUTE_INGRESS_ADMISSION.to_string()],
         );
         extension
             .required_capabilities
@@ -5454,7 +5454,11 @@ impl ComputeDriver for VmDriver {
             .sandbox
             .ok_or_else(|| Status::invalid_argument("sandbox is required"))?;
         self.validate_sandbox(&sandbox)?;
-        Ok(Response::new(ValidateSandboxCreateResponse {}))
+        Ok(Response::new(ValidateSandboxCreateResponse {
+            ingress_admission: Some(
+                openshell_core::proto::SandboxIngressAdmission::ALL_ISOLATED_LOOPBACK_PORTS,
+            ),
+        }))
     }
 
     async fn create_sandbox(
@@ -14860,6 +14864,52 @@ while :; do sleep 0.05; done"#,
             .unwrap();
         assert!(gpu.default_selection_supported);
         assert!(gpu.count_selection_supported);
+    }
+
+    // The gateway refuses forwards for a driver that advertises ingress
+    // admission and saves no decision with the sandbox, so the capability and
+    // the decision must come together.
+    #[tokio::test]
+    async fn validate_sandbox_create_reports_ingress_admission() {
+        let driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
+        assert!(
+            driver
+                .capabilities()
+                .extension
+                .unwrap()
+                .supported_capabilities
+                .iter()
+                .any(|capability| {
+                    capability == openshell_core::extension_protocol::COMPUTE_INGRESS_ADMISSION
+                })
+        );
+
+        let sandbox = Sandbox {
+            id: "sb-ingress".to_string(),
+            name: "ingress".to_string(),
+            spec: Some(SandboxSpec {
+                template: Some(SandboxTemplate {
+                    image: "openshell/sandbox:dev".to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let response = ComputeDriver::validate_sandbox_create(
+            &driver,
+            Request::new(ValidateSandboxCreateRequest {
+                sandbox: Some(sandbox),
+            }),
+        )
+        .await
+        .unwrap()
+        .into_inner();
+
+        assert_eq!(
+            response.ingress_admission,
+            Some(openshell_core::proto::SandboxIngressAdmission::ALL_ISOLATED_LOOPBACK_PORTS)
+        );
     }
 
     /// Register a stopped, process-free record whose id, name, and workspace are
