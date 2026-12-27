@@ -8415,7 +8415,8 @@ fn pulling_layer_detail(metadata: &HashMap<String, String>) -> Option<String> {
 
 /// The host supervisor named by `OPENSHELL_VM_SUPERVISOR_BIN`, if it is set.
 ///
-/// A set value must name an existing file. Callers pass the result to
+/// A set value must name an executable file that is not world-writable, and is
+/// returned as an absolute path. Callers pass the result to
 /// [`VmDriver::with_host_supervisor_command`]; the driver itself never reads
 /// the environment.
 fn host_supervisor_from_env() -> Result<Option<PathBuf>, String> {
@@ -8435,14 +8436,32 @@ fn host_supervisor_from(value: Option<std::ffi::OsString>) -> Result<Option<Path
     let Some(value) = value.filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    let path = PathBuf::from(value);
-    if path.is_file() {
-        return Ok(Some(path));
+    // Launch would look a bare filename up on PATH.
+    let path = std::path::absolute(value)
+        .map_err(|error| format!("resolve configured host supervisor: {error}"))?;
+    let invalid = |reason: &str| {
+        Err(format!(
+            "configured host supervisor {reason}: {}",
+            path.display()
+        ))
+    };
+    let Some(metadata) = fs::metadata(&path).ok().filter(fs::Metadata::is_file) else {
+        return invalid("does not exist");
+    };
+    if metadata.permissions().mode() & 0o002 != 0 {
+        return invalid("is world-writable");
     }
-    Err(format!(
-        "configured host supervisor does not exist: {}",
-        path.display()
-    ))
+    if rustix::fs::accessat(
+        rustix::fs::CWD,
+        &path,
+        rustix::fs::Access::EXEC_OK,
+        rustix::fs::AtFlags::EACCESS,
+    )
+    .is_err()
+    {
+        return invalid("is not executable by this account");
+    }
+    Ok(Some(path))
 }
 
 fn missing_host_supervisor_message() -> String {
@@ -8455,6 +8474,9 @@ fn missing_host_supervisor_message() -> String {
 mod host_supervisor_env_tests {
     use super::{HOST_SUPERVISOR_ENV, host_supervisor_from};
     use std::ffi::OsString;
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
 
     #[test]
     fn unset_or_empty_means_no_supervisor() {
@@ -8462,15 +8484,50 @@ mod host_supervisor_env_tests {
         assert_eq!(host_supervisor_from(Some(OsString::new())), Ok(None));
     }
 
+    fn supervisor(directory: &Path, mode: u32) -> tempfile::NamedTempFile {
+        let file = tempfile::NamedTempFile::new_in(directory).expect("create");
+        std::fs::set_permissions(file.path(), Permissions::from_mode(mode)).expect("chmod");
+        file
+    }
+
     #[test]
-    fn an_existing_file_is_returned() {
-        let directory = tempfile::tempdir().expect("tempdir");
-        let path = directory.path().join("openshell-supervisor");
-        std::fs::write(&path, b"").expect("write");
+    fn an_executable_file_is_returned() {
+        let file = supervisor(&std::env::temp_dir(), 0o755);
         assert_eq!(
-            host_supervisor_from(Some(path.clone().into_os_string())),
-            Ok(Some(path))
+            host_supervisor_from(Some(file.path().into())),
+            Ok(Some(file.path().to_path_buf()))
         );
+    }
+
+    #[test]
+    fn a_bare_filename_becomes_absolute() {
+        let directory = std::env::current_dir().expect("current directory");
+        let file = supervisor(&directory, 0o755);
+        let name = file.path().file_name().expect("file name");
+        assert_eq!(
+            host_supervisor_from(Some(name.into())),
+            Ok(Some(directory.join(name)))
+        );
+    }
+
+    #[test]
+    fn a_file_this_account_cannot_execute_is_an_error() {
+        // Any execute bit is enough for root.
+        let mode = if rustix::process::geteuid().is_root() {
+            0o644
+        } else {
+            0o601
+        };
+        let file = supervisor(&std::env::temp_dir(), mode);
+        let error = host_supervisor_from(Some(file.path().into())).unwrap_err();
+        assert!(error.contains("is not executable"), "{error}");
+    }
+
+    #[test]
+    fn a_world_writable_file_is_an_error() {
+        let file = supervisor(&std::env::temp_dir(), 0o757);
+        let error = host_supervisor_from(Some(file.path().into())).unwrap_err();
+        assert!(error.contains("is world-writable"), "{error}");
     }
 
     #[test]
