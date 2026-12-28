@@ -48,6 +48,7 @@ use oci_client::manifest::{
 };
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Reference, RegistryOperation};
+use openshell_container_runtime::oci_transport::{self, ResponseLimits};
 use openshell_core::UpstreamProxyConfig;
 use openshell_core::config::DEFAULT_STOP_TIMEOUT_SECS;
 use openshell_core::driver_mounts;
@@ -3812,7 +3813,7 @@ impl VmDriver {
             self.ensure_cached_registry_rootfs_image(
                 sandbox_id,
                 image_ref,
-                &registry_client(),
+                &registry_client()?,
                 &registry_auth(image_ref)?,
                 &sandbox_binary,
             )
@@ -4202,7 +4203,7 @@ impl VmDriver {
             sandbox_id,
             image_ref,
             bootstrap_root_disk,
-            &registry_client(),
+            &registry_client()?,
             &registry_auth(image_ref)?,
         )
         .await
@@ -6096,11 +6097,27 @@ async fn export_local_image_rootfs_to_path(
     }
 }
 
-fn registry_client() -> OciClient {
-    OciClient::new(ClientConfig {
-        platform_resolver: Some(Box::new(linux_platform_resolver)),
-        ..Default::default()
-    })
+/// The registry client of the driver.
+#[allow(clippy::result_large_err)]
+fn registry_client() -> Result<OciClient, Status> {
+    registry_client_with(ClientConfig::default())
+}
+
+/// A registry client built from `base`, with the platform selection and the
+/// bounded transport of the driver: it limits the manifests, indexes, token
+/// responses and error bodies it reads into memory. Pull layers with
+/// [`oci_transport::pull_blob`]. Tests build their client here too, so they
+/// exercise the same wiring.
+#[allow(clippy::result_large_err)]
+fn registry_client_with(base: ClientConfig) -> Result<OciClient, Status> {
+    oci_transport::bounded_client(
+        ClientConfig {
+            platform_resolver: Some(Box::new(linux_platform_resolver)),
+            ..base
+        },
+        ResponseLimits::default(),
+    )
+    .map_err(|err| Status::internal(format!("failed to build the registry client: {err}")))
 }
 
 async fn pin_registry_reference(
@@ -6235,7 +6252,7 @@ async fn pull_registry_blob_file(
         let mut file = tokio::fs::File::create(blob_path)
             .await
             .map_err(RegistryBlobPullError::CreateFile)?;
-        match client.pull_blob(reference, descriptor, &mut file).await {
+        match oci_transport::pull_blob(client, reference, descriptor, &mut file).await {
             Ok(()) => return Ok(file),
             Err(err)
                 if attempt < REGISTRY_REQUEST_MAX_ATTEMPTS && registry_error_is_retryable(&err) =>

@@ -177,6 +177,13 @@ Registry pulls in both caches use the resolved digest as an immutable reference.
 The driver verifies the downloaded manifest against that digest before downloading
 layers. For multi-platform images, it verifies the index and then the selected
 platform manifest. Digest-pinned requests retain the caller's digest.
+The registry client limits what it reads into memory. A manifest, image index
+or token response over 4 MiB fails at once, without a retry, whether or not the
+response declares its length. The body of an error response is read up to
+64 KiB and the rest is dropped; the error keeps its HTTP status, so a 5xx or 429
+is still retried. Layers are not subject to these limits: they stream to disk
+and are checked against their digest. That also applies to layers fetched from
+the alternate `urls` of a layer descriptor, which are sent no credentials.
 Cache keys hash source identities to keep cache and staging filenames bounded.
 Bootstrap cache layout v6 and prepared-image layout v4 rebuild older entries on
 first use; older cache files remain on disk but are not reused for registry images.
