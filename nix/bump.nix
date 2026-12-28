@@ -10,7 +10,7 @@
       inherit (pkgs) lib;
       inherit (inputs.openshell) rev;
       repo = "git+https://github.com/ai-openshell/openshell";
-      lockfiles = lib.fileset.toList (lib.fileset.fileFilter (file: file.name == "Cargo.lock") ../..);
+      lockfiles = lib.fileset.toList (lib.fileset.fileFilter (file: file.name == "Cargo.lock") ../.);
 
       hasWrongPin =
         pkg:
@@ -25,23 +25,24 @@
       ) lockfiles;
     in
     {
-      packages.bump-openshell = pkgs.writeShellApplication {
-        name = "bump-openshell";
+      packages.update = pkgs.writeShellApplication {
+        name = "update";
         runtimeInputs = [
           rustToolchain
           pkgs.git
+          pkgs.oras
         ];
         runtimeEnv = {
           OPENSHELL_REV = rev;
-          LOCKFILES = map (lib.path.removePrefix ../..) lockfiles;
+          LOCKFILES = map (lib.path.removePrefix ../.) lockfiles;
         };
-        text = builtins.readFile ./bump-core.sh;
+        text = builtins.readFile ./update.sh;
       };
 
       checks.openshell-pins =
         pkgs.runCommand "openshell-pins"
           {
-            stale = lib.concatMapStringsSep "\n" (lib.path.removePrefix ../..) staleLockfiles;
+            stale = lib.concatMapStringsSep "\n" (lib.path.removePrefix ../.) staleLockfiles;
           }
           ''
             if [[ -n "$stale" ]]; then
