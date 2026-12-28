@@ -13751,7 +13751,6 @@ mod tests {
         fs::create_dir_all(&base).unwrap();
         let mut driver = rootfs_tar_test_driver(&base, None);
         driver.config.state_dir = base.clone();
-        driver.launcher_bin = base.join("missing-launcher");
         let mut events = driver.events.subscribe();
 
         let image_identity = "test-image";
@@ -13779,8 +13778,12 @@ mod tests {
                 Some(7),
             )
             .await
-            .expect_err("test launcher must fail after staging");
-        assert!(error.message().contains("failed to run image-prep vm"));
+            .expect_err("the image-prep VM must fail to launch after staging");
+        // The test driver has no guest kernel, so the launch fails there.
+        assert!(
+            error.message().contains("kernel_path is required"),
+            "{error}"
+        );
 
         let mut reasons = Vec::new();
         while let Ok(event) = events.try_recv() {
