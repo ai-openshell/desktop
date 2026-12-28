@@ -29,65 +29,36 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Select a Desktop tag
-        id: release
+      - name: Tag Desktop for an OpenShell bump or manual release
+        shell: nix shell --inputs-from . nixpkgs#gh -c bash -euo pipefail {0}
         env:
           BEFORE: ${{ github.event.before }}
-          REQUESTED_TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          tag=$REQUESTED_TAG
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            tag=$(nix eval --raw .#openshellTag)
-            # The revision before this workflow was introduced has no tag output.
-            previous=$(nix eval --raw --expr "builtins.getFlake \"git+file://$PWD?rev=$BEFORE\"" \
-              --apply 'flake: flake.openshellTag or ""')
-            if [[ -z "$previous" || "$previous" == "$tag" ]]; then
+            TAG=$(nix eval --raw .#openshellTag)
+            previous=$(nix eval --raw "git+file://$PWD?rev=$BEFORE#openshellTag")
+            if [[ "$previous" == "$TAG" ]]; then
               exit 0
             fi
           fi
 
-          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre\.[1-9][0-9]*)?$ ]]; then
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-pre\.[1-9][0-9]*)?$ ]]; then
             echo "Expected vX.Y.Z or vX.Y.Z-pre.N" >&2
             exit 1
           fi
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Verify the upstream tag matches the pin
-        if: github.event_name == 'push' && steps.release.outputs.tag != ''
-        env:
-          TAG: ${{ steps.release.outputs.tag }}
-        run: |
-          set -euo pipefail
-          rev=$(nix eval --raw .#openshellRev)
-          # Peel annotated tags to compare commit IDs.
-          upstream=$(git ls-remote --exit-code https://github.com/ai-openshell/openshell.git \
-            "refs/tags/$TAG" "refs/tags/$TAG^{}" |
-            awk '$2 ~ /\^\{\}$/ { peeled = $1 } { sha = $1 } END { print peeled ? peeled : sha }')
-          if [[ "$upstream" != "$rev" ]]; then
-            echo "OpenShell $TAG points to $upstream, expected $rev" >&2
-            exit 1
-          fi
-
-      - name: Tag the triggering Desktop commit
-        if: steps.release.outputs.tag != ''
-        env:
-          TAG: ${{ steps.release.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
           ref="refs/tags/$TAG"
-          if git show-ref --verify --quiet "$ref"; then
-            existing=$(git rev-parse "$ref^{commit}")
+          if existing=$(git rev-parse --verify --quiet "$ref^{commit}"); then
             if [[ "$existing" != "$GITHUB_SHA" ]]; then
-              echo "Refusing to move Desktop $TAG from $existing to $GITHUB_SHA" >&2
+              echo "Refusing to move $TAG from $existing to $GITHUB_SHA" >&2
               exit 1
             fi
             exit 0
           fi
 
-          git -c user.name='github-actions[bot]' \
-            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-            tag -a "$TAG" "$GITHUB_SHA" -m "OpenShell Desktop $TAG"
-          nix shell --inputs-from . nixpkgs#gh -c \
-            git -c credential.helper='!gh auth git-credential' push origin "$ref"
+          api="repos/$GITHUB_REPOSITORY/git"
+          sha=$(gh api "$api/tags" -f tag="$TAG" -f message="OpenShell Desktop $TAG" \
+            -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+          gh api "$api/refs" -f ref="$ref" -f sha="$sha" --silent

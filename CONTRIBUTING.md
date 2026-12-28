@@ -65,8 +65,8 @@ same commit.
 ## Desktop releases
 
 When a push to `main` changes the OpenShell tag in `flake.lock`, the
-[Tag Desktop workflow](.github/workflows/tag-desktop.yml) verifies that the upstream tag
-points to the locked revision and creates the same tag on the pushed Desktop commit.
+[Tag Desktop workflow](.github/workflows/tag-desktop.yml) reads `openshellTag` from the
+flake before and after the push and tags the pushed Desktop commit with the new version.
 This includes promotions from prerelease to stable at the same OpenShell revision.
 
 For an independent Desktop release, run **Tag Desktop** on `main` and enter an unused
