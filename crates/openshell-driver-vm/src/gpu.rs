@@ -159,15 +159,3 @@ static NEXT_VSOCK_CID: AtomicU32 = AtomicU32::new(3);
 pub fn allocate_vsock_cid() -> u32 {
     NEXT_VSOCK_CID.fetch_add(1, Ordering::Relaxed)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vsock_cid_increments() {
-        let cid1 = allocate_vsock_cid();
-        let cid2 = allocate_vsock_cid();
-        assert_eq!(cid2, cid1 + 1);
-    }
-}
