@@ -132,6 +132,51 @@ fn client() -> OciClient {
     })
 }
 
+#[tokio::test]
+async fn registry_blob_retries_truncated_body_and_discards_partial_bytes() {
+    let body = b"complete layer contents";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+                assert!(request.len() < 16 * 1024);
+            }
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            let bytes = if attempt == 0 { &body[..5] } else { body };
+            stream.write_all(bytes).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
+    });
+    let digest = sha256(body);
+    let reference = parse_registry_reference(&format!("{address}/test/image@{digest}")).unwrap();
+    let descriptor = OciDescriptor {
+        digest,
+        size: i64::try_from(body.len()).unwrap(),
+        ..Default::default()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("layer");
+
+    let result =
+        pull_registry_blob_file("test layer", &client(), &reference, &descriptor, &path).await;
+    match result {
+        Ok(_) => {}
+        Err(RegistryBlobPullError::CreateFile(err)) => panic!("create layer file: {err}"),
+        Err(RegistryBlobPullError::Registry(err)) => panic!("pull layer: {err}"),
+    }
+
+    server.await.unwrap();
+    assert_eq!(fs::read(path).unwrap(), body);
+}
+
 fn sha256(body: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(body))
 }
