@@ -36,7 +36,7 @@
           OPENSHELL_REV = rev;
           LOCKFILES = map (lib.path.removePrefix ../..) lockfiles;
         };
-        text = builtins.readFile ./bump-core.sh;
+        text = builtins.readFile ../update.sh;
       };
 
       checks.openshell-pins =

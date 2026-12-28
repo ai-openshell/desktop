@@ -13,6 +13,7 @@
           pkgs.cargo-auditable
           pkgs.gh
           pkgs.jq
+          pkgs.nodejs_24
           pkgs.oras
           pkgs.syft
         ];

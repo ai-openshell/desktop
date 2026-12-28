@@ -37,11 +37,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Provide Node and the GitHub CLI
+      - name: Load the development shell PATH
         shell: bash
         run: |
-          nix build --inputs-from . --no-link --print-out-paths nixpkgs#nodejs_24 nixpkgs#gh |
-            sed "s|$|/bin|" >> "$GITHUB_PATH"
+          dev_env=$(nix print-dev-env)
+          eval "$dev_env"
+          echo "PATH=$PATH" >> "$GITHUB_ENV"
 
       - id: app
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
