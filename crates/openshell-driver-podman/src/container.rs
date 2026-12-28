@@ -18,6 +18,7 @@ use openshell_core::proto_struct::deserialize_optional_non_empty_string_list;
 use openshell_core::{NetworkSupervisorTrustBundle, driver_mounts, proto_struct};
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
@@ -179,6 +180,17 @@ fn default_true() -> bool {
 #[must_use]
 pub fn container_name(workspace: &str, name: &str, id: &str) -> String {
     format!("{CONTAINER_PREFIX}{workspace}--{name}-{id}")
+}
+
+fn sandbox_hostname(sandbox: &DriverSandbox) -> String {
+    // Linux rejects hostnames longer than 64 bytes. Keep short names readable.
+    const MAX_HOSTNAME_BYTES: usize = 64;
+    let hostname = format!("sandbox-{}", sandbox.name);
+    if hostname.len() <= MAX_HOSTNAME_BYTES {
+        return hostname;
+    }
+    let digest = format!("{:x}", Sha256::digest(sandbox.id.as_bytes()));
+    format!("os-sbx-v1-{}", &digest[..20])
 }
 
 /// Build the workspace volume name from the sandbox ID.
@@ -1329,7 +1341,7 @@ fn build_base_spec(
         env,
         volumes,
         image_volumes: user_mounts.image_volumes,
-        hostname: format!("sandbox-{}", sandbox.name),
+        hostname: sandbox_hostname(sandbox),
         // This is the runtime's cwd, not the agent's: Podman must not create
         // or enter the image workspace before OpenShell validates it as the
         // final identity. Agent commands receive that path via --workdir.
@@ -2420,6 +2432,46 @@ mod tests {
             container_name("default", "my-sandbox", "abc-123"),
             "openshell-default--my-sandbox-abc-123"
         );
+    }
+
+    #[test]
+    fn container_spec_preserves_hostnames_at_the_linux_limit() {
+        let name = "a".repeat(56);
+        let sandbox = test_sandbox("test-id", &name);
+        let spec = build_container_spec(&sandbox, &test_config());
+        let expected = format!("sandbox-{name}");
+        assert_eq!(spec["hostname"].as_str(), Some(expected.as_str()));
+        assert_eq!(expected.len(), 64);
+    }
+
+    #[test]
+    fn container_spec_hashes_hostnames_beyond_the_linux_limit() {
+        let config = test_config();
+        for name_len in [57, 63] {
+            let name = "a".repeat(name_len);
+            let mut sandbox = test_sandbox("first-id", &name);
+            sandbox.workspace = "w".repeat(63);
+            let first = build_container_spec(&sandbox, &config);
+            let hostname = first["hostname"].as_str().unwrap();
+            assert_eq!(hostname.len(), 30);
+            assert!(
+                hostname
+                    .strip_prefix("os-sbx-v1-")
+                    .unwrap()
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+            );
+            assert_eq!(
+                first["hostname"],
+                build_container_spec(&sandbox, &config)["hostname"]
+            );
+            crate::client::validate_name(first["name"].as_str().unwrap()).unwrap();
+
+            sandbox.workspace = "x".repeat(63);
+            sandbox.id = "second-id".into();
+            let second = build_container_spec(&sandbox, &config);
+            assert_ne!(first["hostname"], second["hostname"]);
+        }
     }
 
     #[test]
