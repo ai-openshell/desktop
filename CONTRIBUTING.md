@@ -22,6 +22,15 @@ Use Nix with flakes enabled for the OpenShell pin and Nix formatting checks.
 | `nix flake check` | Check Nix formatting and the OpenShell pins |
 | `nix run .#update` | Refresh sandbox-kernels, sync Cargo lockfiles and check the flake |
 
+## Documentation
+
+The driver documentation lives in [`docs/`](docs/) as a native `docset.yml` docset that
+[ai-openshell/website](https://github.com/ai-openshell/website) publishes. Write pages as MDX with
+`title`, `sidebar-title` and `description` front matter and the SPDX license lines, and list each page
+in `docs/docset.yml`. Link to core pages with `core://<path>` and to pages in this docset with
+root-relative links such as `/drivers/docker`. Follow the style guide in
+[`docs/CONTRIBUTING.mdx`](https://github.com/ai-openshell/openshell/blob/main/docs/CONTRIBUTING.mdx).
+
 ## Commits and pull requests
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/):

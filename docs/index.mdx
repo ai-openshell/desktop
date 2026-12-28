@@ -1,0 +1,22 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+title: "OpenShell Desktop Drivers"
+sidebar-title: "Overview"
+description: "Install, configure, and troubleshoot the Docker, Podman, and MicroVM compute drivers for OpenShell."
+---
+
+The Docker, Podman, and MicroVM compute drivers run OpenShell sandboxes on a single machine, such as a developer workstation or a gateway host. They ship from the [desktop repository](https://github.com/ai-openshell/desktop), separately from the core gateway and supervisor. Each gateway runs one compute driver at a time, selected with `compute_driver` in the gateway TOML file. The CLI workflow is the same for every driver: you create, connect to, stop, start, and delete sandboxes through the gateway.
+
+| Driver | `compute_driver` | Use when |
+|---|---|---|
+| [Docker](/drivers/docker) | `docker` | Local development and single-machine gateways. |
+| [Podman](/drivers/podman) | `podman` | Rootless Linux workstations without a Docker daemon. |
+| [MicroVM](/drivers/microvm) | `vm` | Workloads need a VM boundary instead of a container boundary. |
+
+Kubernetes, Windows MXC, and extension drivers are documented in the core OpenShell documentation. To choose a driver, refer to [Sandbox Runtimes](core://how-it-works/sandboxes/runtimes). For every gateway option outside the driver tables, refer to the [Gateway Configuration File](core://how-it-works/gateways/configuration) reference.
+
+## Operate
+
+- [Running the Gateway as a Container](/gateways/container-deployment) runs the gateway with `docker run` or Docker Compose against the Docker or Podman driver.
+- [Logs](/observability) shows where the supervisor and workload write logs on each driver.
+- [Troubleshooting](/troubleshooting) diagnoses gateways and sandboxes that use these drivers.
