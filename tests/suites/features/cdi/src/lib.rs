@@ -86,6 +86,8 @@ enum Check {
     NonRoot { expect: bool },
     /// Whether the workload's groups include the group that owns `path`.
     InGroupOf { path: String, expect: bool },
+    /// Whether the workload's groups include the group ID `gid`.
+    InGroup { gid: u32, expect: bool },
     /// Connecting to the unix socket at `path` works and it echoes what is
     /// sent. The probe needs `perl` or `python3`, which the default workload
     /// image has.
@@ -161,6 +163,13 @@ impl Check {
                 path: text("path")?,
                 expect: flag("expect")?,
             }),
+            Some("in-group") => Ok(Self::InGroup {
+                gid: value["gid"]
+                    .as_u64()
+                    .and_then(|gid| u32::try_from(gid).ok())
+                    .ok_or_else(|| Error::msg(format!("check {value} needs a group ID `gid`")))?,
+                expect: flag("expect")?,
+            }),
             Some("echo-socket") => Ok(Self::EchoSocket {
                 path: text("path")?,
                 expect: access()?,
@@ -182,6 +191,7 @@ impl Check {
             Self::Write { path, .. } => format!("write:{path}"),
             Self::NonRoot { .. } => "non-root".to_string(),
             Self::InGroupOf { path, .. } => format!("in-group-of:{path}"),
+            Self::InGroup { gid, .. } => format!("in-group:{gid}"),
             Self::EchoSocket { path, .. } => format!("echo-socket:{path}"),
         }
     }
@@ -220,6 +230,9 @@ impl Check {
             Self::InGroupOf { path, .. } => format!(
                 r#"set -- $(ls -ln '{path}' 2>/dev/null); case " $(id -G) " in *" $4 "*) printf ok ;; *) printf missing-group ;; esac"#
             ),
+            Self::InGroup { gid, .. } => format!(
+                r#"case " $(id -G) " in *" {gid} "*) printf ok ;; *) printf missing-group ;; esac"#
+            ),
             // `no-client` and `no-echo` are not expected by any scenario, so a
             // workload without perl/python3 or a socket that does not echo fails
             // the check with a result that says why.
@@ -242,7 +255,7 @@ impl Check {
             | Self::Write { expect, .. }
             | Self::EchoSocket { expect, .. } => expect.result().to_string(),
             Self::NonRoot { expect } => if *expect { "ok" } else { "root" }.to_string(),
-            Self::InGroupOf { expect, .. } => {
+            Self::InGroupOf { expect, .. } | Self::InGroup { expect, .. } => {
                 if *expect { "ok" } else { "missing-group" }.to_string()
             }
         }
@@ -488,6 +501,8 @@ mod tests {
             json!({"type": "non-root", "expect": "yes"}),
             // The retired names are not accepted.
             json!({"type": "group-of", "path": "/d"}),
+            json!({"type": "in-group", "gid": "64123"}),
+            json!({"type": "in-group"}),
         ] {
             assert!(Check::from_json(&bad).is_err(), "{bad} should not parse");
         }
@@ -502,6 +517,7 @@ mod tests {
             json!({"type": "non-root", "expect": false}),
             json!({"type": "in-group-of", "path": "/d"}),
             json!({"type": "echo-socket", "path": "/s", "expect": "denied"}),
+            json!({"type": "in-group", "gid": 64123}),
         ]);
         assert_eq!(
             parsed[0],
@@ -517,6 +533,8 @@ mod tests {
         assert_eq!(parsed[4].expected(), "ok");
         assert_eq!(parsed[5].expected(), "denied");
         assert_eq!(parsed[5].id(), "echo-socket:/s");
+        assert_eq!(parsed[6].expected(), "ok");
+        assert_eq!(parsed[6].id(), "in-group:64123");
     }
 
     #[test]
@@ -699,6 +717,13 @@ mod tests {
         );
         assert_eq!(
             observe(json!({"type": "in-group-of", "path": fx.path("nope")})),
+            "missing-group"
+        );
+        let gid = String::from_utf8(Command::new("id").arg("-g").output().unwrap().stdout).unwrap();
+        let gid: u32 = gid.trim().parse().unwrap();
+        assert_eq!(observe(json!({"type": "in-group", "gid": gid})), "ok");
+        assert_eq!(
+            observe(json!({"type": "in-group", "gid": 4_294_967_294_u32})),
             "missing-group"
         );
     }
