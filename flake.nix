@@ -5,7 +5,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    openshell.url = "github:ai-openshell/openshell/v0.1.15-pre.5";
+    openshell.url = "github:ai-openshell/openshell/002725429e732ba6f9e21258b58104aaff3dcb6c";
     flake-parts = {
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
