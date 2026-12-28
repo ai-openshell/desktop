@@ -25,11 +25,12 @@
       ) lockfiles;
     in
     {
-      packages.bump-openshell = pkgs.writeShellApplication {
-        name = "bump-openshell";
+      packages.update = pkgs.writeShellApplication {
+        name = "update";
         runtimeInputs = [
           rustToolchain
           pkgs.git
+          pkgs.oras
         ];
         runtimeEnv = {
           OPENSHELL_REV = rev;

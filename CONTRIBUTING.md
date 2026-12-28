@@ -20,7 +20,7 @@ Use Nix with flakes enabled for the OpenShell pin and Nix formatting checks.
 | `mise run fmt` | Format the code |
 | `mise run workflows:check` | Lint the GitHub workflows and the `hack/` scripts |
 | `nix flake check` | Check Nix formatting and the OpenShell pins |
-| `nix run .#bump-openshell` | Sync the Cargo lockfiles with the OpenShell input |
+| `nix run .#update` | Refresh sandbox-kernels, sync Cargo lockfiles and check the flake |
 
 ## Commits and pull requests
 
@@ -42,24 +42,21 @@ The [OpenShell Pin Bump workflow](.github/workflows/openshell-bump.yml) checks f
 every six hours. To request a bump manually, run it on `main` with a release or prerelease tag.
 The default, `latest`, selects the highest version, including prereleases. The workflow checks
 that the test-inputs bundle is available before opening a pull request. Scheduled runs skip a
-revision whose bump pull request was closed; a manual run proposes it again. The workflow posts to
+tag whose bump pull request was closed. A manual run can propose it again. The workflow posts to
 the same Slack channel as OpenShell's release workflows when it opens a bump or fails.
 
-To update locally, choose a tag with a published test-inputs bundle and run these commands
-from the repository root. Replace the example tag with the one you want.
+To update locally, change the tag in `openshell.url` in `flake.nix` to a release with a
+published test-inputs bundle. Then run the following from the repository root.
 
 ```shell
-tag=v0.1.14-pre.6
-nix flake update openshell \
-  --override-input openshell "github:ai-openshell/openshell/$tag" \
-  --output-lock-file flake.lock
-nix run .#bump-openshell
-nix flake check --no-update-lock-file
+nix flake update openshell
+nix run .#update
 ```
 
-Include `flake.lock` and the updated Cargo lockfiles in the same pull request. Leave
-`flake.nix` unchanged. A plain `nix flake update` can select an unreleased commit from
-OpenShell's default branch.
+The update command also refreshes `sandbox-kernels` from its main branch.
+Include `flake.nix`, `flake.lock` and any changed Cargo lockfiles in the same pull request.
+A stable release can share a commit with a prerelease. In that case the tag changes in
+both Nix files and the Cargo lockfiles stay unchanged.
 
 Driver Build and Test has no override: to try another OpenShell revision, open a pull request that
 moves the pin, so the gateway, tmachine, the test runner and the test inputs always come from the
