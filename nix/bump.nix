@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 { inputs, ... }:
+let
+  lock = builtins.fromJSON (builtins.readFile ../flake.lock);
+  root = lock.nodes.${lock.root};
+in
 {
   flake.openshellRev = inputs.openshell.rev;
+  flake.openshellTag = lock.nodes.${root.inputs.openshell}.original.ref or "";
 
   perSystem =
     { pkgs, rustToolchain, ... }:
