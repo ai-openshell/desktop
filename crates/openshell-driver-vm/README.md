@@ -178,8 +178,14 @@ The driver verifies the downloaded manifest against that digest before downloadi
 layers. For multi-platform images, it verifies the index and then the selected
 platform manifest. Digest-pinned requests retain the caller's digest.
 Cache keys hash source identities to keep cache and staging filenames bounded.
-Bootstrap cache layout v6 and prepared-image layout v4 rebuild older entries on
+Bootstrap cache layout v7 and prepared-image layout v5 rebuild older entries on
 first use; older cache files remain on disk but are not reused for registry images.
+The driver records the image config's `Env` beside each cached disk and gives it
+to the workload beneath the sandbox template and spec `environment`. The image
+cannot set `OPENSHELL_*` variables or override the session defaults (`HOME`,
+`USER`, `SHELL`, `TERM`), matching Docker; explicit template or spec entries
+still override them. A rootfs tar has no image config, so its workload receives
+only the requested environment.
 Both caches are scoped by source image identity and OpenShell version, so an
 OpenShell upgrade builds a fresh guest rootfs instead of reusing one with an old
 embedded supervisor. Host-side bootstrap layer assembly preserves relative

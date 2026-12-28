@@ -87,6 +87,13 @@ impl Registry {
     async fn with_layers(layers: Vec<(&str, Vec<u8>)>) -> Self {
         let mut manifest: serde_json::Value = serde_json::from_slice(&manifest("config")).unwrap();
         let mut objects = HashMap::new();
+        let config = image_config();
+        manifest["config"] = serde_json::json!({
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": sha256(&config),
+            "size": config.len(),
+        });
+        objects.insert(sha256(&config), config);
         manifest["layers"] = layers
             .into_iter()
             .map(|(media_type, bytes)| {
@@ -130,6 +137,19 @@ fn client() -> OciClient {
         connect_timeout: Some(Duration::from_secs(5)),
         ..Default::default()
     })
+}
+
+/// The `Env` the `with_layers` fixture's image config declares.
+const IMAGE_ENV: [&str; 2] = ["PATH=/opt/tool/bin:/usr/bin", "FROM_IMAGE=1"];
+
+fn image_config() -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "architecture": linux_oci_arch(),
+        "os": "linux",
+        "config": { "Env": IMAGE_ENV },
+        "rootfs": { "type": "layers", "diff_ids": [] },
+    }))
+    .unwrap()
 }
 
 fn sha256(body: &[u8]) -> String {
@@ -337,12 +357,11 @@ async fn accepts_sha512_pin(bootstrap: bool) {
         .unwrap_err();
         // Reaching the deliberate blob 404 proves real cache staging and
         // manifest verification succeeded without requiring a VM or formatter.
-        let expected = if bootstrap {
-            "failed to download layer"
-        } else {
-            "failed to download config"
-        };
-        assert!(error.message().contains(expected), "{error}");
+        // Both paths fetch the image config, for its `Env`, before any layer.
+        assert!(
+            error.message().contains("failed to download config"),
+            "{error}"
+        );
         assert!(error.message().contains("fixture has no blob"), "{error}");
         let requests = registry.requests();
         assert!(requests.contains(&format!("GET /v2/test/image/manifests/{digest}")));
@@ -663,7 +682,7 @@ async fn bootstrap_extraction_limit_spans_layers_and_cleans_failed_build() {
     driver.config.bootstrap_extraction_max_bytes = std::num::NonZeroU64::new(9 * 4096);
     let staging = state.path().join("retry");
     let rootfs = staging.join("rootfs");
-    driver
+    let image_env = driver
         .pull_registry_image_rootfs(
             "test",
             &client,
@@ -675,7 +694,9 @@ async fn bootstrap_extraction_limit_spans_layers_and_cleans_failed_build() {
         )
         .await
         .unwrap();
+    assert_eq!(image_env, IMAGE_ENV);
     assert_eq!(fs::read(rootfs.join("shared")).unwrap(), [2; 4096]);
+    assert!(!staging.join("config").exists());
     assert!(!staging.join("layers").exists());
     assert_eq!(
         fs::metadata(rootfs.join("readonly"))
@@ -686,4 +707,74 @@ async fn bootstrap_extraction_limit_spans_layers_and_cleans_failed_build() {
         0o555
     );
     fs::set_permissions(rootfs.join("readonly"), fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[tokio::test]
+async fn prepared_registry_image_records_config_env_before_building_the_disk() {
+    let registry = Registry::with_layers(vec![(
+        "application/vnd.oci.image.layer.v1.tar",
+        tests::tar_bytes_with_file("file", b"x"),
+    )])
+    .await;
+    let image = registry.reference(None);
+    let state = tempfile::tempdir().unwrap();
+    let driver = driver(state.path());
+    // The test driver has no VM launcher, so the disk build fails after the
+    // image is staged. The environment is already recorded by then.
+    ensure_image(&driver, &image, &client(), false)
+        .await
+        .unwrap_err();
+    let entries = fs::read_dir(image_cache_root_dir(state.path()))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join(IMAGE_CACHE_ENV_FILE).is_file())
+        .collect::<Vec<_>>();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let identity = entries[0].file_name().unwrap().to_str().unwrap();
+    assert!(!entries[0].join(IMAGE_CACHE_ROOTFS_IMAGE).exists());
+    let recorded: Vec<String> =
+        serde_json::from_slice(&fs::read(entries[0].join(IMAGE_CACHE_ENV_FILE)).unwrap()).unwrap();
+    assert_eq!(recorded, IMAGE_ENV, "{identity}");
+}
+
+#[tokio::test]
+async fn registry_image_with_unparseable_config_is_rejected() {
+    let mut manifest: serde_json::Value = serde_json::from_slice(&manifest("config")).unwrap();
+    let config = b"not an image config".to_vec();
+    manifest["config"]["digest"] = sha256(&config).into();
+    manifest["config"]["size"] = config.len().into();
+    let body = serde_json::to_vec(&manifest).unwrap();
+    let digest = sha256(&body);
+    let registry = Registry::start(
+        digest.clone(),
+        HashMap::from([
+            (digest, body.clone()),
+            ("latest".to_string(), body),
+            (sha256(&config), config),
+        ]),
+        None,
+        false,
+    )
+    .await;
+    let image = registry.reference(None);
+    for bootstrap in [true, false] {
+        let state = tempfile::tempdir().unwrap();
+        let error = ensure_image(&driver(state.path()), &image, &client(), bootstrap)
+            .await
+            .unwrap_err();
+        assert!(
+            error.message().contains("parse OCI image config"),
+            "{bootstrap}: {error}"
+        );
+        assert!(
+            fs::read_dir(image_cache_root_dir(state.path())).is_ok_and(|mut entries| {
+                entries.all(|entry| {
+                    let path = entry.unwrap().path();
+                    !path.join(IMAGE_CACHE_ROOTFS_IMAGE).exists()
+                        && !path.join(IMAGE_CACHE_ENV_FILE).exists()
+                })
+            }) || !image_cache_root_dir(state.path()).exists(),
+            "a rejected image must not publish a disk or env record"
+        );
+    }
 }
