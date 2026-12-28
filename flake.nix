@@ -37,7 +37,7 @@
         ./nix/devshell.nix
         ./nix/formatter.nix
         ./nix/guest.nix
-        ./nix/bump
+        ./nix/bump.nix
         ./nix/tmachine.nix
       ];
     };
