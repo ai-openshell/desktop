@@ -16,6 +16,7 @@
 
 mod child;
 mod proxy;
+mod selinux;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -220,6 +221,24 @@ impl DesktopSharedSupervisor {
             trace_context: RegistrationTraceContext::current(),
         })
     }
+
+    fn bind_control_proxy(
+        &self,
+        endpoint: SharedControlEndpoint,
+        route: String,
+    ) -> std::result::Result<StagedControlProxy, SharedSupervisorError> {
+        // Only Docker and Podman bind-mount a directory under this root.
+        let container_socket = matches!(
+            &endpoint,
+            SharedControlEndpoint::Unix(path) if path.starts_with(&self.socket_root)
+        );
+        let bind = || StagedControlProxy::bind(endpoint, self.runtime_address.clone(), route);
+        if container_socket {
+            selinux::bind_container_socket(bind)
+        } else {
+            bind()
+        }
+    }
 }
 
 impl SharedSupervisor for DesktopSharedSupervisor {
@@ -263,8 +282,7 @@ impl SharedSupervisor for DesktopSharedSupervisor {
 
             // Bind the new endpoint before placement so any existing live
             // endpoint for this sandbox stays intact if placement fails.
-            let staged =
-                StagedControlProxy::bind(endpoint, self.runtime_address.clone(), route.clone())?;
+            let staged = self.bind_control_proxy(endpoint, route.clone())?;
 
             if let Err(error) = launch_with_readiness(
                 &self.supervision,
