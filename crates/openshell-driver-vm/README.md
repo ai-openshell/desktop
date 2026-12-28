@@ -128,7 +128,7 @@ Select the VM driver with `--compute-driver vm`, `OPENSHELL_COMPUTE_DRIVER=vm`, 
 | `sandbox_runtime_path` | unset | Required. Host path to the static Linux `openshell-sandbox` binary that runs as guest PID 1. The standalone driver accepts `--sandbox-runtime-path`. The driver refuses to start when it is unset, unreadable, or not a Linux ELF file, and gateway auto-detection then reports the driver as unavailable. The file is read each time a bootstrap root disk is prepared and its contents are part of the root disk cache key, so a replaced binary takes effect for the next sandbox. It is never looked up on `$PATH`. |
 | `vcpus` | `2` | vCPUs per sandbox. |
 | `mem_mib` | `2048` | Memory per sandbox, in MiB. |
-| `overlay_disk_mib` | `4096` | Sparse writable overlay disk size per sandbox, in MiB. |
+| `overlay_disk_mib` | `4096` | Sparse writable overlay disk size per sandbox, in MiB. Applies to new overlays only. |
 | `krun_log_level` | `1` | libkrun verbosity (0-5). |
 | `guest_tls_ca` | unset | Historical key name for the host supervisor's gateway CA certificate. Required when `grpc_endpoint` uses `https://`; never copied into the guest. |
 | `https_proxy` | unset | Corporate forward proxy (`http://host:port` or `https://host:port`) that host control chains policy-approved TLS CONNECT egress through. Host-loopback proxy URLs work because control runs on the gateway host. |
@@ -202,6 +202,15 @@ rootfs is used directly. Writes to `/sandbox` and other mutable paths land in
 the overlay while cached image disks remain unchanged. The overlay disk must be
 large enough to hold the compressed payload, unpacked rootfs, and sandbox writes
 during the first prepare.
+
+`overlay_disk_mib` sizes only a new overlay. When a sandbox resumes, the driver
+keeps its existing `overlay.ext4` whatever the current setting, after checking
+that the file is at least as large as the ext4 filesystem recorded in its
+superblock and running `e2fsck -p`. A truncated disk, or one `e2fsck` cannot repair,
+fails the start; a damaged primary superblock is left to `e2fsck`, which can use a
+backup. To grow a stopped sandbox's overlay, stop the sandbox, run `e2fsck -f`, `truncate -s`
+the file to the new size, then `resize2fs` it. To shrink one, run `resize2fs`
+to the smaller size before truncating.
 
 The driver also writes the accepted `DriverSandbox` launch request to
 `<state-dir>/sandboxes/<id>/sandbox.pb`. If the gateway restarts, it starts a
