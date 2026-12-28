@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Tag Desktop
+
+on:
+  push:
+    branches: [main]
+    paths: [flake.lock]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Desktop version (vX.Y.Z or vX.Y.Z-pre.N)
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Compare the whole push and peel existing annotated tags.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tag the triggering Desktop commit
+        env:
+          BEFORE: ${{ github.event.before }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash hack/tag-desktop.sh

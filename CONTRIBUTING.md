@@ -62,6 +62,20 @@ Driver Build and Test has no override: to try another OpenShell revision, open a
 moves the pin, so the gateway, tmachine, the test runner and the test inputs always come from the
 same commit.
 
+## Desktop releases
+
+When a push to `main` changes the OpenShell tag in `flake.lock`, the
+[Tag Desktop workflow](.github/workflows/tag-desktop.yml) verifies that the upstream tag
+points to the locked revision and creates the same tag on the pushed Desktop commit.
+This includes promotions from prerelease to stable at the same OpenShell revision.
+
+For an independent Desktop release, run **Tag Desktop** on `main` and enter an unused
+`vX.Y.Z` or `vX.Y.Z-pre.N` tag. This leaves the OpenShell pin unchanged.
+
+The workflow creates unsigned annotated Git tags. Multiple tags can point to one commit.
+Rerunning a successful run is safe. If the tag already points elsewhere, the workflow
+fails and leaves it in place.
+
 ## tmachine environments
 
 The suites run in tmachine VMs. `nix/tmachine.nix` uses OpenShell's tmachine flake-parts module
