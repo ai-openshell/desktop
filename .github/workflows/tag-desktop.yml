@@ -1,0 +1,57 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Tag Desktop
+
+on:
+  push:
+    branches: [main]
+    paths: [flake.lock]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Desktop version (vX.Y.Z or vX.Y.Z-pre.N)
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: openshell-ci-amd64
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Compare the whole push and peel existing annotated tags.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Tag Desktop for an OpenShell bump or manual release
+        shell: nix shell --inputs-from . nixpkgs#gh -c bash -euo pipefail {0}
+        env:
+          BEFORE: ${{ github.event.before }}
+          TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            TAG=$(nix eval --raw .#openshellTag)
+            previous=$(nix eval --raw "git+file://$PWD?rev=$BEFORE#openshellTag")
+            if [[ "$previous" == "$TAG" ]]; then
+              exit 0
+            fi
+          fi
+
+          ref="refs/tags/$TAG"
+          if existing=$(git rev-parse --verify --quiet "$ref^{commit}"); then
+            [[ "$existing" == "$GITHUB_SHA" ]] && exit 0
+            echo "Refusing to move $TAG from $existing to $GITHUB_SHA" >&2
+            exit 1
+          fi
+
+          api="repos/$GITHUB_REPOSITORY/git"
+          sha=$(gh api "$api/tags" -f tag="$TAG" -f message="OpenShell Desktop $TAG" \
+            -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+          gh api "$api/refs" -f ref="$ref" -f sha="$sha" --silent
