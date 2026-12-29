@@ -263,7 +263,7 @@ When `userns` is configured (e.g. `userns = "auto"` or `userns = "keep-id"`):
 
 Use the VM driver logs and host diagnostics available in the user's environment. Verify:
 
-- The VM driver process is running and reachable by the gateway.
+- The gateway (`openshelld`) is running and the VM driver is built into it.
 - The runtime rootfs exists and matches the expected architecture.
 - `mke2fs` or `mkfs.ext4`, `debugfs`, and `e2fsck` from e2fsprogs are installed. Run `openshell-gateway config preflight` with the intended local VM configuration, service account, and environment to check the selected paths and versions before startup. A remote endpoint reports that host checks were not performed. Explicit `sandbox_uid`/`sandbox_gid` does not remove this prerequisite.
 - A persisted overlay identity error is resolved from its owner marker, overlay
@@ -274,7 +274,7 @@ Use the VM driver logs and host diagnostics available in the user's environment.
 
 For `vm.mounts` (virtiofs host bind mounts) failures, also verify:
 
-- `[openshell.drivers.vm]` sets `allow_driver_config = true` and `enable_bind_mounts = true`; an external VM driver needs `--enable-bind-mounts` and `allow_driver_config` in `--admission-config-json`.
+- `[openshell.drivers.vm]` sets `allow_driver_config = true` and `enable_bind_mounts = true`; a standalone VM driver needs `--enable-bind-mounts` and `allow_driver_config` in `--admission-config-json`.
 - `[openshell.drivers.vm.resource_admission]` sets `enabled = false`; bind mounts are rejected while resource admission is on.
 - The libkrun runtime exports `krun_add_virtiofs4`; otherwise the driver reports "VM bind mounts need a libkrun runtime with virtiofs support". The driver extracts its runtime under `$XDG_DATA_HOME/openshell/vm-runtime/<version>/` (default `~/.local/share`). Check with `nm -D <dir>/libkrun.so | grep krun_add_virtiofs4` on Linux or `nm -gU <dir>/libkrun.dylib | grep krun_add_virtiofs4` on macOS.
 - The sandbox launches on libkrun. GPU sandboxes and QEMU launches do not support VM mounts.
@@ -290,18 +290,13 @@ openshell logs <sandbox-name>
 ### Corporate Upstream Proxy
 
 When VM sandbox egress routes through a corporate HTTP forward proxy, the
-operator-owned settings live under `[openshell.drivers.vm]` and the gateway
-forwards them to the `openshell-driver-vm` subprocess as `--upstream-proxy`,
-`--upstream-no-proxy`, `--upstream-proxy-auth-file`,
-`--upstream-proxy-auth-allow-insecure`,
-`--upstream-proxy-connect-by-hostname`, and `--upstream-proxy-ca-bundle`. Both the gateway and
-the driver validate them at startup, so any present-but-invalid value fails
+operator-owned settings live under `[openshell.drivers.vm]`. The gateway and
+the VM driver validate them at startup, so any present-but-invalid value fails
 closed with an error naming the key rather than reverting to a direct dial.
-Confirm the configuration and the resulting driver argv first:
+Confirm the configuration first:
 
 ```shell
 grep -A20 '^\[openshell.drivers.vm\]' <gateway.toml> | grep -E 'https_proxy|no_proxy|proxy_auth_file|proxy_auth_allow_insecure|proxy_connect_by_hostname|proxy_ca_bundle'
-ps -o args= -p "$(pgrep -f openshell-driver-vm | head -n1)" | tr ' ' '\n' | grep -A1 -- '--upstream-proxy\|--upstream-no-proxy'
 ```
 
 Both libkrun and QEMU guests are NIC-less. Proxy settings, credentials, and

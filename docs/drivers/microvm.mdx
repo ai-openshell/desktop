@@ -69,7 +69,7 @@ On Linux with a non-root gateway, the sandbox can create files in a read-write m
 
 ## Configuration Reference
 
-Each sandbox runs inside its own libkrun microVM managed by the standalone `openshell-driver-vm` subprocess. Use this driver when you want stronger isolation than container namespaces alone.
+Each sandbox runs inside its own libkrun microVM managed by the VM driver that is built into `openshelld`. Use this driver when you want stronger isolation than container namespaces alone.
 
 The example uses explicit launch-signing paths. Point them at an existing signing bundle, or omit the `gateway_jwt` table to use local discovery. Listener and guest TLS certificates do not supply these signing credentials.
 
@@ -84,8 +84,6 @@ log_level       = "info"
 compute_driver = "vm"
 # Gateway-owned CA injected into the selected local driver.
 guest_tls_ca  = "/var/lib/openshell/guest-tls/ca.pem"
-# Where the gateway looks for the openshell-driver-vm subprocess binary.
-driver_dir    = "/usr/local/libexec/openshell"
 
 # Sandbox launch signing is separate from listener and guest TLS.
 [openshell.gateway.gateway_jwt]
@@ -186,8 +184,8 @@ openshell-gateway generate-certs --output-dir "$OPENSHELL_LOCAL_TLS_DIR"
 The command also installs local CLI mTLS credentials. For explicit signing configuration, set the example's signing paths to `jwt/signing.pem`, `jwt/public.pem`, and `jwt/kid` under that directory. The gateway loads those paths in preference to local discovery.
 
 Rootfs tar staging requires the gateway and the VM driver to share a filesystem
-and run as the same user. That holds for the managed VM driver, which the
-gateway starts as a subprocess. If you point `compute_driver_endpoints` at an
+and run as the same user. That holds for the built-in VM driver, which runs in the
+gateway process. If you point `compute_driver_endpoints` at an
 externally managed `vm` socket owned by another user, the driver cannot read the
 gateway's staging directory and rootfs tar sources fail with a
 `FAILED_PRECONDITION` error; use a registry image reference instead.
