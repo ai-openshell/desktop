@@ -28,7 +28,7 @@ For Docker and Podman, supervisor OCSF `device.container.image.uid` identifies
 the workload image fixed at launch, and `image.name` carries its requested
 reference. Compare the UID with engine inspection of the workload container;
 the supervisor companion uses a separate image. An absent image object means
-the driver did not supply an immutable image ID; Kubernetes currently omits it.
+the driver did not supply an immutable image ID.
 When no image UID is available, `unmapped.container_image` preserves any known
 workload image reference, including for VM and shared-supervisor records.
 For custom builds using `SUPERVISOR_BASE_IMAGE`, check the selected base's GNU
@@ -41,8 +41,7 @@ the driver-selected UID and writable runtime/log mounts when reproducing a
 supervisor startup failure.
 
 The image's exec healthcheck uses `/run/openshell/health.sock`. Docker and
-Podman override it to match their configured readiness sockets; Kubernetes
-uses its own TCP probes. On a direct image launch, check that the image probe
+Podman override it to match their configured readiness sockets. On a direct image launch, check that the image probe
 matches the explicitly configured `--health-socket-path`; a dedicated
 supervisor does not create a readiness socket unless this flag is set.
 For direct shared or network-proxy launches, use `docker run --no-healthcheck`
@@ -312,10 +311,9 @@ During a graceful gateway restart, Docker, Podman, and VM sandboxes with
 running intent should stop before the gateway exits and restart after it
 returns. Check for `Stopped sandbox during gateway shutdown` and `Started
 sandbox during gateway startup` in gateway logs. A sandbox explicitly stopped
-through the CLI remains stopped. Kubernetes sandboxes are cluster-owned and do
-not follow this local gateway lifecycle. Internal and external drivers follow
-the same rule: `GetCapabilities.gateway_manages_lifecycle` must be true for the
-gateway to run shutdown and startup sweeps.
+through the CLI remains stopped. The gateway runs these shutdown and startup
+sweeps only when the driver reports `GetCapabilities.gateway_manages_lifecycle`
+as true.
 
 The gateway also drains supervisor-session ownership cleanup before exiting.
 If shutdown reports `Gateway supervisor session cleanup incomplete`, inspect
@@ -326,25 +324,20 @@ compute stop alone does not confirm that session cleanup finished.
 For a sandbox with `--restart-policy on-failure` or `always`, inspect
 `openshell sandbox get <name>` for the policy, exit code, restart count, and
 next restart time. `Last termination` keeps the latest result, such as an
-`OOMKilled` workload container, after a restart. On Kubernetes, a failed or
-evicted workload Pod's reason and message (for example `Evicted: ...`) appear
-in the `PodFailed` Ready message, the main-process result, and the last
-termination. `Error` with `PodFailed` resolves 30 seconds after the supervisor disconnects
-when Kubernetes reported that the agent container stopped; gateway logs show
-`Sandbox runtime terminated without a main-process result`.
+`OOMKilled` workload container, after a restart.
 `Starting` can mean the gateway is waiting for backoff or
 for a replacement supervisor. Check gateway logs for stop or start errors if
 the deadline passes without a transition to `Ready`. Docker, Podman,
-Kubernetes, and VM native restart policies remain disabled; the gateway owns
+and VM native restart policies remain disabled; the gateway owns
 the replacement.
 
 ## Common Failure Patterns
 
 | Symptom | Likely cause | Check |
 |---|---|---|
-| Gateway starts but sandbox create fails | Compute driver cannot reach runtime | Docker/Podman/Kubernetes/VM driver logs |
+| Gateway starts but sandbox create fails | Compute driver cannot reach runtime | Docker/Podman/VM driver logs |
 | Docker or Podman sandbox never registers | Wrong gateway endpoint, unavailable host networking, or supervisor startup failure | Gateway logs and supervisor container logs |
 | CPU-only VM startup reports that read-only `/proc` cannot be removed | Older supervisors can infer GPU requirements from host devices | Check gateway, VM driver, and bundled supervisor versions; use matching updated artifacts. CPU-only VMs do not require read-write `/proc`. |
 | Docker GPU sandbox fails before startup | NVIDIA CDI specs are missing or Docker has not discovered them | `docker info --format '{{json .DiscoveredDevices}}'`, `/etc/cdi`, `/var/run/cdi`, `nvidia-cdi-refresh.service` |
-| Sandbox remains `Stopping` or `Starting` | Driver stop/start failed, retained resource is missing, or a fresh supervisor has not connected | Gateway and driver logs; `docker inspect`, `podman inspect`, Agent Sandbox status/PVC, or VM state marker and launcher process |
+| Sandbox remains `Stopping` or `Starting` | Driver stop/start failed, retained resource is missing, or a fresh supervisor has not connected | Gateway and driver logs; `docker inspect`, `podman inspect`, or VM state marker and launcher process |
 | Image pull failure | Gateway or sandbox image cannot be pulled | Runtime events and image pull credentials |
