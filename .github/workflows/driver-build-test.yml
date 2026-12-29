@@ -10,6 +10,8 @@ name: Driver Build and Test
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   workflow_dispatch:
@@ -213,10 +215,12 @@ jobs:
     uses: ./.github/workflows/conformance-vm.yml
 
   required:
-    name: Required checks
+    # Must match the required status check in the main branch ruleset.
+    name: OpenShell / Driver Build and Test
     if: always()
     needs: [build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration, feature-integration]
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Fail unless every job succeeded
         env:
