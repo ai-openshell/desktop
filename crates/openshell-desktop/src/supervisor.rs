@@ -115,7 +115,7 @@ struct Args {
     #[arg(long, default_value = "warn", env = openshell_core::sandbox_env::LOG_LEVEL)]
     log_level: String,
 
-    /// Directory for supervisor logs and per-sandbox history.
+    /// Base log directory; dedicated supervisors use dedicated/<sandbox-id> beneath it.
     #[arg(long, env = openshell_core::sandbox_env::LOG_DIR)]
     log_dir: Option<PathBuf>,
 
@@ -247,10 +247,7 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
 
     let args = Args::parse_from(raw_args);
     validate_role_arguments(&args)?;
-    let log_dir = args
-        .log_dir
-        .clone()
-        .unwrap_or_else(|| supervisor_log_directory(args.auth_bundle_file.as_deref()));
+    let log_dir = resolved_log_directory(&args)?;
     configure_logging(&log_dir, &args.log_settings)?;
     openshell_crypto::tls::ensure_default_provider();
     arm_parent_liveness(args.parent_liveness_stdin)?;
@@ -821,6 +818,23 @@ pub(crate) fn configure_logging(log_dir: &Path, settings: &str) -> Result<()> {
     runtime::set_directory(runtime::history_directory(log_dir)).into_diagnostic()
 }
 
+fn resolved_log_directory(args: &Args) -> Result<PathBuf> {
+    if let Some(base) = &args.log_dir {
+        if let Some(id) = &args.sandbox_id {
+            // Core exclusively locks the history ROOT per process, not each
+            // sandbox store. Dedicated supervisors therefore need distinct,
+            // stable roots even when the operator supplies one shared base.
+            return openshell_container_runtime::shared_supervisor::validated_sandbox_path(
+                &base.join("dedicated"),
+                id,
+            )
+            .into_diagnostic();
+        }
+        return Ok(base.clone());
+    }
+    Ok(supervisor_log_directory(args.auth_bundle_file.as_deref()))
+}
+
 // VM supervisors receive the auth bundle from the private driver state
 // directory. Keep their history there instead of requiring a host /var/log.
 fn supervisor_log_directory(auth_bundle: Option<&Path>) -> PathBuf {
@@ -879,6 +893,190 @@ fn supervisor_exit(result: Result<i32>) -> Result<i32> {
 #[cfg(test)]
 mod log_tests {
     use super::*;
+
+    #[test]
+    fn configured_log_roots_are_stable_and_reject_unsafe_ids() {
+        let mut args = Args::try_parse_from([
+            "openshell-supervisor",
+            "--log-dir",
+            "/operator/logs",
+            "--sandbox-id",
+            "sb-a",
+        ])
+        .unwrap();
+        assert_eq!(
+            resolved_log_directory(&args).unwrap(),
+            Path::new("/operator/logs/dedicated/sb-a")
+        );
+        for id in ["", "..", "../sb-a", "/sb-a", "a/b", "a\\b"] {
+            args.sandbox_id = Some(id.into());
+            assert!(resolved_log_directory(&args).is_err(), "accepted {id:?}");
+        }
+        args.sandbox_id = Some("sb-a".into());
+        assert_eq!(
+            resolved_log_directory(&args).unwrap(),
+            Path::new("/operator/logs/dedicated/sb-a")
+        );
+        args.log_dir = None;
+        args.auth_bundle_file = Some(PathBuf::from("/private/vm/sb-a/auth.json"));
+        assert_eq!(
+            resolved_log_directory(&args).unwrap(),
+            Path::new("/private/vm/sb-a/supervisor-logs")
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_vm_history_remains_available() {
+        use openshell_core::proto::{
+            GetSandboxLogsRequest, SandboxLogLine, SupervisorLogRequest,
+            sandbox_stream_event::Payload, supervisor_log_request::Operation,
+        };
+        use openshell_supervisor_process::log_store::runtime;
+        use std::time::Duration;
+
+        const CHILD: &str = "OPENSHELL_TEST_CONCURRENT_VM";
+        const ROOT: &str = "OPENSHELL_TEST_CONCURRENT_VM_ROOT";
+        const RESTART: &str = "OPENSHELL_TEST_CONCURRENT_VM_RESTART";
+        const TEST: &str = "supervisor::log_tests::concurrent_vm_history_remains_available";
+        if let Ok(id) = std::env::var(CHILD) {
+            let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
+            // Parse the same inherited operator override and sandbox identity
+            // as the VM driver's dedicated supervisor entrypoint.
+            let args = Args::try_parse_from(["openshell-supervisor"]).unwrap();
+            assert_eq!(args.sandbox_id.as_deref(), Some(id.as_str()));
+            let log_dir = resolved_log_directory(&args).unwrap();
+            configure_logging(&log_dir, &args.log_settings).unwrap();
+            let capture = prepare_log_capture(&log_dir, &id, None)
+                .unwrap()
+                .expect("each concurrent VM must have history");
+            runtime::start_collection().unwrap();
+            let history = capture.sink.runtime.clone().unwrap();
+            std::fs::write(root.join(format!("{id}.ready")), []).unwrap();
+            // Keep the root lock held until BOTH processes have acquired it.
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while !root.join("release").exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let marker = format!("concurrent-history-{id}");
+            capture.sink.capture(SandboxLogLine {
+                sandbox_id: id.clone(),
+                message: marker.clone(),
+                ..Default::default()
+            });
+            drop(capture.sink);
+            capture.worker.await.unwrap();
+
+            let (mut reader, writer) = tokio::io::duplex(64 * 1024);
+            let task = tokio::spawn(async move {
+                history
+                    .serve(
+                        SupervisorLogRequest {
+                            operation: Some(Operation::History(GetSandboxLogsRequest {
+                                lines: 100,
+                                ..Default::default()
+                            })),
+                        },
+                        writer,
+                    )
+                    .await;
+            });
+            let messages = tokio::time::timeout(Duration::from_secs(10), async {
+                let mut messages = Vec::new();
+                loop {
+                    let reply = openshell_core::supervisor_logs::read_reply(&mut reader)
+                        .await
+                        .unwrap();
+                    assert_eq!(reply.error_code, 0, "{}", reply.error);
+                    if let Some(Payload::Log(line)) = reply.event.and_then(|event| event.payload) {
+                        assert_eq!(line.sandbox_id, id);
+                        messages.push(line.message);
+                    }
+                    if reply.end {
+                        break messages;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            task.await.unwrap();
+            assert!(messages.contains(&marker));
+            let expected = if std::env::var(RESTART).unwrap() == "true" {
+                2
+            } else {
+                1
+            };
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|message| *message == &marker)
+                    .count(),
+                expected
+            );
+            assert!(messages.iter().all(|message| {
+                !message.starts_with("concurrent-history-") || message == &marker
+            }));
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let spawn = |id: &str, restart: bool| {
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, id)
+                .env(ROOT, root.path())
+                .env(RESTART, restart.to_string())
+                .env(openshell_core::sandbox_env::SANDBOX_ID, id)
+                .env(
+                    openshell_core::sandbox_env::LOG_DIR,
+                    root.path().join("logs"),
+                )
+                .env("OPENSHELL_SUPERVISOR_LOG_SETTINGS", "{}")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        };
+        let mut children = ["sb-a", "sb-b"].map(|id| (id, spawn(id, false)));
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                for (id, child) in &mut children {
+                    assert!(
+                        child.try_wait().unwrap().is_none(),
+                        "{id} exited before release"
+                    );
+                }
+                if children
+                    .iter()
+                    .all(|(id, _)| root.path().join(format!("{id}.ready")).exists())
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        std::fs::write(root.path().join("release"), []).unwrap();
+        for (id, mut child) in children {
+            let status = tokio::time::timeout(Duration::from_secs(15), child.wait())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(status.success(), "{id} failed to retrieve its own history");
+        }
+        // A new process for the same VM must reuse the root and read the
+        // previous process's marker as well as its newly captured record.
+        let mut restarted = spawn("sb-a", true);
+        assert!(
+            tokio::time::timeout(Duration::from_secs(15), restarted.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
 
     #[test]
     fn log_options_accept_flags_and_override_the_environment() {
