@@ -95,6 +95,21 @@ where
     }
 }
 
+/// Fail unless `expected` is still this process's parent.
+///
+/// Call it after arming the guard. If the parent died before that, a subreaper
+/// such as a systemd user manager may have adopted this process. The guard then
+/// watches the subreaper, and only the PID tells the two apart.
+#[cfg(unix)]
+pub fn ensure_parent(expected: u32) -> Result<(), String> {
+    let actual = nix::unistd::getppid().as_raw();
+    if i64::from(actual) == i64::from(expected) {
+        Ok(())
+    } else {
+        Err(format!("expected parent PID {expected}, found {actual}"))
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn install_linux_pdeathsig() -> Result<(), String> {
     use nix::sys::signal::Signal;

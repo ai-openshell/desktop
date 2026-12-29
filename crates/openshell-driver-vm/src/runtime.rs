@@ -51,6 +51,8 @@ pub struct VmLaunchConfig {
     pub args: Vec<String>,
     pub env: Vec<String>,
     pub log_level: u32,
+    /// Expected parent; the launcher refuses to run if it has already exited.
+    pub parent_pid: Option<u32>,
     pub console_output: PathBuf,
     pub backend: VmBackend,
     pub gpu_bdf: Option<String>,
@@ -94,6 +96,9 @@ fn run_qemu_vm(config: &VmLaunchConfig) -> Result<(), String> {
 
     if let Err(err) = procguard::die_with_parent_cleanup(procguard_kill_children) {
         return Err(format!("procguard arm failed: {err}"));
+    }
+    if let Some(parent_pid) = config.parent_pid {
+        procguard::ensure_parent(parent_pid)?;
     }
 
     #[cfg(target_os = "linux")]
@@ -344,6 +349,9 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     if let Err(err) = procguard::die_with_parent_cleanup(procguard_kill_children) {
         return Err(format!("procguard arm failed: {err}"));
     }
+    if let Some(parent_pid) = config.parent_pid {
+        procguard::ensure_parent(parent_pid)?;
+    }
 
     #[cfg(target_os = "linux")]
     check_kvm_access()?;
@@ -377,6 +385,7 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
     let env = libkrun_guest_env(config);
     vm.set_exec(&config.exec_path, &config.args, &env)?;
 
+    let launcher_pid = std::process::id();
     let pid = unsafe { libc::fork() };
     match pid {
         -1 => Err(format!("fork failed: {}", std::io::Error::last_os_error())),
@@ -390,7 +399,9 @@ fn run_libkrun_vm(config: &VmLaunchConfig) -> Result<(), String> {
             //
             // We also SIGKILL ourselves if arming fails — there's no
             // safe way to continue if we can't guarantee cleanup.
-            if let Err(err) = procguard::die_with_parent() {
+            if let Err(err) =
+                procguard::die_with_parent().and_then(|()| procguard::ensure_parent(launcher_pid))
+            {
                 eprintln!("libkrun worker: procguard arm failed: {err}");
                 std::process::exit(1);
             }
@@ -820,6 +831,7 @@ mod tests {
             args: vec!["vm-init".to_string()],
             env: vec!["OPENSHELL_ENDPOINT=http://10.0.128.1:8080".to_string()],
             log_level: 0,
+            parent_pid: None,
             console_output: PathBuf::from("/console.log"),
             backend: VmBackend::Qemu,
             gpu_bdf: Some("0000:01:00.0".to_string()),

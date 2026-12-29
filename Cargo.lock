@@ -4050,6 +4050,7 @@ dependencies = [
  "openshell-sandbox-backend",
  "rustix",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

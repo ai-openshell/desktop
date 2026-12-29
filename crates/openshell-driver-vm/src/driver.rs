@@ -48,6 +48,7 @@ use oci_client::manifest::{
 };
 use oci_client::secrets::RegistryAuth;
 use oci_client::{Reference, RegistryOperation};
+use openshell_container_runtime::process_group::isolate_from_terminal_signals;
 use openshell_core::UpstreamProxyConfig;
 use openshell_core::config::DEFAULT_STOP_TIMEOUT_SECS;
 use openshell_core::driver_mounts;
@@ -1478,8 +1479,7 @@ impl VmDriver {
         .map_err(|error| Status::internal(format!("encode main process spec: {error}")))?;
         let upstream_proxy_args = upstream_proxy_cli_args(&self.config)
             .map_err(|error| Status::invalid_argument(format!("render upstream proxy: {error}")))?;
-        let mut command = Command::new(&supervisor_binary);
-        isolate_host_control_environment(&mut command);
+        let mut command = host_supervisor_base_command(&supervisor_binary);
         command
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -2197,7 +2197,7 @@ impl VmDriver {
         .await
         .map_err(|error| Status::internal(format!("persist VM boundary generation: {error}")))?;
         let runtime_descriptor = provisioning.runtime_descriptor;
-        let mut command = self.vm_launch_command(&plan.backend).await?;
+        let mut command = self.sandbox_launch_command(&plan.backend).await?;
         command.stdout(Stdio::inherit());
         command.arg("--vm-root-disk").arg(&root_disk);
         command.arg("--vm-overlay-disk").arg(&overlay_disk);
@@ -4709,6 +4709,17 @@ impl VmDriver {
         .map_err(|error| Status::internal(format!("store cached rootfs image failed: {error}")))
     }
 
+    /// Command for a sandbox VM, which outlives Ctrl+C on a foreground gateway
+    /// until the gateway stops it.
+    ///
+    /// The image-preparation VM uses [`Self::vm_launch_command`] instead: it must
+    /// stay in its worker's process group, which the worker kills as a whole.
+    async fn sandbox_launch_command(&self, backend: &VmBackend) -> Result<Command, Status> {
+        let mut command = self.vm_launch_command(backend).await?;
+        isolate_from_terminal_signals(command.as_std_mut());
+        Ok(command)
+    }
+
     async fn vm_launch_command(&self, backend: &VmBackend) -> Result<Command, Status> {
         let mut command = Command::new(&self.launcher_bin);
         command.kill_on_drop(true);
@@ -4723,6 +4734,9 @@ impl VmDriver {
             })?;
             kernel.attach(&mut command).await?;
         }
+        command
+            .arg("--vm-parent-pid")
+            .arg(std::process::id().to_string());
         Ok(command)
     }
 
@@ -8175,6 +8189,15 @@ fn absolute_state_dir(state_dir: &Path) -> Result<PathBuf, String> {
     std::env::current_dir()
         .map(|working_dir| working_dir.join(state_dir))
         .map_err(|err| format!("failed to resolve VM driver state directory: {err}"))
+}
+
+/// Command for a dedicated host supervisor. It outlives Ctrl+C on a foreground
+/// gateway until the gateway stops its sandbox.
+fn host_supervisor_base_command(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    isolate_host_control_environment(&mut command);
+    isolate_from_terminal_signals(command.as_std_mut());
+    command
 }
 
 fn isolate_host_control_environment(command: &mut Command) {
@@ -14305,6 +14328,58 @@ while :; do sleep 0.05; done"#,
         assert_eq!(plan.mem_mib, 16384);
         assert_eq!(plan.gpu_bdf.as_deref(), Some("0000:01:00.0"));
         assert!(plan.vsock_cid.is_some());
+    }
+
+    /// Process group of a running `command`, and whether it leads that group.
+    async fn process_group_of(command: &mut Command) -> (Pid, bool) {
+        let mut child = command.kill_on_drop(true).spawn().unwrap();
+        let pid = Pid::from_raw(child.id().unwrap().cast_signed());
+        let group = nix::unistd::getpgid(Some(pid)).unwrap();
+        child.kill().await.unwrap();
+        (group, group == pid)
+    }
+
+    #[tokio::test]
+    async fn sandbox_processes_stay_out_of_the_gateway_process_group() {
+        let mut driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
+        let temp = tempfile::tempdir().unwrap();
+        driver.launcher_bin = temp.path().join("worker");
+        fs::write(&driver.launcher_bin, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&driver.launcher_bin, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut launcher = driver
+            .sandbox_launch_command(&VmBackend::Qemu)
+            .await
+            .unwrap();
+        assert!(
+            process_group_of(&mut launcher).await.1,
+            "Ctrl+C must not reach the VM launcher"
+        );
+        let mut supervisor = host_supervisor_base_command(Path::new("/bin/sleep"));
+        assert!(
+            process_group_of(supervisor.arg("30")).await.1,
+            "Ctrl+C must not reach the host supervisor"
+        );
+
+        let mut image_prep = driver.vm_launch_command(&VmBackend::Qemu).await.unwrap();
+        assert_eq!(
+            process_group_of(&mut image_prep).await.0,
+            nix::unistd::getpgrp(),
+            "the image-preparation worker kills its VM through their shared group"
+        );
+    }
+
+    #[tokio::test]
+    async fn vm_launchers_are_told_which_parent_to_expect() {
+        let driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
+        let command = driver.vm_launch_command(&VmBackend::Qemu).await.unwrap();
+        let args: Vec<_> = command.as_std().get_args().collect();
+        let pid = std::process::id().to_string();
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "--vm-parent-pid" && pair[1] == pid.as_str()),
+            "{args:?}"
+        );
     }
 
     #[tokio::test]

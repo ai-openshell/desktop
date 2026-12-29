@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use miette::IntoDiagnostic as _;
+use openshell_container_runtime::process_group::isolate_from_terminal_signals;
 use openshell_core::{Error, Result};
 use openshell_supervisor_control::SandboxInstancePhaseReport;
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,9 @@ impl ChildSpec {
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .kill_on_drop(true);
+        // Stopping a sandbox in order needs this child, so Ctrl+C on the gateway
+        // must not end it first. It still exits when its stdin closes.
+        isolate_from_terminal_signals(command.as_std_mut());
         if let Some(ca) = &self.tls_ca {
             command.env(openshell_core::sandbox_env::TLS_CA, ca);
         }
@@ -503,6 +507,51 @@ async fn wait_for_route_removed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    /// A child that reports readiness, then runs until its stdin closes.
+    async fn spawn_stand_in(dir: &std::path::Path) -> RunningChild {
+        let exe = dir.join("child");
+        std::fs::write(
+            &exe,
+            "#!/bin/sh\nread -r bootstrap\necho '{\"runtime_address\":\"127.0.0.1:1\"}'\nexec cat\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+        ChildSpec {
+            exe,
+            bootstrap: SharedSupervisorBootstrap {
+                gateway_endpoint: "https://127.0.0.1:1".to_string(),
+                token_file: dir.join("token"),
+                instance_root: dir.to_path_buf(),
+                log_level: "info".to_string(),
+                max_instances_per_member: 1,
+                ipv6_egress: openshell_core::SupervisorIpv6EgressConfig::default(),
+            },
+            tls_ca: None,
+        }
+        .spawn_and_wait_ready()
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn child_leads_its_own_process_group_and_exits_when_stdin_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut running = spawn_stand_in(dir.path()).await;
+
+        let pid = running.child.id().unwrap().cast_signed();
+        // SAFETY: `getpgid` has no memory-safety preconditions.
+        #[allow(unsafe_code)]
+        let group = unsafe { libc::getpgid(pid) };
+        assert_eq!(group, pid, "Ctrl+C must not reach the shared supervisor");
+
+        drop(running.control);
+        tokio::time::timeout(Duration::from_secs(10), running.child.wait())
+            .await
+            .expect("the child must exit when the gateway closes its stdin")
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn wait_for_route_removed_does_not_confirm_unobserved_route() {
