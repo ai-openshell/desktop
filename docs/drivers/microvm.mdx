@@ -178,7 +178,7 @@ To generate a local bundle for discovery, run these commands in fish and retain 
 
 ```shell
 set -gx OPENSHELL_LOCAL_TLS_DIR ~/.local/state/openshell/tls
-openshell-gateway generate-certs --output-dir "$OPENSHELL_LOCAL_TLS_DIR"
+openshelld generate-certs --output-dir "$OPENSHELL_LOCAL_TLS_DIR"
 ```
 
 The command also installs local CLI mTLS credentials. For explicit signing configuration, set the example's signing paths to `jwt/signing.pem`, `jwt/public.pem`, and `jwt/kid` under that directory. The gateway loads those paths in preference to local discovery.
@@ -199,13 +199,13 @@ For example, on macOS:
 
 ```shell
 brew install e2fsprogs
-openshell-gateway config preflight -- --config ~/.config/openshell/gateway.toml --compute-driver vm
+openshelld config preflight -- --config ~/.config/openshell/gateway.toml --compute-driver vm
 ```
 
 Run preflight with the account, configuration, working directory, and environment intended for the gateway. A successful check in an interactive shell does not check a service with a different `PATH`. For a service whose environment uses a private installation, reproduce its configured path explicitly:
 
 ```shell
-env PATH=/opt/company/e2fsprogs/sbin:/opt/company/e2fsprogs/bin:/usr/bin:/bin /usr/local/bin/openshell-gateway config preflight -- --config ~/.config/openshell/gateway.toml --compute-driver vm
+env PATH=/opt/company/e2fsprogs/sbin:/opt/company/e2fsprogs/bin:/usr/bin:/bin /usr/local/bin/openshelld config preflight -- --config ~/.config/openshell/gateway.toml --compute-driver vm
 ```
 
 Replace the executable and configuration paths with your installation's paths, and run this command as the service account. Preflight and VM image operations search inherited `PATH` entries, then the existing e2fsprogs `sbin` and `bin` directories under `/opt/homebrew/opt/e2fsprogs` and `/usr/local/opt/e2fsprogs`. They prefer `mke2fs` and try `mkfs.ext4` only when `mke2fs` is absent. A selected file that cannot run is an error; fix that installation or the service's `PATH` before rerunning the command.
