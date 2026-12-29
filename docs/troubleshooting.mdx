@@ -5,7 +5,7 @@ sidebar-title: "Troubleshooting"
 description: "Diagnose gateways and sandboxes that use the Docker, Podman, or MicroVM compute driver."
 ---
 
-Use this page when a gateway that runs the Docker, Podman, or MicroVM compute driver is unhealthy, unreachable, or cannot create sandboxes. Start with the CLI and the gateway checks in the core documentation, then use the driver's section here. For Kubernetes and extension drivers, refer to the core documentation.
+Use this page when a gateway that runs the Docker, Podman, or MicroVM compute driver is unhealthy, unreachable, or cannot create sandboxes. Start with the CLI and the gateway checks in the core documentation, then use the relevant driver's section here.
 
 ## Identify the Driver
 
@@ -17,7 +17,7 @@ Use gateway metadata, the gateway TOML file, or the user's setup notes to identi
 | Podman | Podman socket, rootless networking, sandbox containers, image pulls. |
 | VM | VM driver logs, rootfs availability, host virtualization support. |
 
-## Checks Shared by the Local Drivers
+## Checks Shared by the Desktop Drivers
 
 The Docker, Podman, and VM drivers fail startup when TLS is enabled and neither the `guest_tls_ca` under `[openshell.gateway]` nor the package-managed local CA is available. Remove the retired `guest_tls_cert` and `guest_tls_key` fields.
 

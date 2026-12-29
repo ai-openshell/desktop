@@ -90,7 +90,7 @@ Mount targets cannot replace the workspace root, the container root, or OpenShel
 
 ## Configuration Reference
 
-Each Docker sandbox uses a workload container with networking disabled and a host-networked supervisor container. Configure the supervisor gateway CA once under `[openshell.gateway]`; the gateway validates and injects it into the selected local driver. The supervisor authenticates RPCs with a sandbox bearer token.
+Each Docker sandbox uses a workload container with networking disabled and a host-networked supervisor container. Configure the supervisor gateway CA once under `[openshell.gateway]`; the gateway validates and injects it into the selected driver. The supervisor authenticates RPCs with a sandbox bearer token.
 
 ```toml
 [openshell]
@@ -100,7 +100,7 @@ version = 2
 bind_address    = "127.0.0.1:17670"
 log_level       = "info"
 compute_driver = "docker"
-# Gateway-owned CA injected into the selected local driver.
+# Gateway-owned CA injected into the selected driver.
 guest_tls_ca  = "/etc/openshell/certs/ca.pem"
 
 [openshell.drivers.docker]

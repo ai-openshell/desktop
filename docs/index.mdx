@@ -5,17 +5,17 @@ sidebar-title: "Overview"
 description: "Run OpenShell on a single machine, such as a developer workstation."
 ---
 
-On a desktop, the OpenShell gateway runs sandboxes in Docker or Podman containers, or in lightweight micro VMs. A compute driver manages those sandboxes, and a gateway uses one driver at a time, selected with `compute_driver` in the gateway TOML file. The CLI workflow is the same for every driver: you create, connect to, stop, start, and delete sandboxes through the gateway.
+On a desktop, the OpenShell gateway runs sandboxes in Docker or Podman containers, or in lightweight microVMs. A compute driver manages those sandboxes, and a gateway uses one driver at a time, selected with `compute_driver` in the gateway TOML file. The CLI workflow is the same for every driver: you create, connect to, stop, start, and delete sandboxes through the gateway.
 
 The drivers are built in the [desktop repository](https://github.com/ai-openshell/desktop) into `openshelld`, a single executable that also includes a desktop-specific gateway and supervisor. They are not shipped separately.
 
-| Driver | `compute_driver` | Use when |
+| `compute_driver` | Runs sandboxes in | Use when |
 |---|---|---|
-| [Docker](/drivers/docker) | `docker` | Local development and single-machine gateways. |
-| [Podman](/drivers/podman) | `podman` | Rootless Linux workstations without a Docker daemon. |
-| [MicroVM](/drivers/microvm) | `vm` | Workloads need a VM boundary instead of a container boundary. |
+| [`docker`](/drivers/docker) | Docker containers | Local development and single-machine gateways. |
+| [`podman`](/drivers/podman) | Rootless Podman containers | Rootless Linux workstations without a Docker daemon. |
+| [`vm`](/drivers/microvm) | Lightweight microVMs | Workloads need a VM boundary instead of a container boundary. |
 
-Kubernetes, Windows MXC, and extension drivers are documented in the core OpenShell documentation. To choose a driver, refer to [Sandbox Runtimes](core://how-it-works/sandboxes/runtimes). For every gateway option outside the driver tables, refer to the [Gateway Configuration File](core://how-it-works/gateways/configuration) reference.
+Other compute drivers, and the gateway settings that apply to every driver, are documented in the core OpenShell documentation. To choose a driver, refer to [Sandbox Runtimes](core://how-it-works/sandboxes/runtimes). For gateway configuration, refer to the [Gateway Configuration File](core://how-it-works/gateways/configuration) reference.
 
 ## Operate
 
