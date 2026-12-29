@@ -239,6 +239,11 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
 
     let args = Args::parse_from(raw_args);
     validate_role_arguments(&args)?;
+    let log_dir = supervisor_log_directory(args.auth_bundle_file.as_deref());
+    openshell_supervisor_process::log_store::runtime::set_directory(
+        openshell_supervisor_process::log_store::runtime::history_directory(&log_dir),
+    )
+    .into_diagnostic()?;
     openshell_crypto::tls::ensure_default_provider();
     arm_parent_liveness(args.parent_liveness_stdin)?;
     validate_main_exit_marker(args.main_exit_marker.as_deref())?;
@@ -294,28 +299,20 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
 
     let exit_code = runtime.block_on(async move {
         openshell_crypto::tls::ensure_default_provider();
-        let log_push_state = if let (Some(sandbox_id), Some(endpoint), Some(credentials)) = (
-            &args.sandbox_id,
-            &args.openshell_endpoint,
-            isolation_inputs
+        let log_capture = if let Some(sandbox_id) = &args.sandbox_id {
+            let identity = isolation_inputs
                 .as_ref()
-                .map(|(_, _, _, _, credentials)| credentials),
-        ) {
-            let (tx, handle) = openshell_supervisor_process::log_push::spawn_log_push_task(
-                openshell_core::grpc_client::GatewayEndpoint::new(
-                    endpoint.as_str(),
-                    credentials.clone(),
-                ),
-                sandbox_id.clone(),
-            );
-            let layer =
-                openshell_supervisor_process::log_push::LogPushLayer::new(sandbox_id.clone(), tx);
-            Some((layer, handle))
+                .and_then(|(_, _, auth, _, _)| auth.ssh_host_private_key.as_ref())
+                .map(openshell_core::jwt::SecretSshHostKey::expose_secret);
+            prepare_log_capture(&log_dir, sandbox_id, identity)?
         } else {
             None
         };
-        let push_layer = log_push_state.as_ref().map(|(layer, _)| layer.clone());
-        let _log_push_handle = log_push_state.map(|(_, handle)| handle);
+        let local_log_sink = log_capture.as_ref().map(|capture| capture.sink.clone());
+        let capture_layer = local_log_sink
+            .clone()
+            .map(openshell_supervisor_process::log_capture::LogLayer::from_sink);
+        let _log_worker = log_capture.map(|capture| capture.worker);
         let ocsf_enabled = Arc::new(AtomicBool::new(false));
 
         let console_layer = tracing_subscriber::fmt::layer()
@@ -325,7 +322,7 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
 
         tracing_subscriber::registry()
             .with(console_layer)
-            .with(push_layer)
+            .with(capture_layer)
             .with(ocsf_layer)
             .with(
                 otlp_layer_provider
@@ -334,6 +331,10 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
                     .with_filter(openshell_otel::supervisor_span_filter(&args.log_level)),
             )
             .init();
+
+        if let Err(error) = openshell_supervisor_process::log_store::runtime::start_collection() {
+            warn!(%error, "Supervisor log collection unavailable; continuing supervision");
+        }
 
         if let Some(error) = otlp_setup_error {
             warn!(%error, "OTLP exporting could not be started; continuing without it");
@@ -445,14 +446,15 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
                     otlp_agent_endpoint: args.otlp_agent_endpoint.clone(),
                     otlp_agent_protocol: args.otlp_agent_protocol,
                 };
-                let bindings = openshell_supervisor::SandboxInstanceBindings::dedicated(
+                let mut bindings = openshell_supervisor::SandboxInstanceBindings::dedicated(
                     &config,
                     gateway_credentials,
                     openshell_ocsf::OcsfJsonSettings {
                         enabled: ocsf_enabled,
                     },
-                    PathBuf::from(openshell_core::sandbox_env::DEFAULT_LOG_DIR),
+                    log_dir,
                 );
+                bindings.log_sink = local_log_sink;
                 let result = Box::pin(openshell_supervisor::run_sandbox_with_backend(
                     backend_setup.as_ref(),
                     config,
@@ -803,6 +805,45 @@ fn supervisor_resource_attributes(
         .collect()
 }
 
+// VM supervisors receive the auth bundle from the private driver state
+// directory. Keep their history there instead of requiring a host /var/log.
+fn supervisor_log_directory(auth_bundle: Option<&Path>) -> PathBuf {
+    auth_bundle.and_then(Path::parent).map_or_else(
+        || PathBuf::from(openshell_core::sandbox_env::DEFAULT_LOG_DIR),
+        |directory| directory.join("supervisor-logs"),
+    )
+}
+
+struct LogCapture {
+    sink: openshell_supervisor_process::log_capture::LogSink,
+    worker: tokio::task::JoinHandle<()>,
+}
+
+fn prepare_log_capture(
+    log_dir: &Path,
+    sandbox_id: &str,
+    private_identity: Option<&str>,
+) -> Result<Option<LogCapture>> {
+    use openshell_supervisor_process::log_store::runtime;
+
+    let Some((sink, worker)) =
+        runtime::prepare_or_degrade(&runtime::history_directory(log_dir), sandbox_id)
+    else {
+        return Ok(None);
+    };
+    if let Some(identity) = private_identity {
+        sink.runtime
+            .as_ref()
+            .expect("prepared log runtime")
+            .install_integrity(identity)
+            .into_diagnostic()?;
+    }
+    Ok(Some(LogCapture {
+        sink,
+        worker: tokio::spawn(worker.run()),
+    }))
+}
+
 fn supervisor_exit(result: Result<i32>) -> Result<i32> {
     use openshell_core::driver_utils::SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED;
     match result {
@@ -816,5 +857,48 @@ fn supervisor_exit(result: Result<i32>) -> Result<i32> {
             Ok(SUPERVISOR_EXIT_WORKSPACE_VALIDATION_FAILED)
         }
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dedicated_capture_writes_history_in_private_driver_state() {
+        let state = tempfile::tempdir().unwrap();
+        let auth_bundle = state.path().join("auth.json");
+        let log_dir = supervisor_log_directory(Some(&auth_bundle));
+        let capture = prepare_log_capture(&log_dir, "sb-history", None)
+            .unwrap()
+            .unwrap();
+        let subscriber = tracing_subscriber::registry()
+            .with(openshell_supervisor_process::log_capture::LogLayer::from_sink(capture.sink));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!("desktop-local-history-marker");
+        });
+        capture.worker.await.unwrap();
+
+        let history = log_dir.join("history/sb-history");
+        assert!(std::fs::read_dir(history).unwrap().any(|entry| {
+            let entry = entry.unwrap();
+            entry.file_name().to_string_lossy().starts_with("segment-")
+                && std::fs::read_to_string(entry.path())
+                    .unwrap()
+                    .contains("desktop-local-history-marker")
+        }));
+    }
+
+    #[tokio::test]
+    async fn unreadable_history_does_not_block_supervision() {
+        let state = tempfile::tempdir().unwrap();
+        let log_dir = state.path().join("not-a-directory");
+        std::fs::write(&log_dir, "keep this file").unwrap();
+        assert!(
+            prepare_log_capture(&log_dir, "sb-history", None)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(std::fs::read_to_string(log_dir).unwrap(), "keep this file");
     }
 }

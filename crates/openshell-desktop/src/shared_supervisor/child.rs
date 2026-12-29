@@ -326,6 +326,10 @@ pub fn run_shared_from_stdin() -> miette::Result<()> {
         openshell_otel::current_ocsf_trace_correlation,
     );
     openshell_crypto::tls::ensure_default_provider();
+    openshell_supervisor_process::log_store::runtime::set_directory(
+        bootstrap.instance_root.join("history"),
+    )
+    .into_diagnostic()?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -342,7 +346,7 @@ pub fn run_shared_from_stdin() -> miette::Result<()> {
 
         tracing_subscriber::registry()
             .with(console_layer)
-            .with(openshell_supervisor_process::log_push::LogPushLayer::thread_bound())
+            .with(openshell_supervisor_process::log_capture::LogLayer::thread_bound())
             .with(
                 openshell_ocsf::OcsfShorthandLayer::new(
                     openshell_supervisor::sandbox_instance_host::SandboxInstanceDenialWriter,
@@ -351,6 +355,10 @@ pub fn run_shared_from_stdin() -> miette::Result<()> {
                 .with_filter(tracing_subscriber::filter::LevelFilter::INFO),
             )
             .init();
+
+        if let Err(error) = openshell_supervisor_process::log_store::runtime::start_collection() {
+            warn!(%error, "Supervisor log collection unavailable; continuing supervision");
+        }
 
         let limits = openshell_supervisor_control::PoolLimits::new(
             bootstrap.max_instances_per_member,
