@@ -1480,6 +1480,7 @@ impl VmDriver {
             .map_err(|error| Status::invalid_argument(format!("render upstream proxy: {error}")))?;
         let mut command = Command::new(&supervisor_binary);
         isolate_host_control_environment(&mut command);
+        command.envs(supervisor_log_environment());
         command
             .kill_on_drop(true)
             .stdin(Stdio::null())
@@ -8181,6 +8182,19 @@ fn isolate_host_control_environment(command: &mut Command) {
     command.env_clear();
 }
 
+// These values come only from the operator's host process, never the workload
+// environment or a sandbox's driver_config. Preserve the explicit allowlist
+// despite clearing the rest of the VM supervisor's inherited environment.
+fn supervisor_log_environment() -> Vec<(&'static str, std::ffi::OsString)> {
+    [
+        openshell_core::sandbox_env::LOG_DIR,
+        "OPENSHELL_SUPERVISOR_LOG_SETTINGS",
+    ]
+    .into_iter()
+    .filter_map(|key| std::env::var_os(key).map(|value| (key, value)))
+    .collect()
+}
+
 /// Environment that lets the supervisor export spans, joining the current
 /// trace, OCSF events, and relayed workload traces, identifying the gateway
 /// that launched it.
@@ -13251,6 +13265,41 @@ mod tests {
             environment[0].1.and_then(std::ffi::OsStr::to_str),
             Some("kept")
         );
+    }
+
+    #[test]
+    fn host_supervisor_receives_only_operator_log_overrides() {
+        use std::ffi::OsStr;
+        const SETTINGS: &str = "OPENSHELL_SUPERVISOR_LOG_SETTINGS";
+        temp_env::with_vars(
+            [
+                (openshell_core::sandbox_env::LOG_DIR, Some("/operator/logs")),
+                (SETTINGS, Some(r#"{"inactive_retention_secs":60}"#)),
+                ("UNTRUSTED_PARENT_VALUE", Some("must-not-leak")),
+            ],
+            || {
+                let mut command = Command::new("openshell-supervisor");
+                isolate_host_control_environment(&mut command);
+                command.envs(supervisor_log_environment());
+                let environment = command
+                    .as_std()
+                    .get_envs()
+                    .collect::<std::collections::BTreeMap<_, _>>();
+                assert_eq!(environment.len(), 2);
+                assert_eq!(
+                    environment[OsStr::new(openshell_core::sandbox_env::LOG_DIR)],
+                    Some(OsStr::new("/operator/logs"))
+                );
+                assert_eq!(
+                    environment[OsStr::new(SETTINGS)],
+                    Some(OsStr::new(r#"{"inactive_retention_secs":60}"#))
+                );
+                assert!(!environment.contains_key(OsStr::new("UNTRUSTED_PARENT_VALUE")));
+            },
+        );
+        temp_env::with_vars_unset([openshell_core::sandbox_env::LOG_DIR, SETTINGS], || {
+            assert!(supervisor_log_environment().is_empty());
+        });
     }
 
     #[test]

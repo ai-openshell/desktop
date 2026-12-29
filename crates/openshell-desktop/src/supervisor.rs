@@ -115,6 +115,14 @@ struct Args {
     #[arg(long, default_value = "warn", env = openshell_core::sandbox_env::LOG_LEVEL)]
     log_level: String,
 
+    /// Directory for supervisor logs and per-sandbox history.
+    #[arg(long, env = openshell_core::sandbox_env::LOG_DIR)]
+    log_dir: Option<PathBuf>,
+
+    /// JSON supervisor log limits and inactive-history retention settings.
+    #[arg(long, env = "OPENSHELL_SUPERVISOR_LOG_SETTINGS", default_value = "{}")]
+    log_settings: String,
+
     #[arg(long, env = openshell_core::sandbox_env::OTLP_ENDPOINT)]
     otlp_endpoint: Option<String>,
 
@@ -239,11 +247,11 @@ pub fn run(raw_args: &[String]) -> Result<i32> {
 
     let args = Args::parse_from(raw_args);
     validate_role_arguments(&args)?;
-    let log_dir = supervisor_log_directory(args.auth_bundle_file.as_deref());
-    openshell_supervisor_process::log_store::runtime::set_directory(
-        openshell_supervisor_process::log_store::runtime::history_directory(&log_dir),
-    )
-    .into_diagnostic()?;
+    let log_dir = args
+        .log_dir
+        .clone()
+        .unwrap_or_else(|| supervisor_log_directory(args.auth_bundle_file.as_deref()));
+    configure_logging(&log_dir, &args.log_settings)?;
     openshell_crypto::tls::ensure_default_provider();
     arm_parent_liveness(args.parent_liveness_stdin)?;
     validate_main_exit_marker(args.main_exit_marker.as_deref())?;
@@ -805,6 +813,14 @@ fn supervisor_resource_attributes(
         .collect()
 }
 
+// Both bundled entrypoints validate settings before creating any stores.
+pub(crate) fn configure_logging(log_dir: &Path, settings: &str) -> Result<()> {
+    use openshell_supervisor_process::log_store::runtime;
+
+    runtime::configure(settings).into_diagnostic()?;
+    runtime::set_directory(runtime::history_directory(log_dir)).into_diagnostic()
+}
+
 // VM supervisors receive the auth bundle from the private driver state
 // directory. Keep their history there instead of requiring a host /var/log.
 fn supervisor_log_directory(auth_bundle: Option<&Path>) -> PathBuf {
@@ -863,6 +879,105 @@ fn supervisor_exit(result: Result<i32>) -> Result<i32> {
 #[cfg(test)]
 mod log_tests {
     use super::*;
+
+    #[test]
+    fn log_options_accept_flags_and_override_the_environment() {
+        temp_env::with_vars(
+            [
+                (openshell_core::sandbox_env::LOG_DIR, Some("/operator/logs")),
+                (
+                    "OPENSHELL_SUPERVISOR_LOG_SETTINGS",
+                    Some(r#"{"inactive_retention_secs":60}"#),
+                ),
+            ],
+            || {
+                let env = Args::try_parse_from(["openshell-supervisor"]).unwrap();
+                assert_eq!(env.log_dir.as_deref(), Some(Path::new("/operator/logs")));
+                assert_eq!(env.log_settings, r#"{"inactive_retention_secs":60}"#);
+
+                let flags = Args::try_parse_from([
+                    "openshell-supervisor",
+                    "--log-dir",
+                    "/explicit/logs",
+                    "--log-settings",
+                    r#"{"inactive_retention_secs":120}"#,
+                ])
+                .unwrap();
+                assert_eq!(flags.log_dir.as_deref(), Some(Path::new("/explicit/logs")));
+                assert_eq!(flags.log_settings, r#"{"inactive_retention_secs":120}"#);
+            },
+        );
+    }
+
+    #[test]
+    fn configured_history_limits_are_applied() {
+        // Configuration is process-wide. Exercise startup in a separate test
+        // process so these limits cannot affect other tests' stores.
+        const CHILD: &str = "OPENSHELL_TEST_CONFIGURED_HISTORY_LIMITS";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "supervisor::log_tests::configured_history_limits_are_applied",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let settings = r#"{"total_disk_bytes":4096,"inactive_retention_secs":60,"limits":{"disk_bytes":4096,"segment_bytes":1024,"memory_bytes":2048,"max_record_bytes":512,"max_segments":2}}"#;
+        let args = Args::try_parse_from([
+            "openshell-supervisor",
+            "--log-dir",
+            root.path().to_str().unwrap(),
+            "--log-settings",
+            settings,
+        ])
+        .unwrap();
+        let log_dir = args.log_dir.unwrap();
+        configure_logging(&log_dir, &args.log_settings).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let capture = prepare_log_capture(&log_dir, "sb-limits", None)
+                .unwrap()
+                .unwrap();
+            for _ in 0..32 {
+                capture.sink.capture(openshell_core::proto::SandboxLogLine {
+                    sandbox_id: "sb-limits".into(),
+                    message: "x".repeat(100),
+                    ..Default::default()
+                });
+            }
+            drop(capture.sink);
+            capture.worker.await.unwrap();
+        });
+        let segments = std::fs::read_dir(log_dir.join("history/sb-limits"))
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("segment-"))
+            .collect::<Vec<_>>();
+        assert!(!segments.is_empty());
+        assert!(segments.len() <= 2);
+        let bytes: u64 = segments
+            .iter()
+            .map(|entry| entry.metadata().unwrap().len())
+            .sum();
+        assert!(bytes <= 2048, "configured segment budget exceeded: {bytes}");
+    }
+
+    #[test]
+    fn invalid_history_settings_fail_configuration() {
+        for settings in [
+            "not json",
+            r#"{"unknown_limit":1}"#,
+            r#"{"inactive_retention_secs":0}"#,
+        ] {
+            assert!(configure_logging(Path::new("/tmp/logs"), settings).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn dedicated_capture_writes_history_in_private_driver_state() {

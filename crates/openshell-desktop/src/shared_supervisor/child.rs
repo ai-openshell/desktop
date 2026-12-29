@@ -326,10 +326,14 @@ pub fn run_shared_from_stdin() -> miette::Result<()> {
         openshell_otel::current_ocsf_trace_correlation,
     );
     openshell_crypto::tls::ensure_default_provider();
-    openshell_supervisor_process::log_store::runtime::set_directory(
-        bootstrap.instance_root.join("history"),
-    )
-    .into_diagnostic()?;
+    let log_dir = std::env::var_os(openshell_core::sandbox_env::LOG_DIR)
+        .map_or_else(|| bootstrap.instance_root.clone(), PathBuf::from);
+    let log_settings = match std::env::var("OPENSHELL_SUPERVISOR_LOG_SETTINGS") {
+        Ok(settings) => settings,
+        Err(std::env::VarError::NotPresent) => "{}".to_string(),
+        Err(error) => return Err(error).into_diagnostic(),
+    };
+    crate::supervisor::configure_logging(&log_dir, &log_settings)?;
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
