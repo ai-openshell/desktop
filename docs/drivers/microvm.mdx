@@ -21,7 +21,7 @@ mem_mib = 8192
 
 You can also set `OPENSHELL_COMPUTE_DRIVER=vm` in the gateway environment.
 
-Common options in `[openshell.drivers.vm]` are `default_image`, `bootstrap_image`, `vcpus`, `mem_mib`, `overlay_disk_mib`, `state_dir`, and `grpc_endpoint`. The default image is `nvcr.io/nvidia/base/ubuntu:24.04`. Use an image that includes the agents and tools your workloads need.
+Common options in `[openshell.drivers.vm]` are `default_image`, `bootstrap_image`, `kernel_path`, `sandbox_runtime_path`, `vcpus`, `mem_mib`, `overlay_disk_mib`, `state_dir`, and `grpc_endpoint`. The default image is `nvcr.io/nvidia/base/ubuntu:24.04`. Use an image that includes the agents and tools your workloads need.
 
 The driver looks up sandbox images in local Docker or Podman before pulling from a registry. On Linux with Podman, start `podman.socket` so the driver can find local images.
 
@@ -95,6 +95,10 @@ gateway_id       = "openshell"
 [openshell.drivers.vm]
 state_dir        = "/var/lib/openshell/vm"
 default_image    = "nvcr.io/nvidia/base/ubuntu:24.04"
+# Required. Local Linux kernel file for libkrun.
+kernel_path          = "/path/to/bzImage"
+# Required. Host path to the static Linux openshell-sandbox binary.
+sandbox_runtime_path = "/path/to/openshell-sandbox"
 # Optional override. When omitted, the gateway derives
 # https://host.openshell.internal:<gateway-port> for the VM driver.
 grpc_endpoint    = "https://host.openshell.internal:17670"

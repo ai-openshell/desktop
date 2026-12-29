@@ -15,7 +15,9 @@ compute_driver = "docker"
 socket_path = "/var/run/docker.sock"
 ```
 
-Common options in `[openshell.drivers.docker]` are `socket_path`, `grpc_endpoint`, `supervisor_network_mode`, `host_gateway_ip`, `sandbox_runtime_image`, `supervisor_image`, `image_pull_policy`, and `sandbox_pids_limit`. When `socket_path` is unset, the driver uses the socket found by auto-detection.
+Common options in `[openshell.drivers.docker]` are `socket_path`, `grpc_endpoint`, `supervisor_network_mode`, `host_gateway_ip`, `sandbox_runtime_path`, `supervisor_image`, `image_pull_policy`, and `sandbox_pids_limit`. When `socket_path` is unset, the driver uses the socket found by auto-detection.
+
+Set `sandbox_runtime_path` to the host path of the static Linux `openshell-sandbox` binary, from the same OpenShell release as the gateway. The driver checks only the ELF header, so it cannot detect a version mismatch. Restart the gateway after replacing the file. `supervisor_image` supplies `/openshell-supervisor` in the companion container.
 
 Set `persist_workspace = true` for driver-owned persistent storage in newly
 created default `/sandbox` workspaces. Stop/start retains data; sandbox deletion
@@ -120,8 +122,8 @@ supervisor_network_mode = "host"
 # host_gateway_ip = "172.29.0.254"
 # Optional override. Omit for automatic host or bridge callback selection.
 # grpc_endpoint = "https://gateway.example.com:17670"
-# Workload-side runtime. Defaults to the gateway version.
-# sandbox_runtime_image = "quay.io/ai-openshell/sandbox:<version>"
+# Required. Host path to the static Linux openshell-sandbox binary.
+sandbox_runtime_path = "/path/to/openshell-sandbox"
 # Supervisor runtime. Defaults to the gateway version.
 # supervisor_image = "quay.io/ai-openshell/supervisor:<version>"
 # Unsafe operator override. Host bind mounts, including Docker local-driver

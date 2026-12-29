@@ -16,7 +16,9 @@ systemctl --user start podman.socket
 compute_driver = "podman"
 ```
 
-Common options in `[openshell.drivers.podman]` are `socket_path`, `network_name`, `sandbox_runtime_image`, `supervisor_image`, `image_pull_policy`, `stop_timeout_secs`, and `grpc_endpoint`. When `socket_path` is unset, the driver finds the socket automatically, including `podman machine` sockets on macOS.
+Common options in `[openshell.drivers.podman]` are `socket_path`, `network_name`, `sandbox_runtime_path`, `supervisor_image`, `image_pull_policy`, `stop_timeout_secs`, and `grpc_endpoint`. When `socket_path` is unset, the driver finds the socket automatically, including `podman machine` sockets on macOS.
+
+Set `sandbox_runtime_path` to the host path of the static Linux `openshell-sandbox` binary, from the same OpenShell release as the gateway. The driver checks only the ELF header, so it cannot detect a version mismatch. Restart the gateway after replacing the file. `supervisor_image` supplies `/openshell-supervisor` in the companion container.
 
 On macOS, set `host_gateway_ip` only if your Podman machine uses a non-standard host-loopback address. Set `grpc_endpoint` when the gateway is remote.
 
@@ -69,8 +71,8 @@ grpc_endpoint           = "https://127.0.0.1:17670"
 # host_gateway_ip       = "192.168.127.254"
 ssh_socket_path         = "/run/openshell/ssh.sock"
 stop_timeout_secs       = 45
-# Statically linked workload-side runtime. Defaults to the gateway version.
-# sandbox_runtime_image = "quay.io/ai-openshell/sandbox:<version>"
+# Required. Host path to the static Linux openshell-sandbox binary.
+sandbox_runtime_path = "/path/to/openshell-sandbox"
 # Dynamically linked supervisor runtime. Defaults to the gateway version.
 # supervisor_image      = "quay.io/ai-openshell/supervisor:<version>"
 # Unsafe operator override. Host bind mounts, including Podman local-driver
