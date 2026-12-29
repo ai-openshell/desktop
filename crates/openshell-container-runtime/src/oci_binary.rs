@@ -15,6 +15,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::oci_response_limit;
 use oci_client::Reference;
 use oci_client::client::{Client, ClientConfig};
 use oci_client::errors::OciDistributionError;
@@ -62,10 +63,11 @@ impl Default for FetchPolicy {
 /// A registry client that selects the Linux manifest for `architecture`
 /// (`amd64` or `arm64`) when the reference is an image index.
 ///
-/// The client has connect and read timeouts; `oci-client` sets none by default.
+/// The client has connect and read timeouts, which `oci-client` does not set by default, and
+/// limits the size of the metadata responses it buffers.
 #[must_use]
 pub fn registry_client(architecture: &'static str) -> Client {
-    Client::new(ClientConfig {
+    oci_response_limit::build_client(ClientConfig {
         connect_timeout: Some(CONNECT_TIMEOUT),
         read_timeout: Some(READ_TIMEOUT),
         platform_resolver: Some(Box::new(move |manifests| {
@@ -238,6 +240,8 @@ fn classify(error: &OciDistributionError) -> Failure {
                     .status()
                     .is_some_and(|status| status.is_server_error() || status.as_u16() == 429)
         }
+        // A registry that sends too much will do so again.
+        error if oci_response_limit::is_response_too_large(error) => false,
         OciDistributionError::IoError(error) => !error
             .get_ref()
             .is_some_and(<dyn std::error::Error + Send + Sync>::is::<SizeCapExceeded>),

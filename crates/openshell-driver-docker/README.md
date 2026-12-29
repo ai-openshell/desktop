@@ -301,6 +301,8 @@ runtime. The key comes only from the driver table, the standalone
   1 s, on 5xx, 429, connection errors and timeouts. One attempt may take at most 180 s and the
   whole fetch at most 600 s. 401, 404, digest mismatches, the size limit and
   non-ELF layers fail at once.
+- Registry metadata responses (manifests, image indexes, token responses and error bodies) are
+  capped at 4 MiB each, whether or not the registry declares a length. A larger one fails at once.
 - For a private registry set `OPENSHELL_REGISTRY_TOKEN` (and optionally
   `OPENSHELL_REGISTRY_USERNAME`, default `__token__`) and list the registry in
   `OPENSHELL_REGISTRY_HOSTS`, a comma-separated list of `host` or `host:port`

@@ -12,13 +12,17 @@ repository.workspace = true
 
 [dependencies]
 flate2 = "1"
+http = { workspace = true }
+http-body-util = { workspace = true }
 oci-client = "0.19"
 openshell-core = { workspace = true, default-features = false, features = ["driver-extraction", "jwt"] }
 openshell-sandbox-backend = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tar = "0.4"
 tokio = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 zstd = "0.14"
 
 [target.'cfg(unix)'.dependencies]
