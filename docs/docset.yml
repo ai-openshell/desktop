@@ -11,6 +11,5 @@ nav:
       - page: drivers/microvm.mdx
   - section: Operate
     items:
-      - page: gateways/container-deployment.mdx
       - page: observability.mdx
       - page: troubleshooting.mdx
