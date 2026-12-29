@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
-title: OpenShell Desktop Drivers
-description: Docker, Podman, and MicroVM compute drivers for OpenShell.
+title: OpenShell on Desktop
+description: Run OpenShell on a single machine with the Docker, Podman, or MicroVM compute driver.
 nav:
   - page: index.mdx
   - section: Drivers
