@@ -5,19 +5,15 @@
 use std::path::Path;
 use std::thread;
 
+use openshell_container_runtime::selinux;
 use openshell_container_runtime::shared_supervisor::SharedSupervisorError;
 
 pub(super) fn bind_container_socket<T: Send>(
     bind: impl FnOnce() -> Result<T, SharedSupervisorError> + Send,
 ) -> Result<T, SharedSupervisorError> {
-    // The control file exists in both enforcing and permissive modes.
-    let enabled = Path::new("/sys/fs/selinux/enforce")
-        .try_exists()
-        .map_err(|error| {
-            SharedSupervisorError::Unavailable(format!(
-                "detect SELinux for control socket: {error}"
-            ))
-        })?;
+    let enabled = selinux::is_enabled().map_err(|error| {
+        SharedSupervisorError::Unavailable(format!("detect SELinux for control socket: {error}"))
+    })?;
     if enabled {
         bind_with_labels(Path::new("/proc/thread-self/attr"), bind)
     } else {
