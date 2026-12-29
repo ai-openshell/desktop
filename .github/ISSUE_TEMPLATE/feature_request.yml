@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Driver Feature Request
+description: Propose a change to the Docker, Podman, or VM compute driver, with a user story and design.
+type: Feature
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for changes to the Docker, Podman, and VM compute drivers. Describe who needs the feature, the workflow you want, and how to tell that it works. Leave implementation choices to the people building it.
+
+        Propose changes to the CLI, the gateway API, or behavior shared by all drivers in [ai-openshell/openshell](https://github.com/ai-openshell/openshell/issues/new/choose).
+
+  - type: dropdown
+    id: driver
+    attributes:
+      label: Driver
+      description: Select every driver the proposal applies to.
+      multiple: true
+      options:
+        - Docker
+        - Podman
+        - VM
+    validations:
+      required: true
+
+  - type: textarea
+    id: user-story
+    attributes:
+      label: User Story
+      description: Attest that you personally use OpenShell. Describe the specific use case and behavior you need.
+      placeholder: |
+        I use OpenShell for <specific use case>.
+        I need <specific behavior>.
+        This affects <outcome>.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Summarize what the driver does not do today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact / Why This Matters
+      description: Explain what you must do today and why that is insufficient. Include evidence where available.
+    validations:
+      required: true
+
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed Design
+      description: Describe the workflow and behavior from the user's perspective. For configuration changes, include an example `gateway.toml` excerpt.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance Criteria
+      description: List the specific, observable outcomes that would make this feature complete.
+      placeholder: |
+        - [ ] <observable outcome>
+        - [ ] <observable outcome>
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Describe other approaches, including existing driver options, and why they do not meet your need.
+    validations:
+      required: true
