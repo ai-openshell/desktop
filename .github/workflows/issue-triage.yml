@@ -1,0 +1,51 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Issue Triage
+
+on:
+  issues:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  label:
+    name: Label outside issues for triage
+    if: github.event.repository.fork == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      # The author lookup needs only metadata: read, which every token has.
+      issues: write
+    steps:
+      - name: Label the issue unless its author has write access
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          script: |
+            const author = context.payload.issue.user.login;
+            let permission;
+            try {
+              const { data } = await github.rest.repos.getCollaboratorPermissionLevel({
+                ...context.repo,
+                username: author,
+              });
+              permission = data.permission;
+            } catch (err) {
+              if (err.status !== 404) {
+                throw err;
+              }
+              permission = 'none';
+            }
+
+            // The API reports the maintain role as write; maintain is listed in case that changes.
+            if (['admin', 'maintain', 'write'].includes(permission)) {
+              core.info(`${author} has ${permission} access; not labeling.`);
+              return;
+            }
+
+            core.info(`${author} has ${permission} access; labeling for triage.`);
+            await github.rest.issues.addLabels({
+              ...context.repo,
+              issue_number: context.issue.number,
+              labels: ['state:triage-needed'],
+            });
