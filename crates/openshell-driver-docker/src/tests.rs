@@ -4363,6 +4363,83 @@ async fn workspace_failure_survives_supervisor_cleanup_before_readiness_inspecti
     );
 }
 
+#[tokio::test]
+async fn workload_exit_before_supervisor_readiness_reports_exit_status_and_log_tail() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let mut raw = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = stream.read(&mut chunk).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&chunk[..n]);
+            }
+            let request_line = String::from_utf8_lossy(&raw)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let (status, content_type, body) = if request_line
+                .contains("/containers/workload-container-1/json")
+            {
+                (
+                    "200 OK",
+                    "application/json",
+                    br#"{"Id":"workload-container-1","State":{"Status":"exited","Running":false,"ExitCode":1}}"#.to_vec(),
+                )
+            } else if request_line.contains("/containers/workload-container-1/logs") {
+                let message = b"Error: Landlock ABI v3 or newer (Linux 6.2+) is required\n";
+                let mut frame = vec![2, 0, 0, 0];
+                frame.extend_from_slice(&u32::try_from(message.len()).unwrap().to_be_bytes());
+                frame.extend_from_slice(message);
+                ("200 OK", "application/vnd.docker.multiplexed-stream", frame)
+            } else {
+                (
+                    "404 Not Found",
+                    "application/json",
+                    br#"{"message":"no such container"}"#.to_vec(),
+                )
+            };
+            let header = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(header.as_bytes()).await;
+            let _ = stream.write_all(&body).await;
+        }
+    });
+    let docker =
+        Docker::connect_with_http(&format!("http://{addr}"), 5, bollard::API_DEFAULT_VERSION)
+            .unwrap();
+
+    let status = wait_for_docker_supervisor_ready(
+        &docker,
+        "supervisor-1",
+        "workload-container-1",
+        "sandbox-1",
+        &Arc::new(Mutex::new(HashMap::new())),
+    )
+    .await
+    .expect_err("an exited workload fails supervisor readiness");
+
+    assert_eq!(status.code(), tonic::Code::Unavailable);
+    assert_eq!(
+        status.message(),
+        "Docker sandbox exited with status 1 before supervisor became ready; log tail: \
+         Error: Landlock ABI v3 or newer (Linux 6.2+) is required"
+    );
+    assert_eq!(
+        supervisor_start_failure_reason(&status, "ControlSupervisorStartFailed"),
+        "ControlSupervisorStartFailed"
+    );
+}
+
 #[test]
 fn concurrent_container_removal_is_idempotent() {
     let removing = BollardError::DockerResponseServerError {
