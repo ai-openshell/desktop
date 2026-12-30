@@ -1576,7 +1576,13 @@ impl DockerComputeDriver {
                     .reject_unlabelable("effective container mount")?,
             }
         }
-        if actual != expected {
+        if actual.len() != expected.len()
+            || !expected.iter().all(|(name, recorded)| {
+                actual
+                    .get(name)
+                    .is_some_and(|actual| same_docker_volume(recorded, actual))
+            })
+        {
             return Err(Status::failed_precondition(
                 "external volume identity or attachment inventory changed",
             ));
@@ -4423,6 +4429,39 @@ fn docker_tmpfs_option(option: &str) -> Result<Vec<String>, Status> {
 fn docker_volume_identity(volume: &bollard::models::Volume) -> serde_json::Value {
     serde_json::json!({"name": volume.name, "driver": volume.driver, "options": volume.options,
         "created_at": volume.created_at, "mountpoint": volume.mountpoint})
+}
+
+/// Compares two [`docker_volume_identity`] values. Docker reports `CreatedAt` in
+/// the host's current UTC offset, so creation times match by instant. Every other
+/// field, and a creation time that is missing or malformed, must match exactly.
+fn same_docker_volume(recorded: &serde_json::Value, actual: &serde_json::Value) -> bool {
+    let instant = |identity: &serde_json::Value| {
+        identity
+            .get("created_at")
+            .and_then(serde_json::Value::as_str)
+            .and_then(parse_docker_created_at)
+    };
+    if let (Some(recorded_at), Some(actual_at)) = (instant(recorded), instant(actual))
+        && recorded_at == actual_at
+    {
+        let mut recorded = recorded.clone();
+        recorded["created_at"] = actual["created_at"].clone();
+        return recorded == *actual;
+    }
+    recorded == actual
+}
+
+/// Parses an RFC 3339 time. The `prost_types` parser alone also accepts a missing
+/// time or offset, truncates below a nanosecond and folds leap seconds, any of
+/// which could make different creation times look equal.
+fn parse_docker_created_at(value: &str) -> Option<prost_types::Timestamp> {
+    let (_, time) = value.split_once('T')?;
+    let (clock, _) = time.split_at(time.find(['Z', '+', '-'])?);
+    let (seconds, fraction) = clock.split_once('.').unwrap_or((clock, ""));
+    if seconds.len() != "00:00:00".len() || seconds.ends_with("60") || fraction.len() > 9 {
+        return None;
+    }
+    value.parse().ok()
 }
 
 fn docker_volume_is_bind_backed(volume: &bollard::models::Volume) -> bool {

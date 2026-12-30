@@ -8,6 +8,7 @@ use super::{
     LABEL_ISOLATION_BACKEND_OPEN_SHELL, LABEL_MANAGED_BY, LABEL_MANAGED_BY_VALUE, LABEL_SANDBOX_ID,
     LABEL_SANDBOX_NAMESPACE, LABEL_SANDBOX_WORKSPACE, docker_channel_volume_name_by_id,
     docker_volume_identity, driver_mounts, is_not_found_error, remove_docker_volume,
+    same_docker_volume,
 };
 use bollard::Docker;
 use bollard::models::{
@@ -352,7 +353,7 @@ fn validate_attachment(
     if labels.get(LABEL_SANDBOX_NAMESPACE) != Some(&config.sandbox_namespace)
         || labels.get(LABEL_SANDBOX_WORKSPACE) != volume.labels.get(LABEL_SANDBOX_WORKSPACE)
         || user != Some(expected_user.as_str())
-        || *recorded != docker_volume_identity(volume)
+        || !same_docker_volume(recorded, &docker_volume_identity(volume))
         || matching_mounts.len() != 1
         || matching_mounts[0].typ != Some(bollard::models::MountPointTypeEnum::VOLUME)
         || matching_mounts[0].name.as_deref() != Some(volume.name.as_str())
@@ -419,7 +420,7 @@ pub async fn remove(
         }
     };
     validate_volume(&volume, sandbox_id, config)?;
-    if docker_volume_identity(&volume) != record.volume_identity {
+    if !same_docker_volume(&record.volume_identity, &docker_volume_identity(&volume)) {
         return Err(Status::failed_precondition(
             "persistent Docker workspace identity changed before removal",
         ));
@@ -602,6 +603,143 @@ pub mod tests {
         validate_attachment(&container, &volume, &recorded, &config).unwrap();
         volume.created_at = Some("2026-11-11T00:00:00Z".into());
         assert!(validate_attachment(&container, &volume, &recorded, &config).is_err());
+    }
+
+    #[test]
+    fn retained_workspace_accepts_creation_time_in_another_utc_offset() {
+        let (container, mut volume, config) = fixture();
+        volume.created_at = Some("2026-01-01T20:00:00Z".into());
+        let recorded = docker_volume_identity(&volume);
+
+        volume.created_at = Some("2026-01-02T01:30:00+05:30".into());
+        validate_attachment(&container, &volume, &recorded, &config).unwrap();
+
+        volume.created_at = Some("2026-01-02T01:30:01+05:30".into());
+        assert!(validate_attachment(&container, &volume, &recorded, &config).is_err());
+    }
+
+    #[tokio::test]
+    async fn removal_accepts_creation_time_in_another_utc_offset() {
+        let (_, mut volume, config) = fixture();
+        volume.created_at = Some("2026-01-01T20:00:00Z".into());
+        let directory = save_fixture_record(&volume, &config);
+        volume.created_at = Some("2026-01-02T01:30:00+05:30".into());
+        let path = format!("/volumes/{}", volume.name);
+        let (docker, server) = docker_api(vec![
+            (
+                "GET",
+                path.clone(),
+                200,
+                serde_json::to_value(&volume).unwrap(),
+            ),
+            ("DELETE", path, 204, serde_json::Value::Null),
+        ])
+        .await;
+        remove(&docker, "sbx-123", &config).await.unwrap();
+        server.await.unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn external_volume_accepts_creation_time_in_another_utc_offset() {
+        let (_, _, mut config) = fixture();
+        config.resource_admission =
+            openshell_core::resource_admission::ResourceAdmissionConfig::default();
+        let mut volume: Volume = serde_json::from_value(serde_json::json!({
+            "Name": "data", "Driver": "local", "Options": {}, "Mountpoint": "/synthetic/data",
+            "Labels": {
+                "openshell.ai/sandbox-attachable": "true",
+                "openshell.ai/sandbox-attachable-workspace": "team",
+            },
+            "Scope": "local", "CreatedAt": "2026-01-01T20:00:00Z"
+        }))
+        .unwrap();
+        let identities = serde_json::json!({"data": docker_volume_identity(&volume)}).to_string();
+        let container: ContainerInspectResponse = serde_json::from_value(serde_json::json!({
+            "Config": {"Labels": {
+                LABEL_SANDBOX_ID: "sbx-123",
+                LABEL_SANDBOX_WORKSPACE: "team",
+                openshell_core::resource_admission::CONFIG_USED_LABEL: "true",
+                openshell_core::resource_admission::IDENTITIES_LABEL: identities,
+            }},
+            "Mounts": [{"Type": "volume", "Name": "data", "Destination": "/data", "RW": true}]
+        }))
+        .unwrap();
+
+        for (created_at, accepted) in [
+            ("2026-01-02T01:30:00+05:30", true),
+            ("2026-01-02T01:30:01+05:30", false),
+        ] {
+            volume.created_at = Some(created_at.into());
+            let (docker, server) = docker_api(vec![(
+                "GET",
+                "/volumes/data".into(),
+                200,
+                serde_json::to_value(&volume).unwrap(),
+            )])
+            .await;
+            let mut driver = test_driver_with_config(config.clone());
+            driver.docker = std::sync::Arc::new(docker);
+            let result = driver.admit_container_resources(&container).await;
+            assert_eq!(result.is_ok(), accepted, "{created_at}: {result:?}");
+            server.await.unwrap();
+        }
+    }
+
+    #[test]
+    fn volume_identity_compares_creation_times_by_instant() {
+        let (_, mut volume, _) = fixture();
+        let mut identity = |created_at: Option<&str>| {
+            volume.created_at = created_at.map(Into::into);
+            docker_volume_identity(&volume)
+        };
+        for (recorded, actual, same) in [
+            ("2026-01-01T20:00:00Z", "2026-01-01T14:30:00-05:30", true),
+            (
+                "2026-01-01T20:00:00.5Z",
+                "2026-01-01T21:00:00.500+01:00",
+                true,
+            ),
+            (
+                "2026-01-01T20:00:00.000000001Z",
+                "2026-01-01T21:00:00+01:00",
+                false,
+            ),
+            // Same instant only if the parser drops digits, guesses the missing
+            // part, or folds a leap second.
+            (
+                "2026-01-01T20:00:00.0000000001Z",
+                "2026-01-01T20:00:00Z",
+                false,
+            ),
+            ("2026-01-01", "2026-01-01T00:00:00Z", false),
+            ("2026-01-01T20:00:00", "2026-01-01T20:00:00Z", false),
+            ("2026-01-01T20:00:60Z", "2026-01-01T20:00:59Z", false),
+            ("unknown", "2026-01-01T20:00:00Z", false),
+            ("unknown", "missing", false),
+        ] {
+            let (recorded_id, actual_id) = (identity(Some(recorded)), identity(Some(actual)));
+            assert_eq!(
+                same_docker_volume(&recorded_id, &actual_id),
+                same,
+                "{recorded} and {actual}"
+            );
+            assert_eq!(
+                same_docker_volume(&actual_id, &recorded_id),
+                same,
+                "{actual} and {recorded}"
+            );
+            assert!(!same_docker_volume(&recorded_id, &identity(None)));
+            assert!(!same_docker_volume(&identity(None), &actual_id));
+        }
+
+        let recorded = identity(Some("2026-01-01T20:00:00Z"));
+        for field in ["name", "driver", "options", "mountpoint"] {
+            let mut actual = identity(Some("2026-01-02T01:30:00+05:30"));
+            assert!(same_docker_volume(&recorded, &actual));
+            actual[field] = "changed".into();
+            assert!(!same_docker_volume(&recorded, &actual), "{field}");
+        }
     }
 
     #[test]
