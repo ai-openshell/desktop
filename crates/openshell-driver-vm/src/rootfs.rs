@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use flate2::read::MultiGzDecoder;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::fs::File;
 #[cfg(test)]
@@ -43,10 +42,21 @@ pub const fn sandbox_guest_init_arg() -> &'static str {
 /// local, uncommitted guest-helper changes invalidate the cache even when the
 /// `OpenShell` version is unchanged.
 pub fn sandbox_guest_runtime_identity(sandbox_binary: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(sandbox_binary);
-    hasher.update(UMOCI);
-    format!("{:x}", hasher.finalize())
+    let mut input = Vec::with_capacity(sandbox_binary.len() + UMOCI.len());
+    input.extend_from_slice(sandbox_binary);
+    input.extend_from_slice(UMOCI);
+    let digest = openshell_crypto::sha256(&input)
+        .expect("sha256 is infallible with a correctly installed backend");
+    hex_encode(&digest)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
 }
 
 #[allow(clippy::similar_names)]

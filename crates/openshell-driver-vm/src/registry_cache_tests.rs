@@ -4,6 +4,7 @@
 use super::*;
 use oci_client::client::ClientProtocol;
 use oci_client::manifest::OCI_IMAGE_INDEX_MEDIA_TYPE;
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt as _;
 
 /// Stands in for the bytes read from the operator's `sandbox_runtime_path`.
