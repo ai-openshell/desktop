@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Driver Bug Report
+description: Report a bug in the Docker, Podman, or VM compute driver.
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for bugs in the Docker, Podman, and VM compute drivers. Check the latest OpenShell release and search existing issues before filing.
+
+        Do not report security vulnerabilities here; follow [SECURITY.md](https://github.com/ai-openshell/desktop/blob/main/SECURITY.md) instead.
+
+  - type: dropdown
+    id: driver
+    attributes:
+      label: Driver
+      description: Select every driver where you saw the problem.
+      multiple: true
+      options:
+        - Docker
+        - Podman
+        - VM
+    validations:
+      required: true
+
+  - type: textarea
+    id: user-story
+    attributes:
+      label: User Story
+      description: Attest that you personally use OpenShell. Describe the specific use case and behavior you directly encountered.
+      placeholder: |
+        I use OpenShell for <specific use case>.
+        I directly encountered <specific behavior>.
+        This affects <outcome>.
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Describe what happens, what you expected instead, and when it occurs.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact / Why This Matters
+      description: Explain how the bug affects you and what you must do to work around it today. Do not diagnose the cause or prescribe the fix.
+    validations:
+      required: true
+
+  - type: textarea
+    id: acceptance-criteria
+    attributes:
+      label: Acceptance Criteria
+      description: List the specific, observable outcomes that would demonstrate the bug is fixed.
+      placeholder: |
+        - [ ] <observable outcome>
+        - [ ] <observable outcome>
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: Provide minimal steps using only an OpenShell deployment. Include the sandbox image and any driver configuration from `gateway.toml` that is needed to reproduce the problem.
+      placeholder: |
+        1. Run `openshell sandbox create ...`
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Complete the lines that apply to your driver.
+      value: |
+        - OpenShell (`openshell --version`):
+        - Install method:
+        - OS and architecture:
+        - Docker or Podman version:
+        - Rootful or rootless:
+        - Docker Desktop, Podman machine, or WSL2:
+        - GPU or CDI devices:
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Include the smallest relevant excerpt from the gateway, container, or VM logs.
+        Redact credentials, API keys, tokens, and query parameters before pasting.
+      render: shell
+    validations:
+      required: false
