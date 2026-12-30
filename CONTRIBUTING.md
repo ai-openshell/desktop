@@ -31,6 +31,11 @@ Use Nix with flakes enabled for the OpenShell pin and Nix formatting checks.
 - Every change goes through a pull request with an approval from a code owner
   who did not push last.
 
+The `OpenShell / Checks` and `OpenShell / Driver Build and Test` jobs report the
+combined results of their workflows. Their names must match the required checks
+in the `main` ruleset. Both workflows run on pull requests and merge groups so
+the merge queue validates the combined candidate before merging.
+
 ## OpenShell versions
 
 The `openshell` input in `flake.lock` pins the revision used by the drivers and test workspaces.

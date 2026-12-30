@@ -4,6 +4,8 @@ name: Checks
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   workflow_dispatch:
@@ -103,3 +105,19 @@ jobs:
 
       - name: Lint workflows
         run: mise run workflows:check
+
+  required:
+    # Must match the required status check in the main branch ruleset.
+    name: OpenShell / Checks
+    if: always()
+    needs: [license-headers, openshell-pins, rust, workflow-lint]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fail unless every job succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for r in $RESULTS; do
+            [ "$r" = success ] || { echo "a required job finished with: $r" >&2; exit 1; }
+          done
