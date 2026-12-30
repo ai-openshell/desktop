@@ -7,5 +7,7 @@
 //! crate moves with them when they leave this repository.
 
 pub mod podman_socket;
+#[cfg(unix)]
+pub mod process_group;
 pub mod removed_settings;
 pub mod shared_supervisor;

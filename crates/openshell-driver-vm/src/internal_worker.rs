@@ -58,6 +58,10 @@ pub struct InternalWorkerArgs {
     #[arg(long, default_value_t = 1)]
     pub vm_krun_log_level: u32,
 
+    /// Process that must still be the parent once the parent-death guard is armed.
+    #[arg(long)]
+    pub vm_parent_pid: Option<u32>,
+
     #[arg(long)]
     pub vm_backend: Option<String>,
 
@@ -155,6 +159,7 @@ pub fn build_vm_launch_config(args: &InternalWorkerArgs) -> Result<VmLaunchConfi
         args: args.vm_arg.clone(),
         env: args.vm_env.clone(),
         log_level: args.vm_krun_log_level,
+        parent_pid: args.vm_parent_pid,
         console_output,
         backend,
         gpu_bdf: args.vm_gpu_bdf.clone(),

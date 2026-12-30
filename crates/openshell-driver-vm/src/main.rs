@@ -72,6 +72,9 @@ struct Args {
     #[arg(long, hide = true, default_value_t = 1)]
     vm_krun_log_level: u32,
 
+    #[arg(long, hide = true)]
+    vm_parent_pid: Option<u32>,
+
     #[arg(long, env = "OPENSHELL_COMPUTE_DRIVER_BIND")]
     bind_address: Option<SocketAddr>,
 
@@ -529,6 +532,7 @@ fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, St
         args: args.vm_arg.clone(),
         env: args.vm_env.clone(),
         log_level: args.vm_krun_log_level,
+        parent_pid: args.vm_parent_pid,
         console_output,
         backend,
         gpu_bdf: args.vm_gpu_bdf.clone(),
