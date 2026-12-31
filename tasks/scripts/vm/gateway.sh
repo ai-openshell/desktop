@@ -37,6 +37,7 @@ config_dir="${HOME}/.config/openshell"
 state_dir="$(mktemp -d /tmp/openshell-vm-XXXXXX)"
 gateway_log="${state_dir}/openshelld.log"
 gateway_pid=""
+work="$(mktemp -d)"
 
 cleanup() {
   local status=$?
@@ -52,6 +53,7 @@ cleanup() {
   if [ -n "$gateway_pid" ]; then
     kill "$gateway_pid" 2>/dev/null || true
   fi
+  rm -rf -- "$work"
 }
 trap cleanup EXIT
 

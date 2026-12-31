@@ -205,20 +205,33 @@ jobs:
     with:
       family: features
 
-  # OpenShell's conformance suite against the VM driver, on the runner (the driver needs KVM). It
-  # runs the openshelld built above, with the CLI and the conformance program from the integration inputs.
+  # The VM driver needs KVM, so its families run on the runner (conformance-vm.yml) instead of in a
+  # tmachine guest: OpenShell's conformance suite, then this repository's VM driver suite.
   conformance-vm:
     name: VM conformance
     needs: [prepare-inputs]
     permissions:
       contents: read
     uses: ./.github/workflows/conformance-vm.yml
+    with:
+      family: conformance
+
+  driver-specific-vm:
+    name: VM driver suites
+    needs: [prepare-inputs, build-suite-bundles]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/conformance-vm.yml
+    with:
+      family: drivers
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   required:
     # Must match the required status check in the main branch ruleset.
     name: OpenShell / Driver Build and Test
     if: always()
-    needs: [build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration, feature-integration]
+    needs: [build-binaries-linux, build-binaries-macos, conformance-integration, conformance-vm, driver-specific-integration, driver-specific-vm, feature-integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

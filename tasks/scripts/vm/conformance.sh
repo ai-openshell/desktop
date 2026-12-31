@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Runs OpenShell's prebuilt conformance program, one test at a time, against openshelld with the VM
-# driver (see gateway.sh for the gateway and the other inputs).
+# driver (see gateway.sh for the gateway and the other inputs). The gateway has no extra settings: the
+# VM driver's own suite runs against its own gateway in driver-specific.sh.
 #
 # Inputs (environment), besides gateway.sh's:
 #   OPENSHELL_CONFORMANCE_BIN     OpenShell's prebuilt openshell-conformance program
