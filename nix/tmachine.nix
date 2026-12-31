@@ -24,26 +24,42 @@ in
         inherit (openshell.lib.${system}.tmachine) pkgs tmachineLib;
       };
       driverConfig = import ./features/driver-config.nix;
+      ubuntuPodman = import ./ubuntu-podman.nix {
+        inherit (openshell.lib.${system}.tmachine) pkgs tmachineLib bases;
+      };
 
-      # <podman base>-userns-<mode> sets the Podman gateway's user-namespace mode for the Podman
-      # driver suite, and the additional destination CA whose delivery it checks in each mode.
+      # The Podman environments the driver suite runs on: a base and the features it needs. The
+      # Ubuntu ones run Podman on crun; the runc ones below run the conformance suite only.
+      podmanEnvironments = {
+        fedora-podman-rootful.base = "fedora-podman-rootful";
+        fedora-podman-rootless.base = "fedora-podman-rootless";
+        ubuntu-podman-rootful = {
+          base = ubuntuPodman.bases.crun.rootful;
+          features = [ ubuntuPodman.features.rootful ];
+        };
+        ubuntu-podman-rootless = {
+          base = ubuntuPodman.bases.crun.rootless;
+          features = [ ubuntuPodman.features.rootless ];
+        };
+      };
+
+      # <podman environment>-userns-<mode> sets the Podman gateway's user-namespace mode for the
+      # Podman driver suite, and the additional destination CA whose delivery it checks in each
+      # mode.
       podmanUsernsEnvironments = lib.listToAttrs (
         lib.mapCartesianProduct
           (
-            { base, mode }:
-            lib.nameValuePair "${base}-userns-${mode}" {
-              inherit base;
-              features = [
+            { environment, mode }:
+            lib.nameValuePair "${environment}-userns-${mode}" {
+              inherit (podmanEnvironments.${environment}) base;
+              features = podmanEnvironments.${environment}.features or [ ] ++ [
                 podmanUserns.${mode}
                 "additional-ca"
               ];
             }
           )
           {
-            base = [
-              "fedora-podman-rootful"
-              "fedora-podman-rootless"
-            ];
+            environment = builtins.attrNames podmanEnvironments;
             mode = builtins.attrNames podmanUserns;
           }
       );
@@ -82,13 +98,21 @@ in
           # The conformance rows, and the feature suites that need no feature, run on the plain
           # bases.
           ubuntu-docker-rootful.base = "ubuntu-docker-rootful";
-          fedora-podman-rootful.base = "fedora-podman-rootful";
-          fedora-podman-rootless.base = "fedora-podman-rootless";
+          # Ubuntu 24.04 with the distribution's Podman and runc instead of crun.
+          ubuntu-podman-rootful-runc = {
+            base = ubuntuPodman.bases.runc.rootful;
+            features = [ ubuntuPodman.features.rootful ];
+          };
+          ubuntu-podman-rootless-runc = {
+            base = ubuntuPodman.bases.runc.rootless;
+            features = [ ubuntuPodman.features.rootless ];
+          };
           ubuntu-docker-rootful-additional-ca = {
             base = "ubuntu-docker-rootful";
             features = [ "additional-ca" ];
           };
         }
+        // podmanEnvironments
         // podmanUsernsEnvironments
         // featureEnvironments;
         # binaries installs the CLI, the gateway (openshelld, with the drivers built in) and the
