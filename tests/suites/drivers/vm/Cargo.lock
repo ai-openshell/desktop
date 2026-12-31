@@ -1231,7 +1231,7 @@ dependencies = [
 [[package]]
 name = "host-server-support"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "openshell-crypto",
  "openshell-testkit",
@@ -2297,7 +2297,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "openshell-bootstrap"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "bytes",
  "miette",
@@ -2314,7 +2314,7 @@ dependencies = [
 [[package]]
 name = "openshell-core"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2354,7 +2354,7 @@ dependencies = [
 [[package]]
 name = "openshell-crypto"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "aws-lc-rs",
  "jsonwebtoken",
@@ -2372,7 +2372,7 @@ dependencies = [
 [[package]]
 name = "openshell-extension-core"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "h2",
  "hyper",
@@ -2387,7 +2387,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "hickory-proto",
  "miette",
@@ -2402,7 +2402,7 @@ dependencies = [
 [[package]]
 name = "openshell-policy-schema"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "miette",
  "noyalib",
@@ -2415,7 +2415,7 @@ dependencies = [
 [[package]]
 name = "openshell-providers"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "glob",
  "noyalib",
@@ -2431,7 +2431,7 @@ dependencies = [
 [[package]]
 name = "openshell-sdk"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2459,7 +2459,7 @@ dependencies = [
 [[package]]
 name = "openshell-spiffe"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -2470,7 +2470,7 @@ dependencies = [
 [[package]]
 name = "openshell-testkit"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "clap",
  "futures",
@@ -2501,7 +2501,7 @@ dependencies = [
 [[package]]
 name = "openshell-testkit-macros"
 version = "0.0.0"
-source = "git+https://github.com/ai-openshell/openshell#cc323cf2bf5c65111aa3a65e41291b7608bf1b94"
+source = "git+https://github.com/ai-openshell/openshell#da3104d51010330bd13f013609ea8bd440b7d990"
 dependencies = [
  "proc-macro2",
  "quote",
