@@ -214,7 +214,10 @@ request for that retained intent. Explicitly stopped sandboxes remain excluded.
 Stop writes a marker in the sandbox state directory before terminating
 the launcher and releasing host GPU and network allocations. It retains
 `sandbox.pb`, `overlay.ext4`, and lifecycle-extension state. Startup registers
-marked sandboxes without launching compute. Start removes the marker and uses
+marked sandboxes without launching compute. A sandbox that startup cannot
+restore, for example because its bind mounts are no longer allowed, is
+registered the same way with a `RestoreFailed` condition, so it can still be
+started, stopped or deleted. Start removes the marker and uses
 the normal persisted restore path with the existing overlay. Delete removes the
 entire sandbox state directory, including a stop marker and overlay.
 
