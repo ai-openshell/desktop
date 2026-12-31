@@ -37,7 +37,7 @@ pub type WatchStream =
 
 /// Per-sandbox container exit timestamps that fence state changes from an earlier run.
 ///
-/// Podman can deliver a container's `die` or `stop` event after the stop API
+/// Podman can deliver a container's `died` or `stop` event after the stop API
 /// has returned. If a restart is already in progress, inspecting the container
 /// for that delayed event can report the previous exit and incorrectly regress
 /// the sandbox from `Starting` to `Error`.
@@ -75,7 +75,7 @@ impl LifecycleEventFences {
         sandbox_id: &str,
         state: &ContainerState,
     ) -> bool {
-        if !matches!(event.action.as_str(), "die" | "stop")
+        if !matches!(event.action.as_str(), "died" | "stop")
             || !matches!(state.status.as_str(), "exited" | "stopped")
         {
             return false;
@@ -274,7 +274,7 @@ async fn map_podman_event(
 
     match event.action.as_str() {
         "remove" => Some(deleted_event(sandbox_id.clone())),
-        "create" | "start" | "stop" | "die" | "health_status" => {
+        "create" | "start" | "stop" | "died" | "health_status" => {
             // Inspect the container to get current state.
             match inspect_workload(client, container_id).await {
                 Ok(inspect) => {
@@ -297,8 +297,8 @@ async fn map_podman_event(
                 }
                 Err(PodmanApiError::NotFound(_)) => {
                     // The container is already gone by the time we inspected
-                    // it. This is a normal race between the `die`/`stop` event
-                    // and the subsequent `remove` event: Podman fires `die`
+                    // it. This is a normal race between the `died`/`stop` event
+                    // and the subsequent `remove` event: Podman fires `died`
                     // first, but the container may be fully removed before we
                     // can inspect it. Treat this as a deletion so the server
                     // does not see a spurious phase regression.
@@ -726,6 +726,53 @@ mod tests {
         ));
     }
 
+    #[tokio::test]
+    async fn watch_reports_a_container_that_exits_on_its_own() {
+        use crate::test_utils::{StubResponse, spawn_podman_stub};
+        use futures::StreamExt as _;
+        use hyper::StatusCode;
+
+        // The libpod events endpoint reports an exit as "died". No "stop"
+        // event follows when nobody asked Podman to stop the container.
+        let labels = serde_json::json!({
+            LABEL_SANDBOX_ID: "sandbox-1",
+            LABEL_SANDBOX_WORKSPACE: "default",
+        });
+        let died = serde_json::json!({
+            "Type": "container",
+            "Action": "died",
+            "Actor": {"ID": "container-1", "Attributes": &labels},
+        });
+        let exited = serde_json::json!({
+            "Id": "container-1",
+            "Name": "container-1",
+            "State": {"Status": "exited", "Running": false, "ExitCode": 1},
+            "Config": {"Labels": &labels},
+        });
+        let (path, _requests, handle) = spawn_podman_stub(
+            "watch-exit",
+            vec![
+                StubResponse::new(StatusCode::OK, format!("{died}\n")),
+                StubResponse::new(StatusCode::OK, "[]"),
+                StubResponse::new(StatusCode::OK, exited.to_string()),
+            ],
+        );
+
+        let mut watch = start_watch(PodmanClient::new(path), LifecycleEventFences::default())
+            .await
+            .unwrap();
+        let event = watch.next().await.unwrap().unwrap();
+        let Some(watch_sandboxes_event::Payload::Sandbox(event)) = event.payload else {
+            panic!("expected a sandbox snapshot, got {event:?}");
+        };
+        let sandbox = event.sandbox.unwrap();
+        assert_eq!(sandbox.id, "sandbox-1");
+        let condition = &sandbox.status.unwrap().conditions[0];
+        assert_eq!(condition.status, "False");
+        assert_eq!(condition.reason, CONDITION_EXITED);
+        handle.await.unwrap();
+    }
+
     #[test]
     fn lifecycle_fence_rejects_delayed_stop_events_from_before_restart() {
         let fences = LifecycleEventFences::default();
@@ -743,7 +790,7 @@ mod tests {
         };
 
         assert!(fences.matches_previous_exit(
-            &podman_event("die", "sandbox-1", 199),
+            &podman_event("died", "sandbox-1", 199),
             "sandbox-1",
             &previous_exit,
         ));
@@ -756,7 +803,7 @@ mod tests {
         let mut new_exit = previous_exit.clone();
         new_exit.finished_at = Some("2026-08-12T16:40:00Z".to_string());
         assert!(!fences.matches_previous_exit(
-            &podman_event("die", "sandbox-1", 201),
+            &podman_event("died", "sandbox-1", 201),
             "sandbox-1",
             &new_exit,
         ));
@@ -765,7 +812,7 @@ mod tests {
         running.status = "running".to_string();
         running.finished_at = None;
         assert!(!fences.matches_previous_exit(
-            &podman_event("die", "sandbox-1", 201),
+            &podman_event("died", "sandbox-1", 201),
             "sandbox-1",
             &running,
         ));
@@ -1050,7 +1097,7 @@ mod tests {
 
     #[test]
     fn not_found_inspect_produces_deleted_event() {
-        // When inspect_container returns NotFound (404) after a `die` or
+        // When inspect_container returns NotFound (404) after a `died` or
         // `stop` event, the container is already gone. The watcher should emit
         // a deleted_event rather than a synthetic InspectFailed sandbox event,
         // preventing the server from regressing the sandbox phase back to
