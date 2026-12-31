@@ -160,6 +160,17 @@ TCP-listener shortcut. Watch reconciliation and supervisor exit/removal events
 stop a running workload whose companion is unavailable. The gateway also
 requires the authenticated supervisor session before publishing Ready.
 
+When the gateway supplies its instance ID through `Configure`, the driver stamps
+it as `openshell.ai/gateway-id` on the containers it creates and reports it in
+sandbox list results. A gateway that restarts with a fresh database uses it to
+reclaim its previous instance's sandboxes. Containers that predate the label,
+or that a gateway with an ephemeral ID created, need manual cleanup. Stop the
+gateway first:
+
+```shell
+podman rm -f $(podman ps -aq --filter label=openshell.managed=true --filter label=openshell.ai/gateway-id=<gateway-instance-id>)
+```
+
 ## Mounts, GPUs, and configuration
 
 User `bind`, `volume`, `tmpfs`, and `image` mounts and CDI GPU selection remain

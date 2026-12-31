@@ -157,6 +157,27 @@ identity. Container labels do not select persistent storage or authorize volume
 admission, updates or removal. All caller template labels retain their existing
 meaning, including generic and Docker-specific workspace label names.
 
+### Gateway Instance Label
+
+When the gateway supplies its instance ID through `Configure`, the driver stamps
+it as `openshell.ai/gateway-id` on every sandbox container, auxiliary container
+and runtime volume it creates. A gateway that restarts with a fresh database
+uses the label to reclaim its previous instance's sandboxes. The driver's own
+startup cleanup of auxiliary containers and volumes uses the same scope, so it
+leaves another gateway's resources on a shared daemon alone. Without an
+instance ID, the driver stamps no gateway ID and startup cleanup keeps its
+namespace-wide scope.
+
+Resources created by a binary that predates the label, or by a gateway running
+with an ephemeral ID, need manual cleanup. Stop the gateway first:
+
+```shell
+docker rm -f $(docker ps -aq --filter label=openshell.ai/managed-by=openshell --filter label=openshell.ai/gateway-id=<gateway-instance-id>)
+docker volume rm $(docker volume ls -q --filter label=openshell.ai/managed-by=openshell --filter label=openshell.ai/gateway-id=<gateway-instance-id>)
+```
+
+Drop the `openshell.ai/gateway-id` filter for resources that predate the label.
+
 ### Stopped Workload Image Updates
 
 The Docker updater implements the existing configuration-update RPC for
