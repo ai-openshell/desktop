@@ -225,9 +225,11 @@ instead of relaunching the VM, even when the process exited successfully.
 
 The driver does not embed a host supervisor. The standalone `openshell-driver-vm`
 binary, in direct and `serve` mode, requires `OPENSHELL_VM_SUPERVISOR_BIN` to
-name an existing file and refuses to start without it. `openshelld` runs its
-own supervisor command and ignores the variable, unless it is built without
-one, in which case it requires the variable like the standalone driver.
+name a file its account can execute and that is not world-writable, and refuses
+to start otherwise. A relative path is resolved against the working directory,
+never `PATH`. `openshelld` runs its own supervisor command and ignores the
+variable, unless it is built without one, in which case it requires the
+variable like the standalone driver.
 
 ## Logs and debugging
 
