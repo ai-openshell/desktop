@@ -6054,10 +6054,18 @@ async fn poll_docker_supervisor_ready(
             .map_err(|error| {
                 Status::internal(format!("inspect Docker sandbox container: {error}"))
             })?;
-        if sandbox.state.unwrap_or_default().running == Some(false) {
-            return Err(Status::unavailable(
-                "Docker sandbox exited before supervisor became ready",
-            ));
+        let sandbox_state = sandbox.state.unwrap_or_default();
+        if sandbox_state.running == Some(false) {
+            let log_tail = docker_container_log_tail(docker, workload_container_id).await;
+            warn!(sandbox_id, workload_container_id, exit_code = ?sandbox_state.exit_code, sandbox_logs = %log_tail, "Docker sandbox exited before supervisor became ready");
+            let exit_status = sandbox_state
+                .exit_code
+                .map(|code| format!(" with status {code}"))
+                .unwrap_or_default();
+            return Err(Status::unavailable(format!(
+                "Docker sandbox exited{exit_status} before supervisor became ready{}",
+                format_log_tail(&log_tail)
+            )));
         }
         let inspected = docker
             .inspect_container(supervisor_id, None)
