@@ -5,6 +5,7 @@
 
 use crate::client::ImageInspect;
 use crate::config::PodmanComputeConfig;
+use openshell_container_runtime::selinux;
 use openshell_core::ComputeDriverError;
 use openshell_core::driver_mounts::SelinuxLabel;
 use openshell_core::gpu::validate_cdi_device_names;
@@ -21,25 +22,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
-
-/// Returns `true` when `SELinux` is enabled (enforcing or permissive).
-///
-/// Checks whether selinuxfs is mounted, matching Podman's own detection
-/// logic. Bind-mount relabeling (the `z` mount option) is needed in both
-/// enforcing and permissive modes: enforcing blocks access outright, while
-/// permissive floods the audit log with AVC denials that mask real issues.
-///
-/// On non-`SELinux` systems (Ubuntu, macOS, Alpine) the directory does not
-/// exist and this returns `false`, leaving mount options unchanged.
-#[cfg(target_os = "linux")]
-fn is_selinux_enabled() -> bool {
-    Path::new("/sys/fs/selinux").is_dir()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn is_selinux_enabled() -> bool {
-    false
-}
 
 pub use openshell_core::driver_utils::{
     LABEL_SANDBOX_ID, LABEL_SANDBOX_NAME, LABEL_SANDBOX_NAMESPACE, LABEL_SANDBOX_WORKSPACE,
@@ -639,6 +621,15 @@ fn network_trust_cli_args(network_trust: Option<&NetworkSupervisorTrustBundle>) 
     })
 }
 
+/// Relabels in permissive mode too, to avoid AVC denial noise.
+fn read_only_bind_options() -> Vec<String> {
+    let mut options = vec!["ro".into(), "rbind".into()];
+    if selinux::is_enabled().unwrap_or(false) {
+        options.push("z".into());
+    }
+    options
+}
+
 fn network_trust_mount(bundle: &NetworkSupervisorTrustBundle) -> Result<Mount, ComputeDriverError> {
     bundle.verify_artifact().map_err(|error| {
         ComputeDriverError::Precondition(format!(
@@ -655,15 +646,11 @@ fn network_trust_mount(bundle: &NetworkSupervisorTrustBundle) -> Result<Mount, C
     driver_mounts::validate_absolute_mount_source(source, "network additional CA artifact")
         .map_err(ComputeDriverError::Precondition)?;
 
-    let mut options = vec!["ro".into(), "rbind".into()];
-    if is_selinux_enabled() {
-        options.push("z".into());
-    }
     Ok(Mount {
         kind: "bind".into(),
         source: source.to_string(),
         destination: ADDITIONAL_CA_MOUNT_PATH.into(),
-        options,
+        options: read_only_bind_options(),
     })
 }
 
@@ -1461,15 +1448,11 @@ fn build_base_spec(
             if tls_secret_names.is_none()
                 && let Some(ca) = &config.guest_tls_ca
             {
-                let mut ro = vec!["ro".into(), "rbind".into()];
-                if is_selinux_enabled() {
-                    ro.push("z".into());
-                }
                 m.push(Mount {
                     kind: "bind".into(),
                     source: ca.display().to_string(),
                     destination: TLS_CA_MOUNT_PATH.into(),
-                    options: ro.clone(),
+                    options: read_only_bind_options(),
                 });
             }
             // Bind-mount the corporate proxy CA bundle read-only when
@@ -1479,26 +1462,18 @@ fn build_base_spec(
             // argv path (see upstream_proxy_cli_args) to verify an https://
             // proxy and trust re-signed upstream certificates.
             if let Some(ca_bundle) = &config.proxy_ca_bundle {
-                let mut ro = vec!["ro".into(), "rbind".into()];
-                if is_selinux_enabled() {
-                    ro.push("z".into());
-                }
                 m.push(Mount {
                     kind: "bind".into(),
                     source: ca_bundle.clone(),
                     destination: PROXY_CA_MOUNT_PATH.into(),
-                    options: ro,
+                    options: read_only_bind_options(),
                 });
-            }
-            let mut opts = vec!["ro".into(), "rbind".into()];
-            if is_selinux_enabled() {
-                opts.push("z".into());
             }
             m.push(Mount {
                 kind: "bind".into(),
                 source: sandbox_bin.display().to_string(),
                 destination: SANDBOX_BINARY_PATH.into(),
-                options: opts,
+                options: read_only_bind_options(),
             });
             if let Some(path) = provider_spiffe_workload_api_socket_mount_source(config) {
                 // No SELinux relabel - the SPIRE agent socket is shared host
@@ -4050,7 +4025,7 @@ mod tests {
             .any(|option| option == "z");
         assert_eq!(
             has_z,
-            is_selinux_enabled(),
+            selinux::is_enabled().unwrap_or(false),
             "TLS bind mounts should include 'z' option iff SELinux is enabled"
         );
     }

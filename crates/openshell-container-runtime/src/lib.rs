@@ -8,4 +8,5 @@
 
 pub mod podman_socket;
 pub mod removed_settings;
+pub mod selinux;
 pub mod shared_supervisor;
