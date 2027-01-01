@@ -51,5 +51,4 @@ jobs:
           binary: ${{ matrix.binary }}
           triple: ${{ matrix.triple }}
           extra-cargo-flags: --no-default-features --features driver-docker,driver-podman
-          run-check: "false"
           cargo-version: ${{ inputs.cargo-version }}
