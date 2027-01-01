@@ -1,0 +1,220 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+title: "MicroVM Driver"
+sidebar-title: "MicroVM"
+description: "Run each OpenShell sandbox in its own lightweight VM and configure the VM compute driver."
+---
+
+The MicroVM driver runs each sandbox in its own lightweight VM. It requires host virtualization: Apple Hypervisor on macOS or KVM on Linux.
+
+The VM driver is opt-in. Enable it in the gateway TOML file:
+
+```toml
+[openshell.gateway]
+compute_driver = "vm"
+
+[openshell.drivers.vm]
+default_image = "registry.example.com/team/agent-base:1.0"
+vcpus = 4
+mem_mib = 8192
+```
+
+You can also set `OPENSHELL_COMPUTE_DRIVER=vm` in the gateway environment.
+
+Common options in `[openshell.drivers.vm]` are `default_image`, `bootstrap_image`, `kernel_path`, `sandbox_runtime_path`, `vcpus`, `mem_mib`, `overlay_disk_mib`, `state_dir`, and `grpc_endpoint`. The default image is `nvcr.io/nvidia/base/ubuntu:24.04`. Use an image that includes the agents and tools your workloads need.
+
+The driver looks up sandbox images in local Docker or Podman before pulling from a registry. On Linux with Podman, start `podman.socket` so the driver can find local images.
+
+Registry downloads must match the resolved image digest, including the selected platform for multi-platform images. A mismatch fails image preparation. After upgrading, the driver rebuilds older bootstrap and prepared-image cache entries on first use, so the first sandbox start can take longer.
+
+VM sandboxes have no network interface. All traffic flows through the OpenShell supervisor on the host. For networks that require a corporate proxy, the VM driver accepts the same `https_proxy` and `proxy_*` options as Podman. To reach a proxy on the gateway host, use `http://host.openshell.internal:<port>`.
+
+If the gateway is briefly unavailable while a VM starts, its supervisor retries the session connection. The sandbox stays in provisioning until the gateway accepts the session.
+
+### MicroVM Stop Durability
+
+When you run `openshell sandbox stop` while the main process is running, OpenShell terminates the workload and flushes the guest root filesystem before acknowledging termination. The guest waits up to three seconds for the flush. The host allows up to 22 seconds for supervisor shutdown, then up to five seconds to stop the VM.
+
+Flush errors and timeouts produce warnings while shutdown continues. If a signal kills the supervisor, the driver warns that the guest flush was not confirmed and recent writes may be lost. A completed stop does not guarantee persistence after a failed or timed-out flush. This flush does not cover stops after the main process has already exited.
+
+### MicroVM Mounts
+
+The VM driver shares gateway-host directories into the guest with virtiofs. Each entry in `mounts` takes `source` (absolute host directory), `target`, optional `read_only` (default `true`), and optional `type`, which must be `bind` so Docker and Podman bind entries work unchanged:
+
+```shell
+openshell sandbox create \
+  --driver-config-json '{"vm":{"mounts":[{"type":"bind","source":"/srv/datasets","target":"/sandbox/datasets"}]}}' \
+  -- claude
+```
+
+A sandbox takes at most 32 mounts on an arm64 gateway host and three on an x86_64 host. Single-file sources, sources that are symbolic links, `selinux_label`, and other mount types are not supported. VM mounts work only with the libkrun backend, so GPU sandboxes cannot use them.
+
+<Warning>
+VM bind mounts expose host files to sandbox workloads. Additionally, libkrun does not confine a compromised guest kernel to the configured source directory; it may access other host files permitted by the gateway user's permissions. VM mounts require the same opt-in as [Docker bind mounts](/drivers/docker#docker-mounts):
+
+```toml
+[openshell.drivers.vm]
+allow_driver_config = true
+enable_bind_mounts = true
+
+[openshell.drivers.vm.resource_admission]
+enabled = false
+```
+
+</Warning>
+
+Targets cannot replace the workspace root, OpenShell paths, or VM-internal paths such as `/tmp`, `/proc`, `/dev`, and `/srv`, and cannot be nested inside one another. The guest refuses a target that passes through a symlink in the image.
+
+On Linux with a non-root gateway, the sandbox can create files in a read-write mount only when its UID and GID match the gateway user's. Set `sandbox_uid` and `sandbox_gid` under `[openshell.drivers.vm]` to match. Otherwise the sandbox cannot create files, and its access to existing files follows the host permission bits for its numeric UID and GID.
+
+## Configuration Reference
+
+Each sandbox runs inside its own libkrun microVM managed by the VM driver that is built into `openshelld`. Use this driver when you want stronger isolation than container namespaces alone.
+
+The example uses explicit launch-signing paths. Point them at an existing signing bundle, or omit the `gateway_jwt` table to use local discovery. Listener and guest TLS certificates do not supply these signing credentials.
+
+```toml
+[openshell]
+version = 2
+
+[openshell.gateway]
+bind_address    = "127.0.0.1:17670"
+log_level       = "info"
+# VM is never auto-detected; an explicit entry here is required.
+compute_driver = "vm"
+# Gateway-owned CA injected into the selected driver.
+guest_tls_ca  = "/var/lib/openshell/guest-tls/ca.pem"
+
+# Sandbox launch signing is separate from listener and guest TLS.
+[openshell.gateway.gateway_jwt]
+signing_key_path = "/etc/openshell/jwt/signing.pem"
+public_key_path  = "/etc/openshell/jwt/public.pem"
+kid_path         = "/etc/openshell/jwt/kid"
+gateway_id       = "openshell"
+
+[openshell.drivers.vm]
+state_dir        = "/var/lib/openshell/vm"
+default_image    = "nvcr.io/nvidia/base/ubuntu:24.04"
+# Required. Local Linux kernel file for libkrun.
+kernel_path          = "/path/to/bzImage"
+# Required. Host path to the static Linux openshell-sandbox binary.
+sandbox_runtime_path = "/path/to/openshell-sandbox"
+# Optional override. When omitted, the gateway derives
+# https://host.openshell.internal:<gateway-port> for the VM driver.
+grpc_endpoint    = "https://host.openshell.internal:17670"
+# Empty falls back only to default_image. The gateway rejects the VM
+# configuration when both fields are empty; sandbox-requested images are never
+# bootstrap images.
+bootstrap_image  = "nvcr.io/nvidia/base/ubuntu:24.04"
+# On a registry bootstrap cache miss, this limit applies across all layers.
+# It caps both the total decoded tar bytes (including trailing data) and the
+# output budget for staging and merging. Each entry costs at least 4 KiB.
+# Staging also charges 4 KiB per parent component, including repeated parents.
+# Larger files count at their logical size, including sparse holes. Each copy
+# into the merged rootfs counts again.
+# Defaults to 10 GiB. Downloads and the final ext4 disk use additional space.
+# bootstrap_extraction_max_bytes = 10737418240
+krun_log_level   = 1
+vcpus            = 2
+mem_mib          = 2048
+overlay_disk_mib = 4096
+# Resolved sandbox UID/GID for new rootfs /etc/passwd entries.
+# Defaults to the image's sandbox account, or 1000 when the account is absent;
+# matching GID is used if sandbox_gid is empty. Persisted overlays recover their
+# recorded identity, including 10001, rather than receiving a legacy fallback.
+# Values must fall within OpenShell's allowed non-root sandbox identity range.
+# sandbox_uid = 20001
+# sandbox_gid = 20001
+# Corporate forward proxy for sandbox egress. The keys, their semantics, and
+# the fail-closed contract are identical to the Podman driver (see the Podman driver page): only TLS
+# (CONNECT) egress is chained, plain-HTTP destination requests always dial
+# directly, credentials must come from proxy_auth_file rather than the URL,
+# an http:// proxy with credentials requires proxy_auth_allow_insecure, and
+# any present-but-invalid value is rejected at gateway startup rather than
+# degrading to a direct dial. proxy_auth_file is a path on the gateway host.
+#
+# The sandbox cannot select or override these settings. The driver passes them
+# only to the host supervisor.
+#
+# Reachability: a proxy on the corporate network needs no special address and
+# works on every VM sandbox.
+#
+# A proxy on the gateway host is addressed as
+# http://host.openshell.internal:<port>. The host supervisor normalizes that
+# name to host loopback for both libkrun and QEMU sandboxes.
+#
+# Credentials and private CA material remain host-side with the supervisor.
+# https_proxy               = "http://host.openshell.internal:8080"
+# no_proxy                  = "10.0.0.0/8,.internal.example"
+# proxy_auth_file           = "/etc/openshell/secrets/proxy-auth"
+# An http:// proxy with proxy_auth_file requires this explicit acknowledgement:
+# proxy_auth_allow_insecure = true
+# Last resort for hostname-filtering proxy ACLs; see the Podman driver page.
+# proxy_connect_by_hostname = true
+# Gateway-host PEM bundle trusted for an https:// proxy and for server
+# certificates re-signed by a TLS-intercepting proxy. Requires https_proxy.
+# proxy_ca_bundle           = "/etc/openshell/tls/proxy-ca.pem"
+# Policy DNS AAAA handling and NAT64 prefixes for the host-side supervisors;
+# see "IPv6 Egress and NAT64" in the core gateway configuration reference.
+# policy_dns_ipv6_egress    = "auto"
+# nat64_prefixes            = ["2001:db8:64::/96"]
+# VM guests cannot mount a host Workload API Unix socket. Configure only a
+# separately operated guest-reachable TCP listener and explicitly acknowledge
+# the exposure; host-only sockets are never exposed automatically.
+# provider_spiffe_workload_api_tcp_endpoint = "tcp:192.0.2.10:8081"
+# provider_spiffe_allow_guest_tcp = true
+# Unsafe operator override. Host bind mounts expose gateway-host paths inside
+# VM sandboxes and can negate OpenShell isolation and filesystem controls.
+# Requires allow_driver_config = true and
+# [openshell.drivers.vm.resource_admission] enabled = false; libkrun only.
+# enable_bind_mounts = false
+# Where the gateway stages rootfs tar archives for `--from ./rootfs.tar`.
+# Defaults to <state_dir>/rootfs-tar-staging. The gateway creates one
+# request-scoped subdirectory per staging slot and removes it after use.
+# rootfs_tar_staging_dir = "/var/lib/openshell/vm/rootfs-tar-staging"
+# Largest rootfs tar archive the driver accepts, in bytes. Defaults to 10 GiB.
+# Gzip archives are decompressed while staging, and the limit also bounds the
+# expanded tar.
+# rootfs_tar_max_bytes = 10737418240
+```
+
+To generate a local bundle for discovery, run these commands in fish and retain the same environment when starting the gateway:
+
+```shell
+set -gx OPENSHELL_LOCAL_TLS_DIR ~/.local/state/openshell/tls
+openshelld generate-certs --output-dir "$OPENSHELL_LOCAL_TLS_DIR"
+```
+
+The command also installs local CLI mTLS credentials. For explicit signing configuration, set the example's signing paths to `jwt/signing.pem`, `jwt/public.pem`, and `jwt/kid` under that directory. The gateway loads those paths in preference to local discovery.
+
+Rootfs tar staging requires the gateway and the VM driver to share a filesystem
+and run as the same user. That holds for the built-in VM driver, which runs in the
+gateway process. If you point `compute_driver_endpoints` at an
+externally managed `vm` socket owned by another user, the driver cannot read the
+gateway's staging directory and rootfs tar sources fail with a
+`FAILED_PRECONDITION` error; use a registry image reference instead.
+
+
+## Check Local VM Host Tools
+
+For an explicitly selected local `vm` driver, preflight also checks a formatter (`mke2fs` or `mkfs.ext4`), `debugfs`, and `e2fsck`. Install e2fsprogs 1.43 or newer with your operating system's package manager. OpenShell does not install or manage these host dependencies.
+
+For example, on macOS:
+
+```shell
+brew install e2fsprogs
+openshelld config preflight -- --config ~/.config/openshell/gateway.toml --compute-driver vm
+```
+
+Run preflight with the account, configuration, working directory, and environment intended for the gateway. A successful check in an interactive shell does not check a service with a different `PATH`. For a service whose environment uses a private installation, reproduce its configured path explicitly:
+
+```shell
+env PATH=/opt/company/e2fsprogs/sbin:/opt/company/e2fsprogs/bin:/usr/bin:/bin /usr/local/bin/openshelld config preflight -- --config ~/.config/openshell/gateway.toml --compute-driver vm
+```
+
+Replace the executable and configuration paths with your installation's paths, and run this command as the service account. Preflight and VM image operations search inherited `PATH` entries, then the existing e2fsprogs `sbin` and `bin` directories under `/opt/homebrew/opt/e2fsprogs` and `/usr/local/opt/e2fsprogs`. They prefer `mke2fs` and try `mkfs.ext4` only when `mke2fs` is absent. A selected file that cannot run is an error; fix that installation or the service's `PATH` before rerunning the command.
+
+The command reports each selected executable path and version. Each tool receives only `-V`, with a five-second deadline and an 8 KiB output limit per stream. Missing, non-executable, outdated, or failing tools return a nonzero exit status with corrective guidance and the selected tool's error. The checks create no gateway state or images and start no VM. The gateway runs the driver's `preflight` command, which only validates the table. Version checks confirm the installation; they do not test image creation or filesystem recovery.
+
+Other drivers do not require these VM tools. A VM configuration table alone does not select the VM driver. When a remote driver socket is configured, preflight reports that host tool checks were not performed; run the check on that host in the driver service's environment with a local VM configuration.
+

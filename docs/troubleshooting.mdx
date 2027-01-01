@@ -1,0 +1,340 @@
+---
+# SPDX-License-Identifier: Apache-2.0
+title: "Troubleshooting the Docker, Podman, and MicroVM Drivers"
+sidebar-title: "Troubleshooting"
+description: "Diagnose gateways and sandboxes that use the Docker, Podman, or MicroVM compute driver."
+---
+
+Use this page when a gateway that runs the Docker, Podman, or MicroVM compute driver is unhealthy, unreachable, or cannot create sandboxes. Start with the CLI and the gateway checks in the core documentation, then use the relevant driver's section here.
+
+## Identify the Driver
+
+Use gateway metadata, the gateway TOML file, or the user's setup notes to identify the driver.
+
+| Platform | Primary checks |
+|---|---|
+| Docker | Gateway process logs, Docker daemon health, sandbox containers, image pulls. |
+| Podman | Podman socket, rootless networking, sandbox containers, image pulls. |
+| VM | VM driver logs, rootfs availability, host virtualization support. |
+
+## Checks Shared by the Desktop Drivers
+
+The Docker, Podman, and VM drivers fail startup when TLS is enabled and neither the `guest_tls_ca` under `[openshell.gateway]` nor the package-managed local CA is available. Remove the retired `guest_tls_cert` and `guest_tls_key` fields.
+
+### Supervisor and Sandbox Runtime Images
+
+The supervisor image uses a shell-free distroless Debian 13 base.
+For Docker and Podman, supervisor OCSF `device.container.image.uid` identifies
+the workload image fixed at launch, and `image.name` carries its requested
+reference. Compare the UID with engine inspection of the workload container;
+the supervisor companion uses a separate image. An absent image object means
+the driver did not supply an immutable image ID.
+When no image UID is available, `unmapped.container_image` preserves any known
+workload image reference, including for VM and shared-supervisor records.
+For custom builds using `SUPERVISOR_BASE_IMAGE`, check the selected base's GNU
+runtime libraries, CA certificates, and working directory. The image defaults
+to UID/GID `65534:65534`; compute drivers select the runtime identity explicitly.
+Use container logs, engine inspection and the configured exec health probe for
+diagnostics; `exec ... sh`, package installation and in-container shell scripts
+are unavailable. Workload shells belong to the separate sandbox image. Preserve
+the driver-selected UID and writable runtime/log mounts when reproducing a
+supervisor startup failure.
+
+The image's exec healthcheck uses `/run/openshell/health.sock`. Docker and
+Podman override it to match their configured readiness sockets. On a direct image launch, check that the image probe
+matches the explicitly configured `--health-socket-path`; a dedicated
+supervisor does not create a readiness socket unless this flag is set.
+For direct shared or network-proxy launches, use `docker run --no-healthcheck`
+and monitor readiness externally: the shell-free image's native probe supports
+only Unix sockets. The dedicated readiness socket closes when the
+supervisor session becomes unready, so a stale socket file is not sufficient.
+
+## Docker
+
+For stopped workload image updates, check Docker `persist_workspace`. Only
+newly created persistent `/sandbox` workspaces support image-only changes;
+cached images must retain non-root UID/GID and declare no volumes. An accepted
+update that is interrupted can temporarily
+have no workload container. Retry the same gateway operation before Start; do
+not treat that gap as an orphan or delete its volumes. The private driver update
+record can contain environment and bootstrap material: do not export it in logs
+or diagnostics. Workspace ownership requires the protected driver record and
+matching runtime claim; caller container labels cannot enable persistence or
+authorize volume adoption/removal. Preserve that record after failed creation
+until explicit deletion. See [stopped sandbox image updates](core://how-it-works/sandboxes/overview#update-the-image-of-a-stopped-sandbox) and the [Docker configuration reference](/drivers/docker#configuration-reference).
+
+The sandbox container's log holds the sandbox runtime's warnings and the
+main process's stdout and stderr when it runs without a TTY. The supervisor
+container's log holds supervisor diagnostics and OCSF shorthand. With
+`ocsf_json_enabled=true`, it also contains compact `OCSF-JSON` records for
+log collectors. Read these through `docker logs <supervisor-container>`;
+`docker cp` does not expose the live `/var/log` tmpfs, and workload exec
+accesses a separate filesystem. See
+[OCSF Events](core://observability/ocsf-events#sandbox-supervisors)
+for the marker format and delivery limits.
+
+```shell
+docker info
+docker ps --filter name=openshell
+docker logs <container> --tail=200
+openshell status
+```
+
+For Docker GPU failures, check CDI support and NVIDIA CDI discovery separately:
+
+```shell
+docker info --format '{{json .CDISpecDirs}}'
+docker info --format '{{json .DiscoveredDevices}}'
+for dir in /etc/cdi /var/run/cdi; do
+  if [ -d "$dir" ]; then
+    find "$dir" -maxdepth 1 -type f \( -name '*.yaml' -o -name '*.json' \) -print
+  else
+    echo "$dir missing"
+  fi
+done
+systemctl is-enabled nvidia-cdi-refresh.service nvidia-cdi-refresh.path || true
+systemctl is-active nvidia-cdi-refresh.service nvidia-cdi-refresh.path || true
+systemctl status nvidia-cdi-refresh.service nvidia-cdi-refresh.path --no-pager --lines=50
+journalctl -u nvidia-cdi-refresh.service --no-pager --lines=100
+```
+
+When the NVIDIA Container Toolkit CDI refresh units are not enabled or no NVIDIA CDI spec has been generated, enable them and trigger a refresh:
+
+```shell
+sudo systemctl enable --now nvidia-cdi-refresh.path
+sudo systemctl enable --now nvidia-cdi-refresh.service
+sudo systemctl restart nvidia-cdi-refresh.service
+docker info --format '{{json .DiscoveredDevices}}'
+```
+
+Common findings:
+
+- Docker daemon unavailable: start Docker Desktop or Docker Engine.
+- Gateway process stopped: inspect exit status and logs.
+- Sandbox image missing or pull denied: verify image reference and registry credentials.
+- Sandbox fails before readiness with an identity-resolution error: inspect the image's OCI `USER` and matching `/etc/passwd` and `/etc/group` entries, or explicitly set both process identity fields in policy. Numeric workload identities `1` through `4294967294` are accepted; root, the invalid identity sentinel, and missing identities are rejected.
+- Sandbox fails before readiness with an OCI workspace validation error: inspect the image's `WorkingDir` using the immutable image ID reported by the gateway. Empty, `/`, and explicit `/sandbox` use the managed `/sandbox` compatibility workspace. Any other workdir must be an absolute normalized directory with no symlink components; the final policy UID, primary GID, and supplementary groups must pass the kernel's effective traverse/write checks, including POSIX ACL and LSM decisions. OpenShell does not create, chown, or chmod a non-default image workdir.
+- Docker and Podman also reject an image `VOLUME` or driver mount that covers the workdir or one of its parents because the runtime would mask the immutable path before validation. Move the `VOLUME` below the workspace or remove the declaration.
+- Custom Docker and Podman workspace changes live in the workload container's writable layer, not a managed named volume. Stop/start of the same container retains them; removing or replacing that container does not. Export files you need before deleting the sandbox.
+- A workdir rejected as a special filesystem or OpenShell control-path collision cannot be made valid with permissions. Move the image workdir away from kernel-backed mounts and the concrete supervisor, TLS, token, runtime, and socket paths named in the error.
+- Docker or Podman driver cannot initialize because `sandbox_runtime_path` is missing: set it to a readable static Linux `openshell-sandbox` binary.
+- Sandbox never registers: check gateway logs and the supervisor's gateway endpoint.
+- SSH host-key startup errors: use matching gateway, compute-driver, and supervisor releases. The gateway retains each sandbox's SSH key in its configured credential store and sends it only through the supervisor bootstrap bundle. Check credential-driver availability and compare the public `host_key_fingerprint` from sandbox JSON output; never print the bootstrap bundle or private key. A missing stored key for a sandbox with a fingerprint is an error, not permission to replace its identity. See the [sandbox SSH identity documentation](core://how-it-works/sandboxes/overview).
+- Client reports `SSH host key mismatch for sandbox '<name>'`: the SSH server reached through the gateway presented a key other than the one the gateway publishes, and the client refused it before authentication. Read the published `host_key_fingerprint` with `openshell sandbox get <name> --output json` and compare it with the `gateway published` and `server presented` values in the error. Use matching gateway, compute-driver, and supervisor releases, then stop and start the sandbox so its supervisor restarts with the assigned key. Do not work around the check.
+- Calls to an external tool server fail while the sandbox is Ready: inspect `Tool server connections` in `openshell sandbox get <name>`. For configured MCP-over-HTTP endpoints, JSON output exposes each address together with `last_result` and `last_reported_at` in `endpoint_statuses`. Select the endpoint by host, path, and ports, then check the reported failure boundary. `last_reported_at` records gateway acceptance time and can advance when retained evidence is accepted after a reset. Results do not expire or prove current availability; `HttpResponseReceived` can still contain a tool error. For token grant failures on any HTTP protocol, including failures before endpoint selection, inspect `last_token_grant_failure` in JSON output. It contains the bounded destination and cause, survives unrelated successful traffic, and clears on matching grant success or a policy, provider, or supervisor reset. If several paths share a host and port, other failures before the path is known, such as TLS failures, remain only in logs. A `CredentialUnavailable` result from a failed dynamic token grant also carries `last_failure` with a closed-set `code`, `stage`, `recovery_action`, the provider and credential names, and the `request_id` that the workload received in its `x-openshell-request-id` response header. Search `openshell logs <name>` for that ID: the supervisor's `Token grant failed` line carries the code and stage for every endpoint, and the gateway's `dynamic token grant failed` line appears when the gateway hop failed. Verify the actual operation when current tool availability matters.
+- On Docker Desktop, repeated `Policy fetch failed after 5 attempts` messages
+  can mean the supervisor's selected network mode cannot reach the gateway.
+  Check the gateway's `Selected Docker supervisor networking` log. The default
+  `supervisor_network_mode = "host"` uses host networking; `auto` also selects
+  host. Host mode requires Desktop host networking enabled; set `bridge`
+  explicitly to use the bridge network. Bridge mode uses `host.docker.internal`
+  for the Desktop host and requires a bridge-reachable listener on native Linux. Explicit
+  `grpc_endpoint` values must be reachable in the selected mode, including any
+  remapped published port, with matching TLS certificate names. The OTLP collector endpoint must also be reachable
+  from the supervisor's selected network. Mode selection does not bypass
+  Landlock/seccomp qualification. Bridge mode and `host.docker.internal`
+  gateway endpoints discover Docker's host address once at driver startup.
+  If discovery fails, check that the configured supervisor image can run
+  `--help` and the Docker API permits container creation, startup, archive
+  download, and removal. `host_gateway_ip` overrides discovery if needed. See the
+  [Docker configuration reference](/drivers/docker#configuration-reference)
+  for the current networking options.
+- A sandbox with explicit `protocol: tcp` endpoints fails before workload readiness: inspect supervisor and backend logs for policy rejection, network-mediation initialization, protected-channel setup, or listener failures. A backend that cannot enforce the admitted policy must reject it before starting workload code.
+- Supervisor runtime validation fails: verify `supervisor_image` contains an `/openshell-supervisor` executable from the same release as the sandbox runtime, and that the dynamic loader and shared libraries it links against are available inside that image. `docker run --rm --network none --entrypoint /openshell-supervisor <supervisor_image> --version` should print that release; a `no such file or directory` error for a binary that exists means the loader or a library is missing. The supervisor runs from its own image and does not need to be static; only `/openshell-sandbox` must be.
+- New Docker and Podman sandboxes dial the supervisor over a separate private
+  Unix socket volume; the workload keeps `network=none`. Check both containers'
+  mounts and socket-directory ownership if attachment times out. Existing
+  containers retain their saved legacy transport through restart. New VM
+  generations dial host CID 2 over vsock; libkrun forwards to a protected host
+  Unix socket, while QEMU uses a per-guest host port. Keep supervisor and runtime
+  binaries compatible when creating new generations.
+- Sandbox startup reports an `isolation control contract` failure: inspect the supervisor and sandbox-runtime image versions and update them together. An older runtime or incompatible isolation capability set fails before workload startup. See [Sandbox Runtimes](core://how-it-works/sandboxes/runtimes) for trusted image override precedence.
+- The sandbox fails its enforcement probe: inspect the sandbox log for the exact nested seccomp user-notification, task-memory, Landlock, loopback DNS, or socket-injection check that failed. A runtime may return `ENOSYS` for `process_vm_readv` and `process_vm_writev` while satisfying the production parent-to-workload-child task-memory probe through `/proc/<pid>/mem`; only failure of both backends is fatal. Do not add capabilities or switch to an unconfined seccomp profile; use a runtime whose default profile permits the unprivileged probe.
+- A GPU sandbox fails because Docker reports no discovered NVIDIA CDI devices: verify `.DiscoveredDevices` contains entries such as `nvidia.com/gpu=all`, verify `/etc/cdi` or `/var/run/cdi` contains a generated NVIDIA spec, and check that `nvidia-cdi-refresh.service` and `nvidia-cdi-refresh.path` from NVIDIA Container Toolkit are enabled and healthy. The service is a one-shot unit, so `inactive (dead)` can be normal after a successful run; use `systemctl status` and `journalctl` to distinguish success from a skipped or failed refresh. Restart `nvidia-cdi-refresh.service` to regenerate missing or stale CDI specs, then restart or reload Docker and re-check `docker info`.
+- Docker or Podman rejects an explicit `cdi_devices` selector: use a CDI qualified name (`<vendor>/<class>=<name>`), not a host-device path. Syntax validation accepts other vendors; it does not establish that the runtime has the device or that its GPU workload is supported. Refer to [GPU selection](core://how-it-works/sandboxes/overview#gpu-resources) for request requirements.
+
+
+### Corporate Upstream Proxy
+
+Docker corporate proxy settings are operator-owned fields under
+`[openshell.drivers.docker]`. Confirm the complete proxy table and inspect the
+companion supervisor command and logs:
+
+```shell
+grep -A20 '^\[openshell.drivers.docker\]' <gateway.toml> | grep -E 'https_proxy|no_proxy|proxy_auth_file|proxy_auth_allow_insecure|proxy_connect_by_hostname|proxy_ca_bundle'
+docker ps --filter label=openshell.ai/isolation-role=supervisor
+docker inspect --format '{{json .Config.Cmd}} {{json .Mounts}}' <supervisor-container>
+docker logs <supervisor-container> --tail=200 | grep -Ei 'upstream|connect|proxy|certificate'
+```
+
+`proxy_ca_bundle` names a gateway-host PEM file and requires `https_proxy`.
+The proxy URL may use `http://` or `https://`; a plain HTTP proxy may still
+re-sign destination TLS. Missing, unreadable, empty, oversized, malformed, or
+certificate-free bundles fail closed. The Docker driver copies a validated
+bundle into its supervisor-only named volume and passes the fixed path
+`/.openshell/supervisor/upstream-proxy-ca-bundle.pem`. The gateway-host path
+must not appear in container arguments, mounts, workload environment, or
+`template.driver_config.docker`.
+
+An HTTPS proxy certificate error usually means the bundle lacks the proxy
+listener issuer or its certificate does not match the proxy hostname. A
+TLS-intercepted destination error means the re-signing issuer is missing or the
+supervisor did not receive the bundle. Keep verification enabled and correct
+the operator bundle.
+
+## Podman
+
+```shell
+podman info
+podman ps --filter name=openshell
+podman logs <container> --tail=200
+openshell status
+```
+
+Common findings:
+
+- Podman socket unavailable: start or expose the user socket.
+- Rootless networking unavailable: inspect Podman network configuration.
+- Sandbox image missing or pull denied: verify image reference and registry credentials.
+- Sandbox fails before readiness with an identity-resolution error: inspect the image's OCI `USER` and matching `/etc/passwd` and `/etc/group` entries, or explicitly set both process identity fields in policy. Numeric workload identities `1` through `4294967294` are accepted; root, the invalid identity sentinel, and missing identities are rejected.
+- Supervisor cannot connect: check its gateway endpoint and gateway logs.
+- A private-channel handshake failure can indicate mismatched runtime versions.
+  Check that the `sandbox_runtime_path` binary and the configured
+  `supervisor_image` come from the same release as the gateway. The workload
+  image is a separate setting.
+- Inspect both Podman containers for the sandbox: the `sandbox` isolation role
+  must have network mode `none`; the `supervisor` role owns the gateway session
+  and egress. Both run non-root with all capabilities dropped. Check the private
+  channel volume and shared user-namespace mapping if authentication fails.
+- If a sandbox fails before readiness, inspect its unprivileged enforcement
+  probe and the companion supervisor's private health check. Do not add
+  capabilities, attach a workload network, or disable the runtime seccomp
+  profile. There is no sandbox nftables or nested-network setup to repair.
+- Gateway fails to start with an `additional_ca_bundle` error: gateway startup
+  validates the configured single bundle. The file must exist on the gateway
+  host, be a regular non-symlink file, and contain at least one PEM certificate.
+- Inspected HTTPS to a private-CA destination fails (for example
+  `curl: (52) Empty reply from server`), or the supervisor exits at startup,
+  with a global `additional_ca_bundle` configured: the supervisor container
+  needs the staged CA, not just the workload. Check
+  `podman inspect <sandbox>-supervisor --format '{{json .Mounts}}'` for a
+  read-only bind of the bundle at `/etc/openshell/tls/additional/ca-bundle.pem`,
+  and `--format '{{json .Config.Cmd}}'` for `--additional-ca-bundle` with that
+  path. The `sandbox` role container must not have the mount.
+- On Linux, verify that the host-networked Podman supervisor can reach the
+  gateway's primary loopback endpoint. On macOS, verify Podman Machine's
+  host-loopback forwarding or configure an explicit `grpc_endpoint`.
+- If `host.openshell.internal` does not resolve inside a workload, verify its
+  `/etc/resolv.conf` contains `nameserver 127.0.0.53`. The Podman driver mounts
+  that file from a per-sandbox secret and supplies the alias destination to the
+  supervisor. Check `host_gateway_ip` only when the platform default
+  (`127.0.0.1` on native Linux or `192.168.127.254` on macOS Podman Machine)
+  does not reach the gateway host.
+
+When `userns` is configured (e.g. `userns = "auto"` or `userns = "keep-id"`):
+
+- Sandbox runtime delivery uses bind-mount fallback instead of image volumes because
+  overlay mounts do not support `idmapped` mounts. The supervisor binary is
+  extracted from the sandbox runtime image and cached at
+  `$XDG_DATA_HOME/openshell/podman-supervisor/` (typically
+  `~/.local/share/openshell/podman-supervisor/`).
+- Stale cache: if the sandbox runtime image is updated but the cached binary is not
+  refreshed, sandbox creation may fail with an ELF validation error or version
+  mismatch. Remove the cache directory and retry.
+- `auto` mode requires subuid/subgid ranges for the current user in
+  `/etc/subuid` and `/etc/subgid`. If missing, Podman returns a user-namespace
+  mapping error at container creation.
+- `private` mode requires explicit `uidmap` and `gidmap` arrays in the TOML
+  config. Without both, the gateway rejects the config at startup.
+  Rootless Podman uses intermediate IDs (e.g. `uidmap = ["0:0:1", "1:1:65535"]`);
+  rootful Podman uses absolute host IDs (e.g. `uidmap = ["0:1000:1", "1:100000:65536"]`).
+- `nomap` (without hyphen) is accepted as input but canonicalized to `no-map`
+  for Podman's API.
+- A workload remains in `stopping` until Podman resorts to `SIGKILL`: inspect
+  supervisor logs for `failed to signal entrypoint process group`. The
+  supervisor must retain `CAP_KILL` so its root process can forward `SIGTERM`
+  to a workload that runs as the sandbox user.
+
+## MicroVM
+
+Use the VM driver logs and host diagnostics available in the user's environment. Verify:
+
+- The gateway (`openshelld`) is running and the VM driver is built into it.
+- The runtime rootfs exists and matches the expected architecture.
+- `mke2fs` or `mkfs.ext4`, `debugfs`, and `e2fsck` from e2fsprogs are installed. Run `openshelld config preflight` with the intended local VM configuration, service account, and environment to check the selected paths and versions before startup. A remote endpoint reports that host checks were not performed. Explicit `sandbox_uid`/`sandbox_gid` does not remove this prerequisite.
+- A persisted overlay identity error is resolved from its owner marker, overlay
+  upper layer, prepared rootfs, explicit config, or current image. Do not assign
+  `10001:10001` unless the persisted state reports that legacy identity.
+- Host virtualization support is enabled.
+- The sandbox supervisor can establish its authenticated gateway session.
+
+For `vm.mounts` (virtiofs host bind mounts) failures, also verify:
+
+- `[openshell.drivers.vm]` sets `allow_driver_config = true` and `enable_bind_mounts = true`; a standalone VM driver needs `--enable-bind-mounts` and `allow_driver_config` in `--admission-config-json`.
+- `[openshell.drivers.vm.resource_admission]` sets `enabled = false`; bind mounts are rejected while resource admission is on.
+- The libkrun runtime exports `krun_add_virtiofs4`; otherwise the driver reports "VM bind mounts need a libkrun runtime with virtiofs support". The driver extracts its runtime under `$XDG_DATA_HOME/openshell/vm-runtime/<version>/` (default `~/.local/share`). Check with `nm -D <dir>/libkrun.so | grep krun_add_virtiofs4` on Linux or `nm -gU <dir>/libkrun.dylib | grep krun_add_virtiofs4` on macOS.
+- The sandbox launches on libkrun. GPU sandboxes and QEMU launches do not support VM mounts.
+- On Linux with a non-root gateway, file creation in a read-write mount fails unless `sandbox_uid`/`sandbox_gid` match the gateway user's UID/GID. Compare `id -u`/`id -g` of the gateway user with the configured values.
+
+Then run:
+
+```shell
+openshell status
+openshell logs <sandbox-name>
+```
+
+### Corporate Upstream Proxy
+
+When VM sandbox egress routes through a corporate HTTP forward proxy, the
+operator-owned settings live under `[openshell.drivers.vm]`. The gateway and
+the VM driver validate them at startup, so any present-but-invalid value fails
+closed with an error naming the key rather than reverting to a direct dial.
+Confirm the configuration first:
+
+```shell
+grep -A20 '^\[openshell.drivers.vm\]' <gateway.toml> | grep -E 'https_proxy|no_proxy|proxy_auth_file|proxy_auth_allow_insecure|proxy_connect_by_hostname|proxy_ca_bundle'
+```
+
+Both libkrun and QEMU guests are NIC-less. Proxy settings, credentials, and
+private CA material stay with the host `openshell-supervisor`. For a proxy on
+the gateway host, use `http://host.openshell.internal:<port>`; the supervisor
+normalizes that name to host loopback. Inspect `supervisor.log` and
+`supervisor.err.log` under the sandbox state directory for connection or
+credential failures.
+
+## Gateway Restart and Restart Policy
+
+During a graceful gateway restart, Docker, Podman, and VM sandboxes with
+running intent should stop before the gateway exits and restart after it
+returns. Check for `Stopped sandbox during gateway shutdown` and `Started
+sandbox during gateway startup` in gateway logs. A sandbox explicitly stopped
+through the CLI remains stopped. The gateway runs these shutdown and startup
+sweeps only when the driver reports `GetCapabilities.gateway_manages_lifecycle`
+as true.
+
+The gateway also drains supervisor-session ownership cleanup before exiting.
+If shutdown reports `Gateway supervisor session cleanup incomplete`, inspect
+the associated persistence errors: a stopped supervisor's owner record may
+remain until its lease expires and temporarily block reconnection. Successful
+compute stop alone does not confirm that session cleanup finished.
+
+For a sandbox with `--restart-policy on-failure` or `always`, inspect
+`openshell sandbox get <name>` for the policy, exit code, restart count, and
+next restart time. `Last termination` keeps the latest result, such as an
+`OOMKilled` workload container, after a restart.
+`Starting` can mean the gateway is waiting for backoff or
+for a replacement supervisor. Check gateway logs for stop or start errors if
+the deadline passes without a transition to `Ready`. Docker, Podman,
+and VM native restart policies remain disabled; the gateway owns
+the replacement.
+
+## Common Failure Patterns
+
+| Symptom | Likely cause | Check |
+|---|---|---|
+| Gateway starts but sandbox create fails | Compute driver cannot reach runtime | Docker/Podman/VM driver logs |
+| Docker or Podman sandbox never registers | Wrong gateway endpoint, unavailable host networking, or supervisor startup failure | Gateway logs and supervisor container logs |
+| CPU-only VM startup reports that read-only `/proc` cannot be removed | Older supervisors can infer GPU requirements from host devices | Check gateway, VM driver, and bundled supervisor versions; use matching updated artifacts. CPU-only VMs do not require read-write `/proc`. |
+| Docker GPU sandbox fails before startup | NVIDIA CDI specs are missing or Docker has not discovered them | `docker info --format '{{json .DiscoveredDevices}}'`, `/etc/cdi`, `/var/run/cdi`, `nvidia-cdi-refresh.service` |
+| Sandbox remains `Stopping` or `Starting` | Driver stop/start failed, retained resource is missing, or a fresh supervisor has not connected | Gateway and driver logs; `docker inspect`, `podman inspect`, or VM state marker and launcher process |
+| Image pull failure | Gateway or sandbox image cannot be pulled | Runtime events and image pull credentials |
