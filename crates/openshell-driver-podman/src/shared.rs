@@ -201,9 +201,11 @@ pub async fn start_shared(
                     .resolved_host_gateway_ip()
                     .map_err(ComputeDriverError::from)?,
                 identity: &stored.restart.workload_identity,
-                allow_extra_supplementary_groups: crate::isolation::userns_preserves_host_groups(
-                    driver.config.userns.as_deref(),
-                ),
+                allow_extra_supplementary_groups:
+                    crate::isolation::allow_extra_supplementary_groups(
+                        driver.config.userns.as_deref(),
+                        stored.restart.allow_extra_supplementary_groups,
+                    ),
                 child_env: stored.restart.child_env.clone(),
                 launch_authentication,
             })?;

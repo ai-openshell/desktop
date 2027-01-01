@@ -1660,8 +1660,9 @@ impl PodmanComputeDriver {
                             host_gateway_ip,
                             identity: &identity,
                             allow_extra_supplementary_groups:
-                                crate::isolation::userns_preserves_host_groups(
+                                crate::isolation::allow_extra_supplementary_groups(
                                     self.config.userns.as_deref(),
+                                    gpu_devices.is_some(),
                                 ),
                             child_env,
                             launch_authentication: &launch_authentication,
@@ -2359,8 +2360,9 @@ impl PodmanComputeDriver {
                         .map_err(ComputeDriverError::from)?,
                     identity: &restart_metadata.workload_identity,
                     allow_extra_supplementary_groups:
-                        crate::isolation::userns_preserves_host_groups(
+                        crate::isolation::allow_extra_supplementary_groups(
                             self.config.userns.as_deref(),
+                            restart_metadata.allow_extra_supplementary_groups,
                         ),
                     child_env: restart_metadata.child_env,
                     launch_authentication: launch_authentication.as_ref().expect("checked above"),
@@ -4588,6 +4590,7 @@ mod tests {
             generation: "generation-1".to_string(),
             workload_identity: identity,
             child_env: HashMap::new(),
+            allow_extra_supplementary_groups: false,
         })
         .unwrap();
         let mut header = tar::Header::new_gnu();
@@ -5308,6 +5311,77 @@ mod tests {
         fn withdraw(&self, _sandbox_id: &str) {}
 
         fn forget(&self, _sandbox_id: &str) {}
+    }
+
+    /// The restart metadata is the only record that the sandbox requested a
+    /// GPU or CDI device, so a restart has to carry the claim forward.
+    #[tokio::test]
+    async fn shared_restart_keeps_the_extra_groups_claim() {
+        let sandbox_id = "sandbox-1";
+        let state = tempfile::tempdir().unwrap();
+        let state_root = state.path().join("shared");
+        let identity = openshell_isolation_interface::contract::ResolvedWorkloadIdentity::new(
+            1000,
+            1001,
+            vec![],
+            "image".into(),
+            "sha256:image".into(),
+        )
+        .unwrap();
+        let authentication = launch_authentication();
+        let archives =
+            crate::isolation::bootstrap_archives(crate::isolation::BootstrapArchivesInput {
+                runtime_initiated: true,
+                sandbox_id,
+                container_id: "ctr-1",
+                generation: "generation-1",
+                host_gateway_ip: "127.0.0.1".parse().unwrap(),
+                identity: &identity,
+                allow_extra_supplementary_groups: true,
+                child_env: HashMap::new(),
+                launch_authentication: &authentication,
+            })
+            .unwrap();
+        crate::shared::StoredLaunch {
+            restart: archives.restart_metadata,
+            runtime_descriptor: archives.runtime_descriptor,
+            auth: authentication.supervisor.clone(),
+            sandbox_name: "sandbox".into(),
+            main_process_spec: String::new(),
+            workdir: "/sandbox".into(),
+            container_image: "image".into(),
+        }
+        .save(&state_root, sandbox_id)
+        .unwrap();
+
+        let (socket, _requests, handle) = spawn_podman_stub(
+            "shared-restart-claim",
+            vec![
+                StubResponse::new(StatusCode::OK, "")
+                    .with_archive_members(channel_archive_members()),
+                fence_response(),
+                StubResponse::new(StatusCode::NO_CONTENT, ""), // workload start
+            ],
+        );
+        crate::shared::start_shared(
+            &test_driver(socket),
+            &StubSharedSupervisor {
+                root: state.path().join("sockets"),
+            },
+            &state_root,
+            sandbox_id,
+            "ctr-1",
+            &openshell_core::sandbox_generation::SandboxGenerationId::parse("generation-2")
+                .unwrap(),
+            Some(&authentication),
+        )
+        .await
+        .expect("shared restart should succeed");
+        handle.await.expect("start stub should finish");
+
+        let stored = crate::shared::StoredLaunch::load(&state_root, sandbox_id).unwrap();
+        assert_eq!(stored.restart.generation, "generation-2");
+        assert!(stored.restart.allow_extra_supplementary_groups);
     }
 
     #[test]

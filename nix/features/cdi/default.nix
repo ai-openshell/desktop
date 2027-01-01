@@ -61,9 +61,12 @@ let
         content = scenariosJson + "\n";
       }
       {
-        # The host node the device-node scenario passes through.
+        # The host nodes the device-node scenarios pass through.
         path = "etc/tmpfiles.d/tmachine-cdi.conf";
-        content = "c /dev/tmachine-cdi-null 0666 root root - 1:3\n";
+        content = ''
+          c /dev/tmachine-cdi-null 0666 root root - 1:3
+          c /dev/tmachine-cdi-group-null 0660 root ${toString cdi.groupDeviceGid} - 1:3
+        '';
       }
       (tmachineLib.testEnvFile "cdi" {
         OPENSHELL_TEST_CDI_SCENARIOS = "${fixtureRoot}/scenarios.json";

@@ -63,8 +63,11 @@ let
   contents = check "contents";
   readAccess = check "read";
   writeAccess = check "write";
+  # A group ID nothing else on the host or in the workload image uses.
+  groupDeviceGid = 64123;
 in
 {
+  inherit groupDeviceGid;
   specEdits = {
     env = [
       "TMACHINE_CDI_SCENARIO_SPEC=fixture"
@@ -305,6 +308,42 @@ in
             type = "non-root";
           }
           (writeAccess "/dev/tmachine-cdi-null" "denied")
+        ];
+      };
+    }
+    # The device is mode 0660 with a group that only `additionalGids` grants. The
+    # check is on the group ID and not on the node's group: under rootless Podman
+    # the host's group is not mapped into the container.
+    {
+      name = "device-node-with-gid";
+      edits = {
+        additionalGids = [ groupDeviceGid ];
+        # The host node is at the same path, created by default.nix.
+        deviceNodes = [
+          {
+            path = "/dev/tmachine-cdi-group-null";
+            permissions = "rw";
+            uid = 0;
+            gid = groupDeviceGid;
+            fileMode = 432; # 0660
+          }
+        ];
+      };
+      expect = {
+        checks = [
+          {
+            type = "filetype";
+            path = "/dev/tmachine-cdi-group-null";
+            expect = "character-device";
+          }
+          {
+            type = "non-root";
+          }
+          {
+            type = "in-group";
+            gid = groupDeviceGid;
+          }
+          (writeAccess "/dev/tmachine-cdi-group-null" "denied")
         ];
       };
     }
