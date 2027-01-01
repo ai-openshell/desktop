@@ -354,6 +354,7 @@ async fn main() -> Result<()> {
 
     let supervisor_otlp = args.otlp.supervisor_otlp();
     let driver = VmDriver::new(VmDriverConfig {
+        host_supervisor_command: Some((host_supervisor, Vec::new())),
         shared_supervisor: None,
         allow_driver_config: args.admission_config_json.allow_driver_config,
         resource_admission: args.admission_config_json.resource_admission.clone(),
@@ -410,8 +411,7 @@ async fn main() -> Result<()> {
         enable_bind_mounts: args.enable_bind_mounts,
     })
     .await
-    .map_err(|err| miette::miette!("{err}"))?
-    .with_host_supervisor_command(host_supervisor, Vec::new());
+    .map_err(|err| miette::miette!("{err}"))?;
 
     let socket_cleanup = driver.clone();
     let result = match listen_mode {

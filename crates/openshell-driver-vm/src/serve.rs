@@ -127,8 +127,15 @@ async fn run(
             let gpu = (args.gpu, args.gpu_mem_mib, args.gpu_vcpus);
             let host_supervisor = host_supervisor.clone();
             async move {
-                let driver = apply_configure(settings, &log_level, gpu, &tracing, request).await?;
-                Ok(driver.with_host_supervisor_command(host_supervisor, Vec::new()))
+                apply_configure(
+                    settings,
+                    &log_level,
+                    gpu,
+                    host_supervisor,
+                    &tracing,
+                    request,
+                )
+                .await
             }
         },
     );
@@ -164,6 +171,7 @@ async fn apply_configure(
     settings: VmSettings,
     log_level: &str,
     gpu: (bool, u32, u8),
+    host_supervisor: PathBuf,
     tracing: &openshell_otel::DeferredDriverTracing,
     request: ConfigureRequest,
 ) -> Result<VmDriver, Status> {
@@ -179,7 +187,7 @@ async fn apply_configure(
     let supervisor_otlp = openshell_driver_sdk::supervisor_otlp(request.telemetry.as_ref())?;
     let admission =
         openshell_driver_sdk::admission_from_json(&request.resource_admission_policy_json)?;
-    let config = driver_config(
+    let mut config = driver_config(
         settings,
         &gateway,
         request.network_trust.as_ref(),
@@ -188,6 +196,7 @@ async fn apply_configure(
         log_level,
         gpu,
     )?;
+    config.host_supervisor_command = Some((host_supervisor, Vec::new()));
     VmDriver::new(config).await.map_err(Status::internal)
 }
 
@@ -222,6 +231,7 @@ fn driver_config(
         ));
     }
     Ok(VmDriverConfig {
+        host_supervisor_command: None,
         shared_supervisor: None,
         allow_driver_config: admission.allow_driver_config,
         resource_admission: admission.resource_admission,
