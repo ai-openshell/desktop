@@ -1173,15 +1173,22 @@ fn provisioning_span(
 /// Holds the open directory descriptor for `VmDriver::socket_root` and removes
 /// the temporary socket root when the last driver clone drops.
 struct SocketRootFd {
-    fd: OwnedFd,
+    fd: std::sync::Mutex<OwnedFd>,
     cleanup_path: Option<PathBuf>,
 }
 
-impl std::ops::Deref for SocketRootFd {
-    type Target = OwnedFd;
+impl SocketRootFd {
+    fn new(fd: OwnedFd, cleanup_path: Option<PathBuf>) -> Self {
+        Self {
+            fd: std::sync::Mutex::new(fd),
+            cleanup_path,
+        }
+    }
 
-    fn deref(&self) -> &Self::Target {
-        &self.fd
+    fn lock(&self) -> std::sync::MutexGuard<'_, OwnedFd> {
+        self.fd
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -1314,10 +1321,7 @@ impl VmDriver {
             config,
             kernel,
             socket_root,
-            socket_root_fd: Arc::new(SocketRootFd {
-                fd: socket_root_fd,
-                cleanup_path: Some(socket_root_cleanup),
-            }),
+            socket_root_fd: Arc::new(SocketRootFd::new(socket_root_fd, Some(socket_root_cleanup))),
             launcher_bin,
             host_supervisor_command: None,
             registry: Arc::new(Mutex::new(HashMap::new())),
@@ -5334,10 +5338,7 @@ pub async fn run_image_preparation_worker(request_path: &Path) -> Result<(), Str
             .map_err(|error| format!("inherit guest kernel: {error}"))?,
         config: request.config,
         socket_root: directory.clone(),
-        socket_root_fd: Arc::new(SocketRootFd {
-            fd: socket_root_fd,
-            cleanup_path: None,
-        }),
+        socket_root_fd: Arc::new(SocketRootFd::new(socket_root_fd, None)),
         launcher_bin,
         host_supervisor_command: None,
         registry: Arc::new(Mutex::new(HashMap::new())),
@@ -6927,14 +6928,7 @@ fn allocate_socket_root_with(
         let root = base.join(gen_name()?);
         match rustix::fs::mkdir(&root, rustix::fs::Mode::from_raw_mode(0o700)) {
             Ok(()) => {
-                let fd = rustix::fs::open(
-                    &root,
-                    rustix::fs::OFlags::RDONLY
-                        | rustix::fs::OFlags::DIRECTORY
-                        | rustix::fs::OFlags::NOFOLLOW,
-                    rustix::fs::Mode::empty(),
-                )
-                .map_err(std::io::Error::from)?;
+                let fd = open_socket_root(&root)?;
                 return Ok((root, fd));
             }
             Err(rustix::io::Errno::EXIST) => {}
@@ -6950,8 +6944,16 @@ fn allocate_socket_root_with(
     ))
 }
 
+fn open_socket_root(root: &Path) -> rustix::io::Result<OwnedFd> {
+    rustix::fs::open(
+        root,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW,
+        rustix::fs::Mode::empty(),
+    )
+}
+
 fn create_sandbox_socket_dir(
-    root_fd: &OwnedFd,
+    root_fd: &SocketRootFd,
     socket_root: &Path,
     sandbox_id: &str,
 ) -> Result<PathBuf, std::io::Error> {
@@ -6965,14 +6967,29 @@ fn create_sandbox_socket_dir(
             ),
         ));
     }
-    match rustix::fs::mkdirat(root_fd, sandbox_id, rustix::fs::Mode::from_raw_mode(0o700)) {
+    let mode = rustix::fs::Mode::from_raw_mode(0o700);
+    let mut root = root_fd.lock();
+    let mut created = rustix::fs::mkdirat(&*root, sandbox_id, mode);
+    if created == Err(rustix::io::Errno::NOENT) {
+        // The OS cleans old empty directories out of /tmp, and nothing can be
+        // created through the descriptor of a removed directory. mkdir fails
+        // if the path is taken, so another user can't supply the new root.
+        rustix::fs::mkdir(socket_root, mode)?;
+        *root = open_socket_root(socket_root).inspect_err(|_| {
+            // Leave the path free, or the next attempt would find it taken.
+            let _ = rustix::fs::rmdir(socket_root);
+        })?;
+        created = rustix::fs::mkdirat(&*root, sandbox_id, mode);
+    }
+    match created {
         Ok(()) | Err(rustix::io::Errno::EXIST) => {}
         Err(e) => return Err(e.into()),
     }
     Ok(socket_root.join(sandbox_id))
 }
 
-fn remove_sandbox_socket_dir(root_fd: &OwnedFd, sandbox_id: &str) {
+fn remove_sandbox_socket_dir(root_fd: &SocketRootFd, sandbox_id: &str) {
+    let root_fd = &*root_fd.lock();
     if let Ok(leaf_fd) = rustix::fs::openat(
         root_fd,
         sandbox_id,
@@ -8537,7 +8554,7 @@ mod tests {
         )
         .expect("open test socket root");
         let cleanup_path = Some(dir.clone());
-        (dir, Arc::new(SocketRootFd { fd, cleanup_path }))
+        (dir, Arc::new(SocketRootFd::new(fd, cleanup_path)))
     }
 
     static ENV_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
@@ -10801,6 +10818,42 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert!(!root.join("x".repeat(128)).exists());
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_sandbox_socket_dir_recreates_a_removed_root() {
+        let (root, fd) = test_socket_root();
+        fs::remove_dir(&root).unwrap();
+
+        for id in ["first", "second"] {
+            let dir = create_sandbox_socket_dir(&fd, &root, id).unwrap();
+            assert!(dir.is_dir());
+        }
+        let mode = fs::metadata(&root).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        remove_sandbox_socket_dir(&fd, "first");
+        assert!(!root.join("first").exists());
+    }
+
+    #[test]
+    fn create_sandbox_socket_dir_refuses_a_replaced_root() {
+        let other = tempfile::tempdir().unwrap();
+        for symlink in [false, true] {
+            let (root, fd) = test_socket_root();
+            fs::remove_dir(&root).unwrap();
+            if symlink {
+                std::os::unix::fs::symlink(other.path(), &root).unwrap();
+            } else {
+                fs::create_dir(&root).unwrap();
+            }
+
+            let err = create_sandbox_socket_dir(&fd, &root, "sandbox").unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+            assert!(!root.join("sandbox").exists());
+            if symlink {
+                fs::remove_file(&root).unwrap();
+            }
+        }
     }
 
     #[test]
