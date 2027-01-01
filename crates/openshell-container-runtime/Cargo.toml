@@ -21,6 +21,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 tar = "0.4"
+tempfile = "3"
 tokio = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 zstd = "0.14"
@@ -30,9 +31,6 @@ nix = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { workspace = true }
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true
