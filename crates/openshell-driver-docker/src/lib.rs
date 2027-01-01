@@ -230,9 +230,9 @@ pub struct DockerComputeConfig {
     #[serde(alias = "supervisor_bin")]
     pub sandbox_runtime_path: Option<PathBuf>,
 
-    /// Removed. This image no longer supplies the sandbox binary; use
-    /// `sandbox_runtime_path`. The key stays accepted so an existing table gets
-    /// a message that says so instead of an unknown-field error.
+    /// OCI image whose single layer holds the static `openshell-sandbox`
+    /// binary. Used only when `sandbox_runtime_path` is unset: the driver fetches
+    /// the layer from the registry, with no container runtime involved.
     pub sandbox_runtime_image: Option<String>,
 
     /// Image containing the trusted `openshell-supervisor` binary.
@@ -308,31 +308,22 @@ impl DockerComputeConfig {
         Ok(())
     }
 
-    /// Resolve the required sandbox binary before driver startup.
-    pub fn required_sandbox_runtime_path(&self) -> Result<&Path, String> {
-        let removed_image_is_set =
-            openshell_container_runtime::removed_settings::sandbox_runtime_image_is_set(
-                self.sandbox_runtime_image.as_deref(),
-            );
-        if let Some(path) = self.sandbox_runtime_path.as_deref() {
-            if removed_image_is_set {
-                tracing::warn!(
-                    "{}",
-                    openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED
-                );
+    /// Check that a sandbox binary source is configured, without fetching.
+    ///
+    /// A path must name a Linux ELF file and wins over an image. An image is
+    /// only fetched when the driver starts, so here it only has to parse.
+    pub fn validate_sandbox_source(&self) -> Result<(), String> {
+        match (&self.sandbox_runtime_path, &self.sandbox_runtime_image) {
+            (Some(path), _) => validate_linux_elf_binary(path),
+            (None, Some(image)) => {
+                openshell_container_runtime::oci_binary::parse_sandbox_image(image).map(|_| ())
             }
-            return Ok(path);
+            (None, None) => Err(
+                "sandbox_runtime_path is required unless sandbox_runtime_image is set: set it in \
+                 [openshell.drivers.docker], or pass --sandbox-runtime-path"
+                    .to_string(),
+            ),
         }
-        let mut message = "sandbox_runtime_path is required: set it in \
-             [openshell.drivers.docker] or pass --sandbox-runtime-path"
-            .to_string();
-        if removed_image_is_set {
-            message.push_str(". ");
-            message.push_str(
-                openshell_container_runtime::removed_settings::SANDBOX_RUNTIME_IMAGE_REMOVED,
-            );
-        }
-        Err(message)
     }
 
     /// Apply the standalone driver flag over the table.
@@ -964,10 +955,20 @@ impl DockerComputeDriver {
         network_trust: Option<NetworkSupervisorTrustBundle>,
     ) -> CoreResult<Self> {
         docker_config.validate_configuration(gateway_bind_address)?;
-        let path = docker_config
-            .required_sandbox_runtime_path()
-            .map_err(Error::config)?;
-        let sandbox_binary = Arc::new(load_sandbox_binary(path).await?);
+        // The data dir is looked up only when the image is fetched, so an
+        // explicit path works in a service without HOME or XDG_DATA_HOME.
+        let path = openshell_container_runtime::oci_binary::resolve_sandbox_bin(
+            docker_config.sandbox_runtime_path.as_deref(),
+            docker_config.sandbox_runtime_image.as_deref(),
+            || {
+                openshell_core::paths::xdg_data_dir()
+                    .map_err(|error| format!("failed to resolve XDG data dir: {error}"))
+            },
+            "docker-sandbox",
+        )
+        .await
+        .map_err(Error::config)?;
+        let sandbox_binary = Arc::new(load_sandbox_binary(&path).await?);
         let socket_path = docker_config
             .socket_path
             .clone()
