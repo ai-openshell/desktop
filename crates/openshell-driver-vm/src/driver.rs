@@ -6026,13 +6026,7 @@ async fn export_local_image_rootfs_to_path(
     image_ref: &str,
     tar_path: &Path,
 ) -> Result<(), Status> {
-    let container_name = format!(
-        "openshell-vm-rootfs-export-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos()
-    );
+    let container_name = unique_export_container_name();
     let create_options = CreateContainerOptionsBuilder::default()
         .name(container_name.as_str())
         .build();
@@ -7450,6 +7444,16 @@ fn sanitize_image_identity(image_identity: &str) -> String {
 fn unique_image_cache_suffix() -> String {
     let counter = IMAGE_CACHE_BUILD_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{}-{counter}", openshell_core::time::now_ms())
+}
+
+/// The clock alone is not enough: it advances in microseconds on macOS, so two
+/// exports that start together can read the same value.
+fn unique_export_container_name() -> String {
+    format!(
+        "openshell-vm-rootfs-export-{}-{}",
+        std::process::id(),
+        unique_image_cache_suffix()
+    )
 }
 
 async fn write_sandbox_image_metadata(
@@ -13483,6 +13487,12 @@ mod tests {
             sanitize_image_identity("sha256:abc/def@ghi"),
             "sha256-abc-def-ghi"
         );
+    }
+
+    #[test]
+    fn export_container_names_do_not_repeat() {
+        let names: HashSet<String> = (0..1000).map(|_| unique_export_container_name()).collect();
+        assert_eq!(names.len(), 1000);
     }
 
     #[test]
