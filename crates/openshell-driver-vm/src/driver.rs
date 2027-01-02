@@ -2821,36 +2821,8 @@ impl VmDriver {
                 None
             };
             if let Some(condition) = inactive_condition {
-                // These sandboxes do not run the launch path that publishes
-                // identity. Recover it from the same validated owner marker
-                // before either GetSandbox or WatchSandboxes can observe them.
-                let identity = match read_persisted_workload_identity(&state_dir).await {
-                    Ok(identity) => identity,
-                    Err(error) => {
-                        warn!(sandbox_id = %sandbox.id, %error, "vm driver: ignoring invalid persisted workload identity");
-                        // Keep inactive resources manageable even when their
-                        // identity cannot be trusted. Explicit deletion still
-                        // needs this registry entry to remove persisted state.
-                        None
-                    }
-                };
-                let mut snapshot = sandbox_snapshot(&sandbox, condition, false);
-                snapshot
-                    .status
-                    .get_or_insert_with(SandboxStatus::default)
-                    .resolved_identity = identity;
-                let mut registry = self.registry.lock().await;
-                registry.entry(sandbox.id.clone()).or_insert(SandboxRecord {
-                    snapshot: snapshot.clone(),
-                    state_dir: state_dir.clone(),
-                    process: None,
-                    provisioning_task: None,
-                    preparation: None,
-                    gpu_bdf: None,
-                    deleting: false,
-                });
-                drop(registry);
-                self.publish_snapshot(snapshot);
+                self.register_inactive_sandbox(&sandbox, state_dir, condition)
+                    .await;
                 info!(
                     sandbox_id = %sandbox.id,
                     "vm driver: restored inactive sandbox without launching compute"
@@ -2858,9 +2830,70 @@ impl VmDriver {
                 continue;
             }
 
-            self.restore_persisted_sandbox(sandbox, state_dir, false, &tracing::Span::current())
+            let restored = self
+                .restore_persisted_sandbox(
+                    sandbox.clone(),
+                    state_dir.clone(),
+                    false,
+                    &tracing::Span::current(),
+                )
                 .await;
+            if !restored {
+                // The gateway treats a sandbox the driver does not report as
+                // gone and drops its record, which would strand the overlay.
+                self.register_inactive_sandbox(
+                    &sandbox,
+                    state_dir,
+                    error_condition(
+                        "RestoreFailed",
+                        "VM driver could not restore this sandbox at startup; see the driver log for the cause",
+                    ),
+                )
+                .await;
+            }
         }
+    }
+
+    /// Register a persisted sandbox that has no running compute, so it can
+    /// still be listed, started, stopped and deleted.
+    async fn register_inactive_sandbox(
+        &self,
+        sandbox: &Sandbox,
+        state_dir: PathBuf,
+        condition: SandboxCondition,
+    ) {
+        // These sandboxes do not run the launch path that publishes
+        // identity. Recover it from the same validated owner marker
+        // before either GetSandbox or WatchSandboxes can observe them.
+        let identity = match read_persisted_workload_identity(&state_dir).await {
+            Ok(identity) => identity,
+            Err(error) => {
+                warn!(sandbox_id = %sandbox.id, %error, "vm driver: ignoring invalid persisted workload identity");
+                // Keep inactive resources manageable even when their
+                // identity cannot be trusted. Explicit deletion still
+                // needs this registry entry to remove persisted state.
+                None
+            }
+        };
+        let mut snapshot = sandbox_snapshot(sandbox, condition, false);
+        snapshot
+            .status
+            .get_or_insert_with(SandboxStatus::default)
+            .resolved_identity = identity;
+        self.registry
+            .lock()
+            .await
+            .entry(sandbox.id.clone())
+            .or_insert(SandboxRecord {
+                snapshot: snapshot.clone(),
+                state_dir,
+                process: None,
+                provisioning_task: None,
+                preparation: None,
+                gpu_bdf: None,
+                deleting: false,
+            });
+        self.publish_snapshot(snapshot);
     }
 
     /// Restore a persisted sandbox and report whether the driver accepted it.
@@ -11816,7 +11849,21 @@ mod tests {
                     0,
                     "launch authentication must precede lifecycle extension hooks"
                 );
-                assert!(driver.registry.lock().await.is_empty());
+                if scan_at_startup {
+                    let snapshots = driver.current_snapshots().await;
+                    assert_eq!(snapshots.len(), 1, "denied sandbox stays listed");
+                    assert_eq!(
+                        snapshots[0].status.as_ref().unwrap().conditions[0].reason,
+                        "RestoreFailed"
+                    );
+                    let event = events.try_recv().expect("denied snapshot event");
+                    assert!(matches!(
+                        event.payload,
+                        Some(watch_sandboxes_event::Payload::Sandbox(_))
+                    ));
+                } else {
+                    assert!(driver.registry.lock().await.is_empty());
+                }
                 assert!(matches!(
                     events.try_recv(),
                     Err(broadcast::error::TryRecvError::Empty)
@@ -15618,6 +15665,86 @@ while :; do sleep 0.05; done"#,
             .await;
         assert!(!accepted, "revoked bind mounts must deny restoration");
         assert!(driver.registry.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sandbox_that_cannot_be_restored_at_startup_stays_manageable() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let mut driver = test_driver_with_extensions(LifecycleExtensionRegistry::new());
+        driver.config.state_dir = directory.path().to_path_buf();
+        driver.config.default_image = "invalid image reference".to_string();
+        driver.config.allow_driver_config = true;
+        driver.config.resource_admission.enabled = false;
+        // The sandbox was created while bind mounts were still enabled.
+        driver.config.enable_bind_mounts = false;
+        let sandbox = Sandbox {
+            id: "sb-unrestorable".to_string(),
+            name: "unrestorable".to_string(),
+            spec: Some(SandboxSpec {
+                launch_authentication: test_launch_authentication("unrestorable").0,
+                template: Some(SandboxTemplate {
+                    driver_config: Some(mounts_driver_config(
+                        &source.path().display().to_string(),
+                        "/sandbox/data",
+                    )),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let state_dir = sandbox_state_dir(directory.path(), &sandbox.id).unwrap();
+        create_private_dir_all(&state_dir).await.unwrap();
+        write_sandbox_request(&state_dir, &sandbox).await.unwrap();
+
+        driver.restore_persisted_sandboxes().await;
+
+        let listed = driver.current_snapshots().await;
+        assert_eq!(listed.len(), 1, "sandbox must stay listed");
+        let condition = &listed[0].status.as_ref().unwrap().conditions[0];
+        assert_eq!(condition.r#type, "Ready");
+        assert_eq!(condition.status, "False");
+        assert_eq!(condition.reason, "RestoreFailed");
+
+        let start = |driver: VmDriver, session: &'static str| {
+            let (id, name) = (sandbox.id.clone(), sandbox.name.clone());
+            async move {
+                driver
+                    .start_sandbox(
+                        &id,
+                        &name,
+                        "g0000000000000001",
+                        test_launch_authentication(session).0,
+                    )
+                    .await
+            }
+        };
+        let err = start(driver.clone(), "denied").await.unwrap_err();
+        assert_eq!(err.code(), Code::FailedPrecondition);
+        assert!(
+            err.message().contains("enable_bind_mounts"),
+            "{}",
+            err.message()
+        );
+        driver
+            .stop_sandbox(&sandbox.id, &sandbox.name)
+            .await
+            .expect("sandbox can be stopped");
+
+        driver.config.enable_bind_mounts = true;
+        start(driver.clone(), "allowed")
+            .await
+            .expect("sandbox can be started once the cause is fixed");
+
+        assert!(
+            driver
+                .delete_sandbox(&sandbox.id, &sandbox.name)
+                .await
+                .unwrap()
+                .deleted
+        );
+        assert!(!state_dir.exists(), "delete removes the retained state");
     }
 
     #[test]
