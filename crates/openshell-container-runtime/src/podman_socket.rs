@@ -25,8 +25,8 @@ fn socket_candidates() -> Vec<PathBuf> {
     if let Some(path) = env_var_nonempty("OPENSHELL_PODMAN_SOCKET") {
         candidates.push(PathBuf::from(path));
     }
-    if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        candidates.push(PathBuf::from(runtime_dir).join("podman/podman.sock"));
+    if let Some(candidate) = runtime_dir_socket() {
+        candidates.push(candidate);
     }
     #[cfg(target_os = "linux")]
     candidates.push(PathBuf::from(format!(
@@ -38,6 +38,19 @@ fn socket_candidates() -> Vec<PathBuf> {
             .push(PathBuf::from(home).join(".local/share/containers/podman/machine/podman.sock"));
     }
     candidates
+}
+
+/// Return the `$XDG_RUNTIME_DIR`-based socket candidate, treating an empty
+/// value as unset. The XDG Base Directory Specification defines no default for
+/// `XDG_RUNTIME_DIR`, and joining an empty value would produce a relative path
+/// under the current working directory.
+fn runtime_dir_socket() -> Option<PathBuf> {
+    runtime_dir_socket_from(std::env::var_os("XDG_RUNTIME_DIR").as_deref())
+}
+
+fn runtime_dir_socket_from(runtime_dir: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let runtime_dir = runtime_dir.filter(|dir| !dir.is_empty())?;
+    Some(PathBuf::from(runtime_dir).join("podman/podman.sock"))
 }
 
 /// Query the same active connection selected by the Podman CLI. This covers
@@ -254,6 +267,19 @@ mod tests {
     fn parse_machine_socket_rejects_missing_socket_or_machine() {
         assert_eq!(parse_machine_socket(&json!([])), None);
         assert_eq!(parse_machine_socket(&json!([{"ConnectionInfo": {}}])), None);
+    }
+
+    #[test]
+    fn runtime_dir_socket_skips_empty_and_unset_values() {
+        assert_eq!(runtime_dir_socket_from(None), None);
+        assert_eq!(
+            runtime_dir_socket_from(Some(std::ffi::OsStr::new(""))),
+            None
+        );
+        assert_eq!(
+            runtime_dir_socket_from(Some(std::ffi::OsStr::new("/run/user/1000"))),
+            Some(PathBuf::from("/run/user/1000/podman/podman.sock"))
+        );
     }
 
     #[test]
