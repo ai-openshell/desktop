@@ -1980,7 +1980,7 @@ impl PodmanComputeDriver {
 
             // Record the completed run before returning the stop RPC. The server
             // may begin a restart as soon as this method returns, while Podman's
-            // stop/die event can still be queued. Recording the fence here keeps
+            // stop/died event can still be queued. Recording the fence here keeps
             // that delayed event from regressing the new run from Starting to
             // Error. Keep the start-side recording as a fallback for restarts
             // after a driver or gateway process restart.
@@ -2280,7 +2280,7 @@ impl PodmanComputeDriver {
         let container_id = container.id;
         info!(sandbox_id = %sandbox_id, container = %container_id, "Starting sandbox container");
 
-        // Fence delayed stop/die events from the previous container run before
+        // Fence delayed stop/died events from the previous container run before
         // issuing the start. Podman's event stream can deliver those events
         // after this API call has begun. Use the container's own transition
         // timestamp so this remains correct for remote Podman services whose
