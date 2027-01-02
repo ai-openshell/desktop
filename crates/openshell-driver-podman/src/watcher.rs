@@ -32,6 +32,9 @@ use openshell_core::driver_utils::{
     WORKSPACE_VALIDATION_FAILED_MESSAGE,
 };
 
+/// Events a watch buffers for its consumer.
+const WATCH_BUFFER: usize = 256;
+
 pub type WatchStream =
     Pin<Box<dyn Stream<Item = Result<WatchSandboxesEvent, ComputeDriverError>> + Send>>;
 
@@ -134,7 +137,7 @@ pub async fn start_watch(
     client: PodmanClient,
     lifecycle_event_fences: LifecycleEventFences,
 ) -> Result<WatchStream, PodmanApiError> {
-    let (tx, rx) = mpsc::channel::<Result<WatchSandboxesEvent, ComputeDriverError>>(256);
+    let (tx, rx) = mpsc::channel::<Result<WatchSandboxesEvent, ComputeDriverError>>(WATCH_BUFFER);
 
     // 1. Subscribe to events first so we don't miss any during the list.
     let mut event_rx = client.events_stream(LABEL_MANAGED_FILTER).await?;
@@ -144,43 +147,40 @@ pub async fn start_watch(
         .list_containers(&[LABEL_MANAGED_FILTER, crate::isolation::WORKLOAD_FILTER])
         .await?;
 
-    for entry in &existing {
-        // For running containers, use inspect to get full state including
-        // health check status — matching the same condition derivation used
-        // for live events.
-        if entry.state == "running" {
-            match inspect_workload(&client, &entry.id).await {
-                Ok(inspect) => {
-                    if let Some(sandbox) = driver_sandbox_from_inspect(&inspect) {
-                        if tx.send(Ok(sandbox_event(sandbox))).await.is_err() {
-                            return Err(PodmanApiError::Connection(
-                                "watch receiver dropped during initial sync".into(),
-                            ));
+    // The caller gets the receiver only when this function returns, so send
+    // from a task. Sending here would block forever once the channel is full.
+    tokio::spawn(async move {
+        for entry in &existing {
+            // For running containers, use inspect to get full state including
+            // health check status — matching the same condition derivation used
+            // for live events.
+            if entry.state == "running" {
+                match inspect_workload(&client, &entry.id).await {
+                    Ok(inspect) => {
+                        if let Some(sandbox) = driver_sandbox_from_inspect(&inspect) {
+                            if tx.send(Ok(sandbox_event(sandbox))).await.is_err() {
+                                return;
+                            }
+                            continue;
                         }
-                        continue;
+                    }
+                    Err(e) => {
+                        warn!(
+                            container_id = %entry.id,
+                            error = %e,
+                            "Failed to inspect running container during initial sync, falling back to list entry"
+                        );
                     }
                 }
-                Err(e) => {
-                    warn!(
-                        container_id = %entry.id,
-                        error = %e,
-                        "Failed to inspect running container during initial sync, falling back to list entry"
-                    );
-                }
+            }
+            if let Some(event) = driver_sandbox_from_list_entry(entry).map(sandbox_event)
+                && tx.send(Ok(event)).await.is_err()
+            {
+                return;
             }
         }
-        if let Some(event) = driver_sandbox_from_list_entry(entry).map(sandbox_event)
-            && tx.send(Ok(event)).await.is_err()
-        {
-            return Err(PodmanApiError::Connection(
-                "watch receiver dropped during initial sync".into(),
-            ));
-        }
-    }
 
-    // 3. Stream live events (buffered during the list operation above).
-
-    tokio::spawn(async move {
+        // 3. Stream live events (buffered during the list operation above).
         while let Some(result) = event_rx.recv().await {
             match result {
                 Ok(event) => {
@@ -723,6 +723,78 @@ mod tests {
         assert!(matches!(
             event.payload,
             Some(watch_sandboxes_event::Payload::Deleted(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn watch_starts_with_more_sandboxes_than_the_channel_holds() {
+        use crate::test_utils::{StubResponse, spawn_podman_stub};
+        use futures::StreamExt as _;
+        use hyper::StatusCode;
+
+        let sandbox_ids: Vec<String> = (0..=WATCH_BUFFER).map(|i| format!("sandbox-{i}")).collect();
+        let containers: Vec<_> = sandbox_ids
+            .iter()
+            .map(|id| {
+                serde_json::json!({
+                    "Id": format!("container-{id}"),
+                    "State": "exited",
+                    "Labels": {
+                        LABEL_SANDBOX_ID: id,
+                        LABEL_SANDBOX_NAME: id,
+                        LABEL_SANDBOX_WORKSPACE: "default",
+                    },
+                })
+            })
+            .collect();
+        let removal = serde_json::json!({
+            "Type": "container",
+            "Action": "remove",
+            "Actor": {
+                "ID": "container-sandbox-0",
+                "Attributes": { LABEL_SANDBOX_ID: "sandbox-0" },
+            },
+        });
+        let (path, _requests, handle) = spawn_podman_stub(
+            "watch-many",
+            vec![
+                StubResponse::new(StatusCode::OK, format!("{removal}\n")),
+                StubResponse::new(StatusCode::OK, serde_json::to_vec(&containers).unwrap()),
+            ],
+        );
+
+        let events: Vec<_> = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            start_watch(PodmanClient::new(path), LifecycleEventFences::default())
+                .await
+                .unwrap()
+                .collect()
+                .await
+        })
+        .await
+        .expect("the watch should start and deliver every event");
+        handle.await.unwrap();
+
+        // The initial snapshots come first, then the live removal, then the
+        // error that reports the end of the Podman event stream.
+        let (snapshots, live) = events.split_at(sandbox_ids.len());
+        let snapshot_ids: Vec<_> = snapshots
+            .iter()
+            .map(|event| match &event.as_ref().unwrap().payload {
+                Some(watch_sandboxes_event::Payload::Sandbox(event)) => {
+                    event.sandbox.as_ref().unwrap().id.clone()
+                }
+                other => panic!("expected a sandbox snapshot, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(snapshot_ids, sandbox_ids);
+        assert!(matches!(
+            live,
+            [
+                Ok(WatchSandboxesEvent {
+                    payload: Some(watch_sandboxes_event::Payload::Deleted(_)),
+                }),
+                Err(_),
+            ]
         ));
     }
 
